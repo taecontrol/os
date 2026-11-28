@@ -1399,23 +1399,23 @@ h1 {
     animation: page-in 0.34s var(--ease) both;
   }
 
-  html[data-motion="tab"]::view-transition-new(root) {
+  html:active-view-transition-type(tab)::view-transition-new(root) {
     animation-name: page-rise;
   }
 
-  html[data-motion="forward"]::view-transition-old(root) {
+  html:active-view-transition-type(forward)::view-transition-old(root) {
     animation-name: page-out-left;
   }
 
-  html[data-motion="forward"]::view-transition-new(root) {
+  html:active-view-transition-type(forward)::view-transition-new(root) {
     animation-name: page-in-right;
   }
 
-  html[data-motion="back"]::view-transition-old(root) {
+  html:active-view-transition-type(back)::view-transition-old(root) {
     animation-name: page-out-right;
   }
 
-  html[data-motion="back"]::view-transition-new(root) {
+  html:active-view-transition-type(back)::view-transition-new(root) {
     animation-name: page-in-left;
   }
 }
