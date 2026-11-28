@@ -83,7 +83,7 @@ export const TimingReport = Schema.Struct({
       kind: Schema.Literals(timingKinds),
       ms: Schema.Number.check(Schema.isFinite(), Schema.isBetween({ minimum: 0, maximum: 60_000 })),
     }),
-  ).check(Schema.isBetweenLength(1, 50)),
+  ).check(Schema.isNonEmpty()),
 });
 
 const connectionError = refusalSchema("ConnectionNotFound");
