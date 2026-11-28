@@ -14,7 +14,6 @@ import {
   capabilitiesQuery,
   connectionQuery,
   connectionsQuery,
-  consentQuery,
 } from "./queries.ts";
 import { AppShell, NotFoundScreen, Root, tabOf } from "./shell.tsx";
 
@@ -89,9 +88,6 @@ const consentRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/consent/$requestId",
   component: ConsentScreen,
-  loader: ({ context: { queryClient }, params }) => {
-    preload(queryClient.ensureQueryData(consentQuery(params.requestId)));
-  },
 });
 
 const routeTree = rootRoute.addChildren([
