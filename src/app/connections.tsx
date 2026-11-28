@@ -19,6 +19,7 @@ import {
   capabilitiesQuery,
   type Connection,
   connectionsQuery,
+  useCapabilityTitle,
 } from "./queries.ts";
 import { tapped, destinationRendered } from "./timing.ts";
 import { isAllowed, revoke, setGrant, useGrantChoice, useWrites } from "./writes.ts";
@@ -31,21 +32,16 @@ declare module "@tanstack/react-router" {
 
 const statusWord = { active: "Active", expired: "Expired", revoked: "Revoked" } as const;
 
-const permissionLine = (connection: Connection, catalog: ReadonlyArray<Capability>) => {
-  const allowed = catalog.filter((capability) => isAllowed(connection, capability.id));
+const usePermissionLine = (connection: Connection) => {
+  const title = useCapabilityTitle();
+  const allowed = connection.grants.filter((grant) => grant.mode === "allow");
   if (allowed.length === 0) return null;
-  const titles = allowed.map((capability) => capability.title).join(", ");
+  const titles = allowed.map((grant) => title(grant.capability)).join(", ");
   return connection.status === "active" ? titles : `${titles}, not in effect`;
 };
 
-const ConnectionRow = ({
-  connection,
-  catalog,
-}: {
-  connection: Connection;
-  catalog: ReadonlyArray<Capability>;
-}) => {
-  const permissions = permissionLine(connection, catalog);
+const ConnectionRow = ({ connection }: { connection: Connection }) => {
+  const permissions = usePermissionLine(connection);
   return (
     <Link
       className="row crow"
@@ -71,7 +67,6 @@ const ConnectionRow = ({
 
 export const ConnectionsScreen = () => {
   const connections = useQuery(connectionsQuery).data;
-  const catalog = useQuery(capabilitiesQuery).data ?? [];
   const listed = connections?.filter((connection) => connection.status !== "revoked");
   return (
     <div className="scroll">
@@ -89,7 +84,7 @@ export const ConnectionsScreen = () => {
         ) : (
           <div className="panel rows">
             {listed.map((connection) => (
-              <ConnectionRow key={connection.id} connection={connection} catalog={catalog} />
+              <ConnectionRow key={connection.id} connection={connection} />
             ))}
           </div>
         )}
@@ -212,7 +207,7 @@ const Back = ({ target }: { target: { label: string; to: string } }) => (
 );
 
 const ConnectionPage = ({ connection }: { connection: Connection }) => {
-  const catalog = useQuery(capabilitiesQuery).data ?? [];
+  const catalog = useQuery(capabilitiesQuery).data;
   const revoked = connection.status === "revoked";
   React.useEffect(destinationRendered, []);
   return (
@@ -235,9 +230,19 @@ const ConnectionPage = ({ connection }: { connection: Connection }) => {
         <div className="column">
           <section className="panel">
             <h2 className="panel-label">Permissions</h2>
-            {catalog.map((capability) => (
-              <PermissionRow key={capability.id} connection={connection} capability={capability} />
-            ))}
+            {catalog === undefined ? (
+              <div className="setting" aria-busy="true">
+                <div className="setting-main" />
+              </div>
+            ) : (
+              catalog.map((capability) => (
+                <PermissionRow
+                  key={capability.id}
+                  connection={connection}
+                  capability={capability}
+                />
+              ))
+            )}
           </section>
 
           {!revoked && (

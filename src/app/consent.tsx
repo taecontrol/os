@@ -59,7 +59,7 @@ type Ending =
 
 const ConsentForm = ({ requestId, request }: { requestId: string; request: ConsentRequest }) => {
   const wide = useWide();
-  const catalog = useQuery(capabilitiesQuery).data ?? [];
+  const catalog = useQuery(capabilitiesQuery).data;
   const [name, setName] = React.useState(request.client.name);
   const [granted, setGranted] = React.useState<ReadonlySet<string>>(new Set());
   const [problem, setProblem] = React.useState<string | null>(null);
@@ -167,7 +167,12 @@ const ConsentForm = ({ requestId, request }: { requestId: string; request: Conse
 
       <section className="panel">
         <h2 className="panel-label">Permissions</h2>
-        {catalog.map((capability) => (
+        {catalog === undefined && (
+          <div className="setting" aria-busy="true">
+            <div className="setting-main" />
+          </div>
+        )}
+        {catalog?.map((capability) => (
           <div className="setting" key={capability.id}>
             <label className="setting-main">
               <span className="setting-text">
@@ -220,7 +225,7 @@ const ConsentForm = ({ requestId, request }: { requestId: string; request: Conse
         </Button>
         <Button
           className="btn solid"
-          disabled={!nameValid || deciding === "deny"}
+          disabled={!nameValid || catalog === undefined || deciding === "deny"}
           pendingAnnouncement="Connecting"
           onClick={() => submit({ decision: "allow", name: trimmed, grants: [...granted] })}
         >
