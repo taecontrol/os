@@ -5,6 +5,7 @@ import { Toast, ToastAction, ToastClose, ToastRegion, ToastTitle } from "@ui-sdk
 import * as React from "react";
 import { flushSync } from "react-dom";
 import { type Blocking, retryBlocked, useBlocking } from "./failures.ts";
+import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, Spinner } from "./icons.tsx";
 import { connectionsQuery } from "./queries.ts";
 
@@ -176,9 +177,7 @@ const Nav = () => {
                     onClick={tap(`/connections/${connection.id}`)}
                   >
                     <span className="nav-sub-name">{connection.name}</span>
-                    {connection.status !== "active" && (
-                      <span className="nav-sub-status">{connection.status}</span>
-                    )}
+                    <span className="nav-sub-status">{statusLine(connection)}</span>
                   </Link>
                 </li>
               ))}

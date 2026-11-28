@@ -12,7 +12,7 @@ import {
 import { Button } from "@ui-sdk/react/button";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import * as React from "react";
-import { calendarDay, exact, relative } from "./format.ts";
+import { calendarDay, exact, relative, statusLine } from "./format.ts";
 import { ArrowLeftIcon, ChevronIcon, Spinner, StatusMark } from "./icons.tsx";
 import {
   type Capability,
@@ -30,13 +30,6 @@ declare module "@tanstack/react-router" {
 }
 
 const statusWord = { active: "Active", expired: "Expired", revoked: "Revoked" } as const;
-
-const statusLine = (connection: Connection) => {
-  if (connection.status === "expired") return `Expired ${calendarDay(connection.expiresAt)}`;
-  return connection.lastUsedAt === null
-    ? "Active · never used"
-    : `Active · used ${relative(connection.lastUsedAt).replace("Yesterday", "yesterday")}`;
-};
 
 const permissionLine = (connection: Connection, catalog: ReadonlyArray<Capability>) => {
   const allowed = catalog.filter((capability) => isAllowed(connection, capability.id));
@@ -105,10 +98,9 @@ export const ConnectionsScreen = () => {
   );
 };
 
-const permissionNote = (connection: Connection, allowed: boolean) => {
+const permissionNote = (connection: Connection) => {
   if (connection.status === "revoked") return "Revoked, so this can't change.";
-  if (connection.status === "expired" && allowed)
-    return "Not in effect while the connection is expired.";
+  if (connection.status === "expired") return "Not in effect while the connection is expired.";
   return null;
 };
 
@@ -124,7 +116,7 @@ const PermissionRow = ({
   const choice = useGrantChoice(connection.id, capability.id);
   const granting = choice !== undefined;
   const allowed = choice ?? isAllowed(connection, capability.id);
-  const note = permissionNote(connection, allowed);
+  const note = permissionNote(connection);
   return (
     <div className="setting">
       <label className="setting-main">

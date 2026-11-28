@@ -1315,11 +1315,10 @@ h1 {
 
   .nav-sub-item {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    height: 30px;
-    padding: 0 10px 0 40px;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 44px;
+    padding: 4px 10px 4px 40px;
     border-radius: var(--radius-control);
     color: var(--ink-2);
     font-size: 13.5px;
@@ -1343,7 +1342,9 @@ h1 {
   }
 
   .nav-sub-status {
-    flex: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--ink-3);
     font-size: 12px;
     font-weight: 400;

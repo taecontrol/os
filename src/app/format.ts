@@ -1,3 +1,5 @@
+import type { Connection } from "./queries.ts";
+
 const minute = 60_000;
 const hour = 60 * minute;
 const day = 24 * hour;
@@ -47,6 +49,25 @@ export const dayLabel = (ms: number) => {
 export const exact = (ms: number) => exactFormat.format(ms);
 export const calendarDay = (ms: number) => fullDay.format(ms);
 export const timeOfDay = (ms: number) => clock.format(ms);
+
+const statusPart = (connection: Connection) => {
+  switch (connection.status) {
+    case "active":
+      return "Active";
+    case "expired":
+      return `Expired ${calendarDay(connection.expiresAt)}`;
+    case "revoked":
+      return "Revoked";
+  }
+};
+
+export const statusLine = (connection: Connection) => {
+  const use =
+    connection.lastUsedAt === null
+      ? "never used"
+      : `used ${relative(connection.lastUsedAt).replace("Yesterday", "yesterday")}`;
+  return `${statusPart(connection)} · ${use}`;
+};
 
 const reasonWords: Record<string, string> = {
   not_granted: "Not allowed",
