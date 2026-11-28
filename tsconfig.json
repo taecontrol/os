@@ -13,5 +13,6 @@
     "skipLibCheck": true,
     "types": ["node", "@cloudflare/vitest-plugin/types"]
   },
-  "include": ["src", "test", "lint", "vite.config.ts", "worker-configuration.d.ts"]
+  "include": ["src", "test", "lint", "vite.config.ts", "worker-configuration.d.ts"],
+  "exclude": ["src/app"]
 }

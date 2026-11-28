@@ -6,7 +6,13 @@ import { Bindings } from "./bindings.ts";
 import { capabilityCatalog, findCapability, type GrantMode, grantModes } from "./capabilities.ts";
 import { changeGrant, getConnection, listConnections, revokeConnection } from "./connections.ts";
 import { decideConsent, describeConsent } from "./consent.ts";
-import { ConsentDecision, GrantPayload, OwnerApi, OwnerApiGroup } from "./owner-contract.ts";
+import {
+  ConsentDecision,
+  GrantPayload,
+  OwnerApi,
+  OwnerApiGroup,
+  TimingReport,
+} from "./owner-contract.ts";
 import { CapabilityNotFound, InvalidRequest, refuse, type Refusal } from "./refusal.ts";
 
 const refusing = <A, R>(effect: Effect.Effect<A, Refusal, R>) =>
@@ -30,6 +36,14 @@ const updateGrant = (
 
 const decodeGrant = HttpIncomingMessage.schemaBodyJson(GrantPayload);
 const decodeDecision = HttpIncomingMessage.schemaBodyJson(ConsentDecision);
+const decodeTimings = HttpIncomingMessage.schemaBodyJson(TimingReport);
+
+const logTimings = ({ build, samples }: typeof TimingReport.Type) =>
+  Effect.sync(() => {
+    for (const { kind, ms } of samples) {
+      console.log(JSON.stringify({ event: "pwa_timing", kind, ms, build }));
+    }
+  });
 
 const handlers = HttpApiBuilder.group(OwnerApi, OwnerApiGroup.identifier, (group) =>
   group
@@ -64,6 +78,14 @@ const handlers = HttpApiBuilder.group(OwnerApi, OwnerApiGroup.identifier, (group
         decideConsent(
           params.id,
           decodeDecision(request).pipe(Effect.mapError(() => new InvalidRequest())),
+        ),
+      ),
+    )
+    .handleRaw("timings", ({ request }) =>
+      refusing(
+        decodeTimings(request).pipe(
+          Effect.mapError(() => new InvalidRequest()),
+          Effect.flatMap(logTimings),
         ),
       ),
     ),

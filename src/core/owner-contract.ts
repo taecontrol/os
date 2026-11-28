@@ -1,5 +1,11 @@
 import { Schema } from "effect";
-import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware } from "effect/http-api";
+import {
+  HttpApi,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiMiddleware,
+  HttpApiSchema,
+} from "effect/http-api";
 import type { Bindings } from "./bindings.ts";
 import { GrantMode, Grants } from "./capabilities.ts";
 import type { Owner } from "./owner.ts";
@@ -9,7 +15,7 @@ const ById = Schema.Struct({ id: Schema.String });
 const ByGrant = Schema.Struct({ id: Schema.String, capability: Schema.String });
 export const GrantPayload = Schema.Struct({ mode: GrantMode });
 
-const ConsentRequest = Schema.Struct({
+export const ConsentRequest = Schema.Struct({
   client: Schema.Struct({ name: Schema.String, domain: Schema.String }),
   redirect: Schema.Struct({ host: Schema.String, loopback: Schema.Boolean }),
   expiresInDays: Schema.Int,
@@ -25,7 +31,7 @@ export const ConsentDecision = Schema.Union([
   Schema.Struct({ decision: Schema.Literal("deny") }),
 ]);
 
-const Capability = Schema.Struct({
+export const Capability = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   description: Schema.String,
@@ -33,7 +39,7 @@ const Capability = Schema.Struct({
   modes: Schema.Array(GrantMode),
 });
 
-const Connection = Schema.Struct({
+export const Connection = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   status: Schema.Literals(["active", "expired", "revoked"]),
@@ -43,7 +49,7 @@ const Connection = Schema.Struct({
   grants: Grants,
 });
 
-const AuditEntry = Schema.Struct({
+export const AuditEntry = Schema.Struct({
   id: Schema.String,
   occurredAt: Schema.Int,
   finishedAt: Schema.NullOr(Schema.Int),
@@ -57,10 +63,27 @@ const AuditEntry = Schema.Struct({
   }),
 });
 
+export const AuditPage = Schema.Struct({
+  entries: Schema.Array(AuditEntry),
+  nextCursor: Schema.NullOr(Schema.String),
+});
+
 const AuditQuery = Schema.Struct({
   connection: Schema.optionalKey(Schema.String),
   cursor: Schema.optionalKey(Schema.String),
   limit: Schema.optionalKey(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThan(0))),
+});
+
+export const timingKinds = ["cold-open", "navigation"] as const;
+
+export const TimingReport = Schema.Struct({
+  build: Schema.String.check(Schema.isPattern(/^[a-z0-9]{1,32}$/u)),
+  samples: Schema.Array(
+    Schema.Struct({
+      kind: Schema.Literals(timingKinds),
+      ms: Schema.Number.check(Schema.isFinite(), Schema.isBetween({ minimum: 0, maximum: 60_000 })),
+    }),
+  ).check(Schema.isBetweenLength(1, 50)),
 });
 
 const connectionError = refusalSchema("ConnectionNotFound");
@@ -113,10 +136,7 @@ export const OwnerApiGroup = HttpApiGroup.make("owner")
     }),
     HttpApiEndpoint.get("audit", "/api/audit", {
       query: AuditQuery,
-      success: Schema.Struct({
-        entries: Schema.Array(AuditEntry),
-        nextCursor: Schema.NullOr(Schema.String),
-      }),
+      success: AuditPage,
       error: invalidRequest,
     }),
     HttpApiEndpoint.get("auditEntry", "/api/audit/:id", {
@@ -134,6 +154,11 @@ export const OwnerApiGroup = HttpApiGroup.make("owner")
       payload: ConsentDecision,
       success: Schema.Struct({ redirectUrl: Schema.String }),
       error: [consentError, invalidRequest, refusalSchema("CapabilityNotFound")],
+    }),
+    HttpApiEndpoint.post("timings", "/api/timings", {
+      payload: TimingReport,
+      success: HttpApiSchema.NoContent,
+      error: invalidRequest,
     }),
   )
   .middleware(OwnerApiAccess);

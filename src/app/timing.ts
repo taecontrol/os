@@ -1,0 +1,54 @@
+import { call } from "./api.ts";
+
+declare const BUILD_ID: string;
+
+type Kind = "cold-open" | "navigation";
+
+const installed =
+  window.matchMedia("(display-mode: standalone)").matches ||
+  ("standalone" in navigator && navigator.standalone === true);
+
+const coldOpenPath = window.location.pathname === "/" ? "/" : null;
+
+let samples: Array<{ readonly kind: Kind; readonly ms: number }> = [];
+let coldOpenRecorded = coldOpenPath === null;
+let tappedAt: number | null = null;
+
+const record = (kind: Kind, ms: number) => {
+  if (!installed || ms < 0 || ms > 60_000) return;
+  samples.push({ kind, ms: Math.round(ms) });
+};
+
+const afterPaint = (run: (now: number) => void) =>
+  requestAnimationFrame(() => setTimeout(() => run(performance.now()), 0));
+
+export const coldOpenRendered = () => {
+  if (coldOpenRecorded) return;
+  coldOpenRecorded = true;
+  afterPaint((now) => record("cold-open", now));
+};
+
+export const tapped = (event: { readonly timeStamp: number }) => {
+  tappedAt = event.timeStamp;
+};
+
+export const destinationRendered = () => {
+  const started = tappedAt;
+  if (started === null) return;
+  tappedAt = null;
+  afterPaint((now) => record("navigation", now - started));
+};
+
+const send = () => {
+  if (samples.length === 0) return;
+  const batch = samples;
+  samples = [];
+  void call((owner) => owner.timings({ payload: { build: BUILD_ID, samples: batch } }), {
+    keepalive: true,
+  }).catch(() => undefined);
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") send();
+});
+window.addEventListener("pagehide", send);
