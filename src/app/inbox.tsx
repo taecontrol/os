@@ -46,19 +46,13 @@ import {
   type AuditEntry,
   auditEntryQuery,
   auditQuery,
-  capabilitiesQuery,
   connectionsQuery,
+  useCapabilityTitle,
 } from "./queries.ts";
 import { useWide } from "./shell.tsx";
 import { coldOpenRendered, destinationRendered, tapped } from "./timing.ts";
 
 const everyone = "all";
-
-const useCapabilityTitle = () => {
-  const catalog = useQuery(capabilitiesQuery).data;
-  return (id: string | null) =>
-    id === null ? null : (catalog?.find((capability) => capability.id === id)?.title ?? id);
-};
 
 const Row = ({ entry, open }: { entry: AuditEntry; open: boolean }) => {
   const title = useCapabilityTitle();

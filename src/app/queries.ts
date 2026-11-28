@@ -4,6 +4,7 @@ import {
   QueryCache,
   QueryClient,
   queryOptions,
+  useQuery,
 } from "@tanstack/react-query";
 import type * as contract from "../core/owner-contract.ts";
 import { call, failureOf } from "./api.ts";
@@ -57,6 +58,12 @@ export const capabilitiesQuery = queryOptions({
   staleTime: Number.POSITIVE_INFINITY,
   refetchOnWindowFocus: "always",
 });
+
+export const useCapabilityTitle = () => {
+  const catalog = useQuery(capabilitiesQuery).data;
+  return (id: string | null) =>
+    id === null ? null : (catalog?.find((capability) => capability.id === id)?.title ?? id);
+};
 
 export const connectionsKey = ["connections"] as const;
 
