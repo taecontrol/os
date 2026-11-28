@@ -653,16 +653,6 @@ h1 {
   }
 }
 
-.swap-in {
-  animation: fade-in 0.26s ease both;
-}
-
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-}
-
 .more {
   display: flex;
   align-items: center;
@@ -1034,7 +1024,6 @@ h1 {
 
 @keyframes pane-in {
   from {
-    opacity: 0;
     transform: translateX(16px);
   }
 }
@@ -1392,11 +1381,11 @@ h1 {
 
 @media (prefers-reduced-motion: no-preference) {
   ::view-transition-old(root) {
-    animation: page-out 0.14s ease both;
+    animation: none 0.14s ease both;
   }
 
   ::view-transition-new(root) {
-    animation: page-in 0.34s var(--ease) both;
+    animation: none 0.34s var(--ease) both;
   }
 
   html:active-view-transition-type(tab)::view-transition-new(root) {
@@ -1420,49 +1409,32 @@ h1 {
   }
 }
 
-@keyframes page-out {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes page-in {
-  from {
-    opacity: 0;
-  }
-}
-
 @keyframes page-rise {
   from {
-    opacity: 0;
     transform: translateY(6px);
   }
 }
 
 @keyframes page-out-left {
   to {
-    opacity: 0;
     transform: translateX(calc(var(--shift) * -1));
   }
 }
 
 @keyframes page-in-right {
   from {
-    opacity: 0;
     transform: translateX(var(--shift));
   }
 }
 
 @keyframes page-out-right {
   to {
-    opacity: 0;
     transform: translateX(var(--shift));
   }
 }
 
 @keyframes page-in-left {
   from {
-    opacity: 0;
     transform: translateX(calc(var(--shift) * -1));
   }
 }

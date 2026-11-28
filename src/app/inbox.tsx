@@ -372,7 +372,7 @@ export const InboxScreen = () => {
               )}
             </div>
           ) : (
-            <div className="swap-in" key={connection ?? everyone}>
+            <>
               <Rows
                 list={entries}
                 opened={shown?.kind === "entry" ? shown.entry : undefined}
@@ -392,7 +392,7 @@ export const InboxScreen = () => {
                   </Button>
                 </footer>
               )}
-            </div>
+            </>
           )}
         </div>
       </div>
