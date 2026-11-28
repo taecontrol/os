@@ -42,8 +42,7 @@ const scopeOf = (id: string) => ({ id: `connection:${id}` });
 
 const grantKey = (id: string) => ["grant", id] as const;
 
-const confirm = (client: QueryClient, ticket: Ticket, connection: Connection) => {
-  if (!isLatest(ticket)) return;
+const confirm = (client: QueryClient, connection: Connection) => {
   client.setQueryData(connectionsQuery.queryKey, (list) =>
     list?.map((item) => (item.id === connection.id ? connection : item)),
   );
@@ -108,7 +107,7 @@ export const setGrant = (client: QueryClient, id: string, capability: string, al
           : owner.deleteGrant({ params: { id, capability: choice.capability } }),
       );
     },
-    onSuccess: (connection, choice) => confirm(client, choice.ticket, connection),
+    onSuccess: (connection) => confirm(client, connection),
     onError: (error, choice) =>
       failed(client, choice.ticket, error, "Couldn't save.", () =>
         setGrant(client, id, capability, allowed),
@@ -126,7 +125,7 @@ export const revoke = (client: QueryClient, id: string) => {
       guard(ticket);
       return call((owner) => owner.revoke({ params: { id } }));
     },
-    onSuccess: (connection, ticket) => confirm(client, ticket, connection),
+    onSuccess: (connection) => confirm(client, connection),
     onError: (error, ticket) =>
       failed(client, ticket, error, "Couldn't revoke.", () => revoke(client, id)),
   })
