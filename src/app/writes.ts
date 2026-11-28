@@ -42,12 +42,12 @@ const scopeOf = (id: string) => ({ id: `connection:${id}` });
 
 const grantKey = (id: string) => ["grant", id] as const;
 
-const confirm = async (client: QueryClient, ticket: Ticket, connection: Connection) => {
+const confirm = (client: QueryClient, ticket: Ticket, connection: Connection) => {
   if (!isLatest(ticket)) return;
-  await client.cancelQueries({ queryKey: connectionsQuery.queryKey });
   client.setQueryData(connectionsQuery.queryKey, (list) =>
     list?.map((item) => (item.id === connection.id ? connection : item)),
   );
+  void client.refetchQueries({ queryKey: connectionsQuery.queryKey, fetchStatus: "fetching" });
 };
 
 const outcomeUnknown = (error: unknown) => {
