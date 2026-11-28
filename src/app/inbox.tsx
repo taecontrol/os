@@ -281,7 +281,7 @@ const Rows = ({ list, openId }: { list: ReadonlyArray<AuditEntry>; openId: strin
 
 const Filter = ({ connection }: { connection: string | undefined }) => {
   const navigate = useNavigate();
-  const connections = useQuery(connectionsQuery).data ?? [];
+  const connections = useQuery({ ...connectionsQuery, refetchOnMount: false }).data ?? [];
   const chosen = connections.find((item) => item.id === connection);
   const choose = (value: string) =>
     navigate({ to: "/", search: value === everyone ? {} : { connection: value } });
