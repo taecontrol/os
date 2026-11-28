@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useLocation, useParams } from "@tanstack/react-router";
+import { type HistoryState, Link, useLocation, useParams } from "@tanstack/react-router";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -26,7 +26,7 @@ import { isAllowed, revoke, setGrant, useGrantChoice, useWrites } from "./writes
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
-    back?: string;
+    back?: { readonly entryId: string; readonly search: { readonly connection?: string } };
   }
 }
 
@@ -193,18 +193,32 @@ const RevokeAction = ({ connection }: { connection: Connection }) => {
   );
 };
 
-const backTarget = (state: { back?: string }, connection: Connection | undefined) => {
-  if (state.back !== undefined) return { label: "Inbox", to: state.back };
-  if (connection?.status === "revoked") return { label: "Inbox", to: "/" };
-  return { label: "Connections", to: "/connections" };
+const Back = ({
+  state,
+  connection,
+}: {
+  state: HistoryState;
+  connection: Connection | undefined;
+}) => {
+  const link =
+    state.back !== undefined ? (
+      <Link
+        to="/inbox/$entryId"
+        params={{ entryId: state.back.entryId }}
+        search={state.back.search}
+      />
+    ) : (
+      <Link to={connection?.status === "revoked" ? "/" : "/connections"} />
+    );
+  const label =
+    state.back !== undefined || connection?.status === "revoked" ? "Inbox" : "Connections";
+  return (
+    <Button className="btn ghost back" render={link}>
+      <ArrowLeftIcon size={16} />
+      {label}
+    </Button>
+  );
 };
-
-const Back = ({ target }: { target: { label: string; to: string } }) => (
-  <Button className="btn ghost back" render={<Link to={target.to} />}>
-    <ArrowLeftIcon size={16} />
-    {target.label}
-  </Button>
-);
 
 const ConnectionPage = ({ connection }: { connection: Connection }) => {
   const catalog = useQuery(capabilitiesQuery).data;
@@ -283,7 +297,7 @@ export const ConnectionScreen = () => {
   return (
     <div className="scroll">
       <div className="page">
-        <Back target={backTarget(state, connection)} />
+        <Back state={state} connection={connection} />
         {gone ? (
           <div className="panel empty">
             <p className="empty-title">This connection no longer exists</p>

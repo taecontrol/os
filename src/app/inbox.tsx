@@ -89,6 +89,7 @@ const Fact = ({ label, children }: { label: string; children: React.ReactNode })
 );
 
 const EntryBody = ({ entry }: { entry: AuditEntry }) => {
+  const search = useSearch({ from: "/app/inbox" });
   const sentence = reasonSentence(entry.reason);
   const note = entry.annotation;
   React.useEffect(destinationRendered, []);
@@ -117,7 +118,7 @@ const EntryBody = ({ entry }: { entry: AuditEntry }) => {
           <Link
             to="/connections/$id"
             params={{ id: entry.connection.id }}
-            state={{ back: `/inbox/${entry.id}` }}
+            state={{ back: { entryId: entry.id, search } }}
           >
             {entry.connection.name}
           </Link>
