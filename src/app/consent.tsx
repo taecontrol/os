@@ -8,7 +8,7 @@ import * as React from "react";
 import { call, failureOf, refusedWith } from "./api.ts";
 import { countGraphemes, timeOfDay } from "./format.ts";
 import { Spinner } from "./icons.tsx";
-import { capabilitiesQuery, type ConsentRequest, consentQuery } from "./queries.ts";
+import { capabilitiesQuery, type ConsentRequest, consentQuery, ownerRefusals } from "./queries.ts";
 import { Brand, useWide } from "./shell.tsx";
 
 export const refusalReasons = ["client_not_allowed", "invalid_request", "unavailable"] as const;
@@ -48,24 +48,26 @@ type Decision =
   | { readonly decision: "allow"; readonly name: string; readonly grants: ReadonlyArray<string> }
   | { readonly decision: "deny" };
 
-type Ending =
-  | {
-      readonly kind: "decided";
-      readonly decision: Decision["decision"];
-      readonly redirectUrl: string;
-    }
-  | { readonly kind: "closed" }
-  | { readonly kind: "unfinished" };
+const consumesRequest = (code: string, decision: Decision) =>
+  decision.decision === "allow" && code === "unavailable";
 
-const ConsentForm = ({ requestId, request }: { requestId: string; request: ConsentRequest }) => {
+const ConsentForm = ({
+  requestId,
+  request,
+  closed,
+}: {
+  requestId: string;
+  request: ConsentRequest;
+  closed: boolean;
+}) => {
   const wide = useWide();
   const catalog = useQuery(capabilitiesQuery).data;
   const [name, setName] = React.useState(request.client.name);
   const [granted, setGranted] = React.useState<ReadonlySet<string>>(new Set());
   const [problem, setProblem] = React.useState<string | null>(null);
-  const [ending, setEnding] = React.useState<Ending | null>(null);
+  const [ending, setEnding] = React.useState<"closed" | "unfinished" | null>(null);
   const decide = useMutation({
-    meta: { handlesRefusals: true },
+    meta: { handlesRefusal: consumesRequest },
     mutationFn: (decision: Decision) =>
       call((owner) =>
         owner.decideConsent({
@@ -89,9 +91,10 @@ const ConsentForm = ({ requestId, request }: { requestId: string; request: Conse
       ),
   });
 
+  const redirectUrl = decide.data?.redirectUrl;
   React.useEffect(() => {
-    if (ending?.kind === "decided") window.location.assign(ending.redirectUrl);
-  }, [ending]);
+    if (redirectUrl !== undefined) window.location.assign(redirectUrl);
+  }, [redirectUrl]);
 
   const trimmed = name.trim();
   const length = countGraphemes(trimmed);
@@ -100,32 +103,29 @@ const ConsentForm = ({ requestId, request }: { requestId: string; request: Conse
   const submit = async (decision: Decision) => {
     setProblem(null);
     try {
-      const { redirectUrl } = await decide.mutateAsync(decision);
-      setEnding({ kind: "decided", decision: decision.decision, redirectUrl });
+      await decide.mutateAsync(decision);
     } catch (error) {
       const failure = failureOf(error);
-      if (refusedWith(error, "consent_not_found")) return setEnding({ kind: "closed" });
-      if (refusedWith(error, "invalid_request", "capability_not_found")) {
+      if (failure.kind === "unanswered" || failure.kind === "unexpected") {
+        return setProblem(
+          "OS couldn't confirm your decision. Try again to check whether it went through.",
+        );
+      }
+      if (failure.kind !== "refused") return;
+      if (failure.code === "consent_not_found") return setEnding("closed");
+      if (failure.code === "invalid_request" || failure.code === "capability_not_found") {
         return setProblem(
           "OS couldn't accept this. Check the name and the permissions, then try again.",
         );
       }
-      if (failure.kind === "refused") return setEnding({ kind: "unfinished" });
-      if (failure.kind === "signed-out") return;
-      setProblem("OS didn't answer, so nothing changed yet. Try again.");
+      if (consumesRequest(failure.code, decision) || !ownerRefusals.has(failure.code)) {
+        return setEnding("unfinished");
+      }
     }
   };
 
-  if (ending?.kind === "closed") return <Closed />;
-  if (ending?.kind === "unfinished") {
-    return (
-      <Standalone title="Not connected">
-        <p className="muted">OS could not finish. Start again from the app.</p>
-      </Standalone>
-    );
-  }
-  if (ending?.kind === "decided") {
-    return ending.decision === "allow" ? (
+  if (decide.isSuccess) {
+    return decide.variables.decision === "allow" ? (
       <Standalone title="Connected">
         <p className="muted">You can go back to {request.client.name}.</p>
       </Standalone>
@@ -135,6 +135,14 @@ const ConsentForm = ({ requestId, request }: { requestId: string; request: Conse
       </Standalone>
     );
   }
+  if (ending === "unfinished") {
+    return (
+      <Standalone title="Not connected">
+        <p className="muted">OS could not finish. Start again from the app.</p>
+      </Standalone>
+    );
+  }
+  if (ending === "closed" || (closed && !decide.isPending)) return <Closed />;
 
   const deciding = decide.isPending ? decide.variables.decision : null;
 
@@ -245,13 +253,14 @@ const ConsentForm = ({ requestId, request }: { requestId: string; request: Conse
 export const ConsentScreen = () => {
   const { requestId } = useParams({ from: "/consent/$requestId" });
   const query = useQuery(consentQuery(requestId));
-  if (refusedWith(query.error, "consent_not_found")) return <Closed />;
+  const closed = refusedWith(query.error, "consent_not_found");
   if (query.data === undefined) {
+    if (closed) return <Closed />;
     return (
       <main className="wall" aria-busy="true">
         <Brand />
       </main>
     );
   }
-  return <ConsentForm key={requestId} requestId={requestId} request={query.data} />;
+  return <ConsentForm key={requestId} requestId={requestId} request={query.data} closed={closed} />;
 };

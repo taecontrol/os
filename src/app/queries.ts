@@ -19,11 +19,16 @@ export type ConsentRequest = typeof contract.ConsentRequest.Type;
 declare module "@tanstack/react-query" {
   interface Register {
     queryMeta: { readonly handles?: ReadonlyArray<string> };
-    mutationMeta: { readonly handlesRefusals?: boolean };
+    mutationMeta: { handlesRefusal?(code: string, variables: unknown): boolean };
   }
 }
 
-const ownerRefusals = new Set(["not_owner", "owner_locked", "setup_incomplete", "unavailable"]);
+export const ownerRefusals: ReadonlySet<string> = new Set([
+  "not_owner",
+  "owner_locked",
+  "setup_incomplete",
+  "unavailable",
+]);
 
 export const makeQueryClient = () =>
   new QueryClient({
@@ -41,12 +46,12 @@ export const makeQueryClient = () =>
     }),
     mutationCache: new MutationCache({
       onSuccess: reportSuccess,
-      onError: (error, _variables, _context, mutation) => {
+      onError: (error, variables, _context, mutation) => {
         const failure = failureOf(error);
         const blocks =
-          !mutation.meta?.handlesRefusals &&
           failure.kind === "refused" &&
-          ownerRefusals.has(failure.code);
+          ownerRefusals.has(failure.code) &&
+          mutation.meta?.handlesRefusal?.(failure.code, variables) !== true;
         reportFailure(failure, blocks ? "everything" : "session-only");
       },
     }),
@@ -107,6 +112,5 @@ export const consentQuery = (requestId: string) =>
     queryFn: ({ signal }) =>
       call((owner) => owner.consent({ params: { id: requestId } }), { signal }),
     gcTime: 0,
-    refetchOnWindowFocus: false,
     meta: { handles: ["consent_not_found"] },
   });
