@@ -12,18 +12,16 @@ import {
 import { Button } from "@ui-sdk/react/button";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import * as React from "react";
-import { refusedWith } from "./api.ts";
 import { calendarDay, exact, relative } from "./format.ts";
 import { ArrowLeftIcon, ChevronIcon, Spinner, StatusMark } from "./icons.tsx";
 import {
   type Capability,
   capabilitiesQuery,
   type Connection,
-  connectionQuery,
   connectionsQuery,
 } from "./queries.ts";
 import { tapped, destinationRendered } from "./timing.ts";
-import { isAllowed, revoke, setGrant, useWrites } from "./writes.ts";
+import { isAllowed, revoke, setGrant, useGrantChoice, useWrites } from "./writes.ts";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -122,8 +120,10 @@ const PermissionRow = ({
   capability: Capability;
 }) => {
   const client = useQueryClient();
-  const { granting, locked } = useWrites(connection.id);
-  const allowed = isAllowed(connection, capability.id);
+  const { locked } = useWrites(connection.id);
+  const choice = useGrantChoice(connection.id, capability.id);
+  const granting = choice !== undefined;
+  const allowed = choice ?? isAllowed(connection, capability.id);
   const note = permissionNote(connection, allowed);
   return (
     <div className="setting">
@@ -278,12 +278,11 @@ const ConnectionPage = ({ connection }: { connection: Connection }) => {
 };
 
 export const ConnectionScreen = () => {
-  const client = useQueryClient();
   const { id } = useParams({ from: "/app/connections/$id" });
   const state = useLocation({ select: (location) => location.state });
-  const query = useQuery(connectionQuery(client, id));
-  const gone = refusedWith(query.error, "connection_not_found");
-  const connection = gone ? undefined : query.data;
+  const connections = useQuery(connectionsQuery).data;
+  const connection = connections?.find((item) => item.id === id);
+  const gone = connections !== undefined && connection === undefined;
   return (
     <div className="scroll">
       <div className="page">

@@ -1,9 +1,4 @@
-import {
-  type QueryClient,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import {
@@ -146,12 +141,13 @@ type Shown =
   | { readonly kind: "loading" }
   | { readonly kind: "gone" };
 
-const useShown = (client: QueryClient, entryId: string | undefined): Shown | null => {
+const useShown = (entryId: string | undefined, listed: AuditEntry | undefined): Shown | null => {
   const query = useQuery({
-    ...auditEntryQuery(client, entryId ?? ""),
-    enabled: entryId !== undefined,
+    ...auditEntryQuery(entryId ?? ""),
+    enabled: entryId !== undefined && listed === undefined,
   });
   if (entryId === undefined) return null;
+  if (listed !== undefined) return { kind: "entry", entry: listed };
   if (refusedWith(query.error, "audit_entry_not_found")) return { kind: "gone" };
   if (query.data !== undefined) return { kind: "entry", entry: query.data };
   return { kind: "loading" };
@@ -323,14 +319,19 @@ const Filter = ({ connection }: { connection: string | undefined }) => {
 };
 
 export const InboxScreen = () => {
-  const client = useQueryClient();
   const wide = useWide();
   const { connection } = useSearch({ from: "/app/inbox" });
   const { entryId } = useParams({ strict: false });
   const audit = useInfiniteQuery(auditQuery(connection));
-  const shown = useShown(client, entryId);
   const entries = audit.data?.pages.flatMap((page) => page.entries);
+  const listed = entryId === undefined ? undefined : entries?.find((entry) => entry.id === entryId);
+  const shown = useShown(entryId, listed);
   const filtered = connection !== undefined;
+  const openedFromList = listed !== undefined;
+
+  React.useEffect(() => {
+    if (entryId !== undefined && openedFromList) void audit.refetch({ cancelRefetch: false });
+  }, [entryId]);
 
   React.useEffect(() => {
     if (entries !== undefined && entries.length > 0) coldOpenRendered();

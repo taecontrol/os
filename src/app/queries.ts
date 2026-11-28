@@ -65,24 +65,10 @@ export const useCapabilityTitle = () => {
     id === null ? null : (catalog?.find((capability) => capability.id === id)?.title ?? id);
 };
 
-export const connectionsKey = ["connections"] as const;
-
 export const connectionsQuery = queryOptions({
-  queryKey: connectionsKey,
+  queryKey: ["connections"],
   queryFn: ({ signal }) => call((owner) => owner.connections(), { signal }),
 });
-
-export const connectionKey = (id: string) => ["connection", id] as const;
-
-export const connectionQuery = (client: QueryClient, id: string) =>
-  queryOptions({
-    queryKey: connectionKey(id),
-    queryFn: ({ signal }) => call((owner) => owner.connection({ params: { id } }), { signal }),
-    initialData: () =>
-      client.getQueryData(connectionsQuery.queryKey)?.find((item) => item.id === id),
-    initialDataUpdatedAt: () => client.getQueryState(connectionsQuery.queryKey)?.dataUpdatedAt,
-    meta: { handles: ["connection_not_found"] },
-  });
 
 export const auditQuery = (connection: string | undefined) =>
   infiniteQueryOptions({
@@ -102,23 +88,16 @@ export const auditQuery = (connection: string | undefined) =>
     getNextPageParam: (page) => page.nextCursor,
   });
 
-const loadedEntry = (client: QueryClient, id: string) => {
-  for (const [, data] of client.getQueriesData<{ pages: ReadonlyArray<AuditPage> }>({
-    queryKey: ["audit"],
-  })) {
-    for (const page of data?.pages ?? []) {
-      const entry = page.entries.find((item) => item.id === id);
-      if (entry !== undefined) return entry;
-    }
-  }
-  return undefined;
-};
+export const listedEntry = (client: QueryClient, connection: string | undefined, id: string) =>
+  client
+    .getQueryData(auditQuery(connection).queryKey)
+    ?.pages.flatMap((page) => page.entries)
+    .find((entry) => entry.id === id);
 
-export const auditEntryQuery = (client: QueryClient, id: string) =>
+export const auditEntryQuery = (id: string) =>
   queryOptions({
     queryKey: ["auditEntry", id],
     queryFn: ({ signal }) => call((owner) => owner.auditEntry({ params: { id } }), { signal }),
-    initialData: () => loadedEntry(client, id),
     meta: { handles: ["audit_entry_not_found"] },
   });
 

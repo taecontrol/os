@@ -12,8 +12,8 @@ import {
   auditEntryQuery,
   auditQuery,
   capabilitiesQuery,
-  connectionQuery,
   connectionsQuery,
+  listedEntry,
 } from "./queries.ts";
 import { AppShell, NotFoundScreen, Root, tabOf } from "./shell.tsx";
 
@@ -55,8 +55,10 @@ const inboxListRoute = createRoute({ getParentRoute: () => inboxRoute, path: "/"
 const inboxEntryRoute = createRoute({
   getParentRoute: () => inboxRoute,
   path: "/inbox/$entryId",
-  loader: ({ context: { queryClient }, params }) => {
-    preload(queryClient.ensureQueryData(auditEntryQuery(queryClient, params.entryId)));
+  loaderDeps: ({ search }) => ({ connection: search.connection }),
+  loader: ({ context: { queryClient }, params, deps }) => {
+    if (listedEntry(queryClient, deps.connection, params.entryId) !== undefined) return;
+    preload(queryClient.ensureQueryData(auditEntryQuery(params.entryId)));
   },
 });
 
@@ -70,9 +72,7 @@ const connectionRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/connections/$id",
   component: ConnectionScreen,
-  loader: ({ context: { queryClient }, params }) => {
-    preload(queryClient.ensureQueryData(connectionQuery(queryClient, params.id)));
-  },
+  remountDeps: ({ params }) => params,
 });
 
 const consentRefusedRoute = createRoute({
