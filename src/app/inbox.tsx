@@ -142,15 +142,17 @@ type Shown =
   | { readonly kind: "loading" }
   | { readonly kind: "gone" };
 
+const knownOutcome = (listed: AuditEntry | undefined, read: AuditEntry | undefined) => {
+  if (listed === undefined || read === undefined) return listed ?? read;
+  return listed.outcome === "unfinished" ? read : listed;
+};
+
 const useShown = (entryId: string | undefined, listed: AuditEntry | undefined): Shown | null => {
-  const query = useQuery({
-    ...auditEntryQuery(entryId ?? ""),
-    enabled: entryId !== undefined && listed === undefined,
-  });
+  const query = useQuery({ ...auditEntryQuery(entryId ?? ""), enabled: entryId !== undefined });
   if (entryId === undefined) return null;
-  if (listed !== undefined) return { kind: "entry", entry: listed };
   if (refusedWith(query.error, "audit_entry_not_found")) return { kind: "gone" };
-  if (query.data !== undefined) return { kind: "entry", entry: query.data };
+  const entry = knownOutcome(listed, query.data);
+  if (entry !== undefined) return { kind: "entry", entry };
   return { kind: "loading" };
 };
 
@@ -266,13 +268,25 @@ const groupByDay = (list: ReadonlyArray<AuditEntry>) => {
   return groups;
 };
 
-const Rows = ({ list, openId }: { list: ReadonlyArray<AuditEntry>; openId: string | null }) => (
+const Rows = ({
+  list,
+  opened,
+  openId,
+}: {
+  list: ReadonlyArray<AuditEntry>;
+  opened: AuditEntry | undefined;
+  openId: string | null;
+}) => (
   <div className="panel rows">
     {groupByDay(list).map((group) => (
       <React.Fragment key={group.label}>
         <h2 className="day">{group.label}</h2>
         {group.items.map((entry) => (
-          <Row key={entry.id} entry={entry} open={entry.id === openId} />
+          <Row
+            key={entry.id}
+            entry={entry.id === opened?.id ? opened : entry}
+            open={entry.id === openId}
+          />
         ))}
       </React.Fragment>
     ))}
@@ -328,11 +342,6 @@ export const InboxScreen = () => {
   const listed = entryId === undefined ? undefined : entries?.find((entry) => entry.id === entryId);
   const shown = useShown(entryId, listed);
   const filtered = connection !== undefined;
-  const openedFromList = listed !== undefined;
-
-  React.useEffect(() => {
-    if (entryId !== undefined && openedFromList) void audit.refetch({ cancelRefetch: false });
-  }, [entryId]);
 
   React.useEffect(() => {
     if (entries !== undefined && entries.length > 0) coldOpenRendered();
@@ -364,7 +373,11 @@ export const InboxScreen = () => {
             </div>
           ) : (
             <div className="swap-in" key={connection ?? everyone}>
-              <Rows list={entries} openId={wide ? (entryId ?? null) : null} />
+              <Rows
+                list={entries}
+                opened={shown?.kind === "entry" ? shown.entry : undefined}
+                openId={wide ? (entryId ?? null) : null}
+              />
               {audit.hasNextPage && (
                 <footer className="more">
                   <Button
