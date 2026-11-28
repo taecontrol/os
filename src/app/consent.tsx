@@ -159,6 +159,7 @@ const ConsentForm = ({ requestId, request }: { requestId: string; request: Conse
           </span>
           <Input
             value={name}
+            disabled={decide.isPending}
             autoComplete="off"
             onChange={(event) => setName(event.target.value)}
           />
@@ -181,6 +182,7 @@ const ConsentForm = ({ requestId, request }: { requestId: string; request: Conse
               </span>
               <Switch
                 checked={granted.has(capability.id)}
+                disabled={decide.isPending}
                 onCheckedChange={(on) =>
                   setGranted((current) => {
                     const next = new Set(current);
