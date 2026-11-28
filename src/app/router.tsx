@@ -20,6 +20,10 @@ import { AppShell, NotFoundScreen, Root, tabOf } from "./shell.tsx";
 
 type Context = { readonly queryClient: QueryClient };
 
+const preload = (loading: Promise<unknown>) => {
+  loading.catch(() => undefined);
+};
+
 const rootRoute = createRootRouteWithContext<Context>()({
   component: Root,
   notFoundComponent: NotFoundScreen,
@@ -30,8 +34,8 @@ const appRoute = createRoute({
   id: "app",
   component: AppShell,
   loader: ({ context: { queryClient } }) => {
-    void queryClient.ensureQueryData(connectionsQuery);
-    void queryClient.ensureQueryData(capabilitiesQuery);
+    preload(queryClient.ensureQueryData(connectionsQuery));
+    preload(queryClient.ensureQueryData(capabilitiesQuery));
   },
 });
 
@@ -43,7 +47,7 @@ const inboxRoute = createRoute({
     typeof search.connection === "string" ? { connection: search.connection } : {},
   loaderDeps: ({ search }) => ({ connection: search.connection }),
   loader: ({ context: { queryClient }, deps }) => {
-    void queryClient.ensureInfiniteQueryData(auditQuery(deps.connection));
+    preload(queryClient.ensureInfiniteQueryData(auditQuery(deps.connection)));
   },
 });
 
@@ -53,7 +57,7 @@ const inboxEntryRoute = createRoute({
   getParentRoute: () => inboxRoute,
   path: "/inbox/$entryId",
   loader: ({ context: { queryClient }, params }) => {
-    void queryClient.ensureQueryData(auditEntryQuery(queryClient, params.entryId));
+    preload(queryClient.ensureQueryData(auditEntryQuery(queryClient, params.entryId)));
   },
 });
 
@@ -68,7 +72,7 @@ const connectionRoute = createRoute({
   path: "/connections/$id",
   component: ConnectionScreen,
   loader: ({ context: { queryClient }, params }) => {
-    void queryClient.ensureQueryData(connectionQuery(queryClient, params.id));
+    preload(queryClient.ensureQueryData(connectionQuery(queryClient, params.id)));
   },
 });
 
@@ -86,7 +90,7 @@ const consentRoute = createRoute({
   path: "/consent/$requestId",
   component: ConsentScreen,
   loader: ({ context: { queryClient }, params }) => {
-    void queryClient.ensureQueryData(consentQuery(params.requestId));
+    preload(queryClient.ensureQueryData(consentQuery(params.requestId)));
   },
 });
 
