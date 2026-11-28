@@ -1331,9 +1331,6 @@ h1 {
   }
 
   .nav-sub-status {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     color: var(--ink-3);
     font-size: 12px;
     font-weight: 400;
