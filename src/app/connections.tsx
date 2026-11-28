@@ -291,9 +291,9 @@ const ConnectionPage = ({ connection }: { connection: Connection }) => {
 export const ConnectionScreen = () => {
   const { id } = useParams({ from: "/app/connections/$id" });
   const state = useLocation({ select: (location) => location.state });
-  const connections = useQuery(connectionsQuery).data;
-  const connection = connections?.find((item) => item.id === id);
-  const gone = connections !== undefined && connection === undefined;
+  const query = useQuery(connectionsQuery);
+  const connection = query.data?.find((item) => item.id === id);
+  const gone = connection === undefined && query.isSuccess && !query.isFetching;
   return (
     <div className="scroll">
       <div className="page">

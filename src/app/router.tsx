@@ -73,6 +73,11 @@ const connectionRoute = createRoute({
   path: "/connections/$id",
   component: ConnectionScreen,
   remountDeps: ({ params }) => params,
+  loader: ({ context: { queryClient }, params }) => {
+    const listed = queryClient.getQueryData(connectionsQuery.queryKey);
+    if (listed?.some((connection) => connection.id === params.id) === true) return;
+    preload(queryClient.fetchQuery(connectionsQuery));
+  },
 });
 
 const consentRefusedRoute = createRoute({
