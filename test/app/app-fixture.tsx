@@ -74,6 +74,14 @@ export const appFixture = (reply?: Reply) => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const reload = vi.spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const matchMedia = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+    const media = matchMedia(query);
+    if (query === "(prefers-reduced-motion: reduce)") {
+      Object.defineProperty(media, "matches", { value: true });
+    }
+    return media;
+  });
   const requests: Array<Request> = [];
   let entries: ReadonlyArray<AuditEntry> = [
     entry("entry-1", "Summarize the week"),
