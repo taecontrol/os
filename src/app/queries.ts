@@ -33,7 +33,7 @@ export const ownerRefusals: ReadonlySet<string> = new Set([
 export const makeQueryClient = () =>
   new QueryClient({
     defaultOptions: {
-      queries: { retry: false, staleTime: 0, networkMode: "always" },
+      queries: { retry: false, staleTime: 0, networkMode: "always", refetchOnWindowFocus: false },
       mutations: { retry: false, networkMode: "always" },
     },
     queryCache: new QueryCache({
@@ -57,11 +57,15 @@ export const makeQueryClient = () =>
     }),
   });
 
+export const readAgainOnReturn = (client: QueryClient) =>
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void client.refetchQueries({ type: "active" });
+  });
+
 export const capabilitiesQuery = queryOptions({
   queryKey: ["capabilities"],
   queryFn: ({ signal }) => call((owner) => owner.capabilities(), { signal }),
   staleTime: Number.POSITIVE_INFINITY,
-  refetchOnWindowFocus: "always",
 });
 
 export const useCapabilityTitle = () => {
