@@ -18,6 +18,8 @@ export type AuditPage = typeof contract.AuditPage.Type;
 export type Capability = typeof contract.Capability.Type;
 export type ConsentRequest = typeof contract.ConsentRequest.Type;
 
+const notificationKey = "notification";
+
 declare module "@tanstack/react-query" {
   interface Register {
     queryMeta: { readonly handles?: ReadonlyArray<string> };
@@ -36,6 +38,12 @@ export const makeQueryClient = () =>
       onError: (error, query) => {
         const failure = failureOf(error);
         if (failure.kind === "refused" && query.meta?.handles?.includes(failure.code)) return;
+        if (
+          failure.kind === "unanswered" &&
+          query.queryKey[0] === notificationKey &&
+          !query.isActive()
+        )
+          return;
         reportFailure(failure, "everything");
       },
     }),
@@ -115,7 +123,7 @@ export const auditEntryQuery = (id: string) =>
 
 export const notificationQuery = ({ id, outcome }: Pick<AuditEntry, "id" | "outcome">) =>
   queryOptions({
-    queryKey: ["notification", id, outcome === "unfinished" ? "unfinished" : "finished"],
+    queryKey: [notificationKey, id, outcome === "unfinished" ? "unfinished" : "finished"],
     queryFn: ({ signal }) =>
       call((owner) => owner.notification({ params: { id } }), { signal }).catch(
         (error: unknown) => {
