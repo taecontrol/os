@@ -5,7 +5,7 @@ Status: Accepted
 
 ## Context
 
-The owner's two local clients use different revisions of MCP. Claude Code 2.1.332 uses 2026-07-28. Codex 0.172 uses 2025-06-18. A client's next request can land in a different Cloudflare Worker isolate, so an in-memory session cannot carry its identity or capabilities between requests.
+Two common local MCP clients use different revisions of MCP. Claude Code 2.1.332 uses 2026-07-28. Codex 0.172 uses 2025-06-18. A client's next request can land in a different Cloudflare Worker isolate, so an in-memory session cannot carry its identity or capabilities between requests.
 
 Effect 4.1.7's request-scoped transport serves 2026-07-28. Its transport for the 2025 revisions keeps sessions in memory. The official MCP SDK 2.4.0 served both clients against local workerd without sessions.
 
