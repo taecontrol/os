@@ -125,6 +125,8 @@ export const reportOwnerWriteFailure = (
 };
 
 export const retryBlocked = async (refetch: () => Promise<void>) => {
+  if (blocking?.kind === "sign-in-failed") return reloadForSignIn();
+  if (blocking?.kind === "signing-in") return;
   const before = blockedTimes;
   await refetch();
   if (blockedTimes === before) show(null);

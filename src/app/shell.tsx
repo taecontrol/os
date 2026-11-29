@@ -3,7 +3,7 @@ import { Link, Outlet, useLocation } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { Toast, ToastAction, ToastClose, ToastRegion, ToastTitle } from "@ui-sdk/react/toast";
 import * as React from "react";
-import { type Blocking, reloadForSignIn, useBlocking } from "./failures.ts";
+import { type Blocking, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, SlidersIcon, Spinner } from "./icons.tsx";
 import {
@@ -150,8 +150,7 @@ const blockingCopy = (blocking: Blocking): { readonly title: string; readonly bo
 const BlockingScreen = ({ blocking }: { blocking: Blocking }) => {
   const queryClient = useQueryClient();
   const { title, body } = blockingCopy(blocking);
-  const retry = () =>
-    blocking.kind === "sign-in-failed" ? reloadForSignIn() : retryOwnerScreen(queryClient);
+  const retry = () => retryOwnerScreen(queryClient);
   return (
     <main className="wall">
       <Brand />

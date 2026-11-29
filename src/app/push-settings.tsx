@@ -5,6 +5,7 @@ import * as React from "react";
 import { call, failureOf } from "./api.ts";
 import {
   holdSignInReload,
+  isBlocked,
   releaseSignInReload,
   rememberSignInNotice,
   reportFailure,
@@ -174,7 +175,11 @@ const sync = async (manager: PushManager, client: QueryClient, retry: boolean) =
     id: saveToast,
     duration: Number.POSITIVE_INFINITY,
     dismissible: false,
-    action: { label: "Try again", onAction: () => syncPush(client, "retry"), dismiss: false },
+    action: {
+      label: "Try again",
+      onAction: () => (isBlocked() ? retryOwnerScreen(client) : syncPush(client, "retry")),
+      dismiss: false,
+    },
   });
 };
 
