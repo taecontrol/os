@@ -3,7 +3,6 @@ import { Link, Outlet, useLocation } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { Toast, ToastAction, ToastClose, ToastRegion, ToastTitle } from "@ui-sdk/react/toast";
 import * as React from "react";
-import { flushSync } from "react-dom";
 import { type Blocking, retryBlocked, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, Spinner } from "./icons.tsx";
@@ -205,13 +204,9 @@ const tabs = [
 ] as const;
 
 const Nav = () => {
-  const { pathname } = useLocation();
-  const [tapped, setTapped] = React.useState<string | null>(null);
-  React.useEffect(() => setTapped(null), [pathname]);
-  const shown = tapped ?? pathname;
-  const active = tabOf(shown);
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const active = tabOf(pathname);
   const connections = useQuery(connectionsQuery).data?.filter((item) => item.status !== "revoked");
-  const tap = (to: string) => () => flushSync(() => setTapped(to));
   return (
     <nav className="nav" aria-label="Main">
       <Brand />
@@ -221,7 +216,6 @@ const Nav = () => {
             to={item.to}
             className="nav-item"
             aria-current={item.tab === active ? "page" : undefined}
-            onClick={tap(item.to)}
           >
             <span className="nav-content">
               {item.icon}
@@ -237,8 +231,7 @@ const Nav = () => {
                     params={{ id: connection.id }}
                     className="nav-sub-item"
                     data-status={connection.status}
-                    aria-current={shown === `/connections/${connection.id}` ? "true" : undefined}
-                    onClick={tap(`/connections/${connection.id}`)}
+                    aria-current={pathname === `/connections/${connection.id}` ? "true" : undefined}
                   >
                     <span className="nav-sub-name">{connection.name}</span>
                     <span className="nav-sub-status">{statusLine(connection)}</span>
