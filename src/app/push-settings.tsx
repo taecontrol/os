@@ -70,7 +70,10 @@ const observe = (subscription: PushSubscription | null | undefined) => {
   if (subscription === null) {
     savedEndpoint = undefined;
     toast.dismiss(saveToast);
-    if (device.subscribed === true) rememberSignInNotice(null);
+    if (device.subscribed === true) {
+      rememberSignInNotice(null);
+      toast.dismiss(toggleToast);
+    }
   } else if (subscription !== undefined) {
     lastEndpoint = subscription.endpoint;
   }
