@@ -22,7 +22,7 @@ import {
   useCapabilityTitle,
 } from "./queries.ts";
 import { tapped, destinationRendered } from "./timing.ts";
-import { isAllowed, revoke, setGrant, useGrantChoice, useWrites } from "./writes.ts";
+import { isAllowed, revoke, setGrant, useWrite } from "./writes.ts";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -107,10 +107,9 @@ const PermissionRow = ({
   capability: Capability;
 }) => {
   const client = useQueryClient();
-  const { locked } = useWrites(connection.id);
-  const choice = useGrantChoice(connection.id, capability.id);
-  const granting = choice !== undefined;
-  const allowed = choice ?? isAllowed(connection, capability.id);
+  const { locked, pending } = useWrite(connection.id);
+  const granting = pending?.kind === "grant" && pending.capability === capability.id;
+  const allowed = granting ? pending.allowed : isAllowed(connection, capability.id);
   const note = permissionNote(connection);
   return (
     <div className="setting">
@@ -158,12 +157,13 @@ const Detail = ({ label, children }: { label: string; children: React.ReactNode 
 
 const RevokeAction = ({ connection }: { connection: Connection }) => {
   const client = useQueryClient();
-  const { revoking, locked } = useWrites(connection.id);
+  const { locked, pending } = useWrite(connection.id);
+  const revoking = pending?.kind === "revoke";
   return (
     <AlertDialog>
       <AlertDialogTrigger
         className="btn danger"
-        disabled={revoking || locked}
+        disabled={locked}
         data-busy={revoking ? "" : undefined}
         aria-busy={revoking}
       >
@@ -183,6 +183,7 @@ const RevokeAction = ({ connection }: { connection: Connection }) => {
           <AlertDialogClose
             className="btn danger solid"
             value="confirm"
+            disabled={locked}
             onClick={() => revoke(client, connection.id)}
           >
             Revoke

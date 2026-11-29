@@ -1,155 +1,103 @@
-import { MutationObserver, type QueryClient, useMutationState } from "@tanstack/react-query";
+import {
+  MutationObserver,
+  type QueryClient,
+  useIsMutating,
+  useMutationState,
+} from "@tanstack/react-query";
 import { toast } from "@ui-sdk/react/toast";
-import { useSyncExternalStore } from "react";
-import { call, failureOf } from "./api.ts";
-import { type Connection, connectionsQuery } from "./queries.ts";
+import { call, type Failure, failureOf } from "./api.ts";
+import { reportFailure } from "./failures.ts";
+import { type Connection, connectionsQuery, ownerRefusals } from "./queries.ts";
 
-class Dropped extends Error {}
+type Write =
+  | { readonly kind: "grant"; readonly capability: string; readonly allowed: boolean }
+  | { readonly kind: "revoke" };
 
-type Ticket = { readonly id: string; readonly order: number; readonly epoch: number };
-
-type GrantChoice = {
-  readonly ticket: Ticket;
-  readonly capability: string;
-  readonly allowed: boolean;
-};
-
-let lastOrder = 0;
-const latestOrder = new Map<string, number>();
-const epochs = new Map<string, number>();
-const reloading = new Set<string>();
-const listeners = new Set<() => void>();
+const writeKey = (id: string) => ["connection-write", id] as const;
 
 const refusalsRetryCannotFix = new Set(["connection_revoked", "connection_not_found"]);
 
-const notify = () => {
-  for (const listener of listeners) listener();
-};
+const outcomeUnknown = (failure: Failure) =>
+  failure.kind === "unanswered" ||
+  failure.kind === "unexpected" ||
+  (failure.kind === "refused" && failure.code === "unavailable");
 
-const issue = (id: string): Ticket => {
-  lastOrder += 1;
-  latestOrder.set(id, lastOrder);
-  return { id, order: lastOrder, epoch: epochs.get(id) ?? 0 };
-};
-
-const isLatest = (ticket: Ticket) => latestOrder.get(ticket.id) === ticket.order;
-
-const guard = (ticket: Ticket) => {
-  if ((epochs.get(ticket.id) ?? 0) !== ticket.epoch) throw new Dropped();
-};
-
-const scopeOf = (id: string) => ({ id: `connection:${id}` });
-
-const grantKey = (id: string) => ["grant", id] as const;
-
-const confirm = (client: QueryClient, connection: Connection) => {
-  client.setQueryData(connectionsQuery.queryKey, (list) =>
-    list?.map((item) => (item.id === connection.id ? connection : item)),
-  );
-  void client.refetchQueries({ queryKey: connectionsQuery.queryKey, fetchStatus: "fetching" });
-};
-
-const outcomeUnknown = (error: unknown) => {
-  const { kind } = failureOf(error);
-  return kind === "unanswered" || kind === "unexpected";
-};
-
-const reload = async (client: QueryClient, id: string) => {
-  epochs.set(id, (epochs.get(id) ?? 0) + 1);
-  reloading.add(id);
-  notify();
-  toast.error("Couldn't confirm the change.", { duration: 6000 });
-  try {
-    await client.refetchQueries({ queryKey: connectionsQuery.queryKey });
-  } finally {
-    reloading.delete(id);
-    notify();
-  }
-};
-
-const failed = async (
-  client: QueryClient,
-  ticket: Ticket,
-  error: unknown,
-  message: string,
-  retry: () => void,
-) => {
-  if (error instanceof Dropped) return;
-  if (outcomeUnknown(error)) return reload(client, ticket.id);
-  if (!isLatest(ticket)) return;
-  const failure = failureOf(error);
-  if (failure.kind === "refused") {
-    toast.error(message, {
-      duration: 6000,
-      ...(refusalsRetryCannotFix.has(failure.code)
-        ? {}
-        : { action: { label: "Try again", onAction: retry } }),
+const readStartedNow = (client: QueryClient) =>
+  new Promise<void>((resolve) => {
+    const cache = client.getQueryCache();
+    const find = () => cache.find({ queryKey: connectionsQuery.queryKey, exact: true });
+    const before = find();
+    const updatesBefore = before?.state.dataUpdateCount ?? 0;
+    const landed = () => {
+      const query = find();
+      if (query === undefined) return false;
+      return query.state.dataUpdateCount > (query === before ? updatesBefore : 0);
+    };
+    const unsubscribe = cache.subscribe(() => {
+      if (!landed()) return;
+      unsubscribe();
+      resolve();
     });
+    void client.refetchQueries({ queryKey: connectionsQuery.queryKey, exact: true });
+  });
+
+const tell = (failure: Failure, message: string, retry: () => void) => {
+  if (failure.kind === "signed-out") return reportFailure(failure, "everything");
+  if (outcomeUnknown(failure)) {
+    return toast.error("Couldn't confirm the change.", { duration: 6000 });
   }
-  await client.invalidateQueries({ queryKey: connectionsQuery.queryKey });
+  if (failure.kind !== "refused") return;
+  if (ownerRefusals.has(failure.code)) return reportFailure(failure, "everything");
+  toast.error(message, {
+    duration: 6000,
+    ...(refusalsRetryCannotFix.has(failure.code)
+      ? {}
+      : { action: { label: "Try again", onAction: retry } }),
+  });
+};
+
+const writing = (client: QueryClient, id: string) =>
+  client.isMutating({ mutationKey: writeKey(id) }) > 0;
+
+const send = (client: QueryClient, id: string, write: Write) => {
+  if (writing(client, id)) return;
+  const retry = () => send(client, id, write);
+  void new MutationObserver<void, never, Write>(client, {
+    mutationKey: writeKey(id),
+    mutationFn: async () => {
+      try {
+        await call((owner) => {
+          if (write.kind === "revoke") return owner.revoke({ params: { id } });
+          const params = { id, capability: write.capability };
+          return write.allowed
+            ? owner.putGrant({ params, payload: { mode: "allow" } })
+            : owner.deleteGrant({ params });
+        });
+      } catch (error) {
+        tell(
+          failureOf(error),
+          write.kind === "revoke" ? "Couldn't revoke." : "Couldn't save.",
+          retry,
+        );
+      }
+      await readStartedNow(client);
+    },
+  }).mutate(write);
 };
 
 export const isAllowed = (connection: Connection, capability: string) =>
   connection.grants.some((grant) => grant.capability === capability && grant.mode === "allow");
 
-export const setGrant = (client: QueryClient, id: string, capability: string, allowed: boolean) => {
-  void new MutationObserver<Connection, unknown, GrantChoice>(client, {
-    mutationKey: grantKey(id),
-    scope: scopeOf(id),
-    mutationFn: async (choice) => {
-      guard(choice.ticket);
-      return call((owner) =>
-        choice.allowed
-          ? owner.putGrant({
-              params: { id, capability: choice.capability },
-              payload: { mode: "allow" },
-            })
-          : owner.deleteGrant({ params: { id, capability: choice.capability } }),
-      );
-    },
-    onSuccess: (connection) => confirm(client, connection),
-    onError: (error, choice) =>
-      failed(client, choice.ticket, error, "Couldn't save.", () =>
-        setGrant(client, id, capability, allowed),
-      ),
-  })
-    .mutate({ ticket: issue(id), capability, allowed })
-    .catch(() => undefined);
-};
+export const setGrant = (client: QueryClient, id: string, capability: string, allowed: boolean) =>
+  send(client, id, { kind: "grant", capability, allowed });
 
-export const revoke = (client: QueryClient, id: string) => {
-  void new MutationObserver<Connection, unknown, Ticket>(client, {
-    mutationKey: ["revoke", id],
-    scope: scopeOf(id),
-    mutationFn: async (ticket) => {
-      guard(ticket);
-      return call((owner) => owner.revoke({ params: { id } }));
-    },
-    onSuccess: (connection) => confirm(client, connection),
-    onError: (error, ticket) =>
-      failed(client, ticket, error, "Couldn't revoke.", () => revoke(client, id)),
-  })
-    .mutate(issue(id))
-    .catch(() => undefined);
-};
+export const revoke = (client: QueryClient, id: string) => send(client, id, { kind: "revoke" });
 
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
-
-export const useGrantChoice = (id: string, capability: string) =>
-  useMutationState({
-    filters: { mutationKey: grantKey(id), status: "pending" },
-    select: (mutation) => mutation.state.variables as GrantChoice,
-  }).findLast((choice) => choice.capability === capability)?.allowed;
-
-export const useWrites = (id: string) => {
-  const revoking = useMutationState({
-    filters: { mutationKey: ["revoke", id], status: "pending" },
-  }).length;
-  const locked = useSyncExternalStore(subscribe, () => reloading.has(id));
-  return { revoking: revoking > 0, locked };
+export const useWrite = (id: string) => {
+  const locked = useIsMutating({ mutationKey: writeKey(id) }) > 0;
+  const pending = useMutationState({
+    filters: { mutationKey: writeKey(id), status: "pending" },
+    select: (mutation) => mutation.state.variables as Write,
+  }).at(-1);
+  return { locked, pending };
 };
