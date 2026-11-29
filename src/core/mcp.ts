@@ -17,6 +17,8 @@ import { noStore, Unavailable } from "./refusal.ts";
 
 const messageLimit = 200;
 const detailsLimit = 10_000;
+const messageLength = `1 to ${messageLimit} UTF-16 code units`;
+const detailsLength = `up to ${detailsLimit.toLocaleString("en-US")} UTF-16 code units`;
 
 const notificationTool = {
   name: "send_notification",
@@ -25,8 +27,13 @@ const notificationTool = {
   inputSchema: {
     type: "object" as const,
     properties: {
-      message: { type: "string", minLength: 1, maxLength: messageLimit, pattern: "\\S" },
-      details: { type: "string", maxLength: detailsLimit },
+      message: {
+        type: "string",
+        minLength: 1,
+        pattern: "\\S",
+        description: `Non-blank plain text, ${messageLength}.`,
+      },
+      details: { type: "string", description: `Markdown, ${detailsLength}.` },
     },
     required: ["message"],
     additionalProperties: false,
@@ -104,7 +111,7 @@ export const mcp = Effect.gen(function* () {
             );
           case "InvalidInput":
             return toolResult(
-              "Provide a message of 1 to 200 characters and optional details of up to 10,000 characters.",
+              `Provide a non-blank message of ${messageLength} and optional details of ${detailsLength}.`,
               true,
             );
           case "NoDevice":

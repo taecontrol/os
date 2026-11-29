@@ -11,7 +11,7 @@ Effect 4.1.7's request-scoped transport serves 2026-07-28. Its transport for the
 
 ## Decision
 
-Use the official MCP SDK for the stateless HTTP transport and its low-level request handlers. Each POST uses the connection Core authenticated for that request. Core checks the grant and records a call before parsing the tool's input. The SDK's high-level registration would reject a call to a hidden tool or reject invalid arguments before Core could audit it.
+Use the official MCP SDK for the stateless HTTP transport and its low-level request handlers. Each POST uses the connection Core authenticated for that request. For a known tool call that passes the SDK's MCP envelope validation, Core checks the grant and records the attempt before validating the tool's input fields. The SDK's high-level registration would reject a call to a hidden tool or reject invalid arguments before Core could audit it.
 
 ## Consequences
 
