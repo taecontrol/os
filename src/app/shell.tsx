@@ -3,13 +3,13 @@ import { Link, Outlet, useLocation } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { Toast, ToastAction, ToastClose, ToastRegion, ToastTitle } from "@ui-sdk/react/toast";
 import * as React from "react";
-import { type Blocking, useBlocking } from "./failures.ts";
+import { type Blocking, retryBlocked, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, SlidersIcon, Spinner } from "./icons.tsx";
 import {
   pushSyncRetry,
   pushToggleRetry,
-  retryOwnerScreen,
+  syncPush,
   usePushAtStart,
   usePushTogglePending,
 } from "./push-settings.tsx";
@@ -151,7 +151,10 @@ const blockingCopy = (blocking: Blocking): { readonly title: string; readonly bo
 const BlockingScreen = ({ blocking }: { blocking: Blocking }) => {
   const queryClient = useQueryClient();
   const { title, body } = blockingCopy(blocking);
-  const retry = () => retryOwnerScreen(queryClient);
+  const retry = () =>
+    retryBlocked(async () => {
+      await Promise.all([queryClient.invalidateQueries(), syncPush(queryClient, "retry")]);
+    });
   return (
     <main className="wall">
       <Brand />
