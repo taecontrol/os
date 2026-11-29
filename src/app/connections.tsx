@@ -18,8 +18,8 @@ import {
   type Capability,
   capabilitiesQuery,
   type Connection,
-  connectionsQuery,
   useCapabilityTitle,
+  useConnectionsReadOnView,
 } from "./queries.ts";
 import { tapped, destinationRendered } from "./timing.ts";
 import { isAllowed, revoke, setGrant, useWrite } from "./writes.ts";
@@ -66,7 +66,7 @@ const ConnectionRow = ({ connection }: { connection: Connection }) => {
 };
 
 export const ConnectionsScreen = () => {
-  const connections = useQuery(connectionsQuery).data;
+  const connections = useConnectionsReadOnView().data;
   const listed = connections?.filter((connection) => connection.status !== "revoked");
   return (
     <div className="scroll">
@@ -292,7 +292,7 @@ const ConnectionPage = ({ connection }: { connection: Connection }) => {
 export const ConnectionScreen = () => {
   const { id } = useParams({ from: "/app/connections/$id" });
   const state = useLocation({ select: (location) => location.state });
-  const query = useQuery(connectionsQuery);
+  const query = useConnectionsReadOnView();
   const connection = query.data?.find((item) => item.id === id);
   const gone = connection === undefined && query.isSuccess && !query.isFetching;
   return (

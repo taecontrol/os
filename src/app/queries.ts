@@ -5,7 +5,9 @@ import {
   QueryClient,
   queryOptions,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
+import * as React from "react";
 import type * as contract from "../core/owner-contract.ts";
 import { call, failureOf } from "./api.ts";
 import { reportFailure, reportSuccess } from "./failures.ts";
@@ -78,6 +80,16 @@ export const connectionsQuery = queryOptions({
   queryKey: ["connections"],
   queryFn: ({ signal }) => call((owner) => owner.connections(), { signal }),
 });
+
+export const useConnectionsReadOnView = () => {
+  const client = useQueryClient();
+  const query = useQuery({ ...connectionsQuery, refetchOnMount: false });
+  React.useEffect(() => {
+    if (client.getQueryData(connectionsQuery.queryKey) === undefined) return;
+    void client.refetchQueries({ queryKey: connectionsQuery.queryKey, exact: true });
+  }, [client]);
+  return query;
+};
 
 export const auditQuery = (connection: string | undefined) =>
   infiniteQueryOptions({
