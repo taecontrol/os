@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import {
@@ -44,6 +44,7 @@ import {
   connectionsQuery,
   useCapabilityTitle,
 } from "./queries.ts";
+import { useBlocking } from "./failures.ts";
 import { useWide } from "./shell.tsx";
 import { coldOpenRendered, destinationRendered, tapped } from "./timing.ts";
 
@@ -142,18 +143,43 @@ type Shown =
   | { readonly kind: "loading" }
   | { readonly kind: "gone" };
 
-const knownOutcome = (listed: AuditEntry | undefined, read: AuditEntry | undefined) => {
-  if (listed === undefined || read === undefined) return listed ?? read;
-  return listed.outcome === "unfinished" ? read : listed;
-};
+type Source = { readonly entryId: string; readonly byId: boolean };
 
-const useShown = (entryId: string | undefined, listed: AuditEntry | undefined): Shown | null => {
-  const query = useQuery({ ...auditEntryQuery(entryId ?? ""), enabled: entryId !== undefined });
-  if (entryId === undefined) return null;
-  if (refusedWith(query.error, "audit_entry_not_found")) return { kind: "gone" };
-  const entry = knownOutcome(listed, query.data);
-  if (entry !== undefined) return { kind: "entry", entry };
-  return { kind: "loading" };
+const useShown = (
+  connection: string | undefined,
+  entryId: string | undefined,
+  listed: AuditEntry | undefined,
+): Shown | null => {
+  const client = useQueryClient();
+  const [source, setSource] = React.useState<Source | null>(null);
+  const lastRow = React.useRef<AuditEntry | undefined>(undefined);
+  let current = source;
+  if (entryId !== source?.entryId) {
+    current = entryId === undefined ? null : { entryId, byId: listed === undefined };
+    lastRow.current = undefined;
+    setSource(current);
+  } else if (current !== null && !current.byId && listed === undefined) {
+    current = { entryId: current.entryId, byId: true };
+    setSource(current);
+  }
+  if (current !== null && !current.byId) lastRow.current = listed;
+
+  const openedUnfinished =
+    current !== null && !current.byId && listed?.outcome === "unfinished" ? current.entryId : null;
+  React.useEffect(() => {
+    if (openedUnfinished === null) return;
+    void client.refetchQueries({ queryKey: auditQuery(connection).queryKey, exact: true });
+  }, [client, connection, openedUnfinished]);
+
+  const read = useQuery({
+    ...auditEntryQuery(current?.entryId ?? ""),
+    enabled: current?.byId === true,
+  });
+  if (current === null) return null;
+  if (!current.byId && listed !== undefined) return { kind: "entry", entry: listed };
+  if (refusedWith(read.error, "audit_entry_not_found")) return { kind: "gone" };
+  const entry = read.isFetchedAfterMount ? read.data : (lastRow.current ?? read.data);
+  return entry === undefined ? { kind: "loading" } : { kind: "entry", entry };
 };
 
 const Subtitle = ({ entry }: { entry: AuditEntry }) => {
@@ -268,25 +294,13 @@ const groupByDay = (list: ReadonlyArray<AuditEntry>) => {
   return groups;
 };
 
-const Rows = ({
-  list,
-  opened,
-  openId,
-}: {
-  list: ReadonlyArray<AuditEntry>;
-  opened: AuditEntry | undefined;
-  openId: string | null;
-}) => (
+const Rows = ({ list, openId }: { list: ReadonlyArray<AuditEntry>; openId: string | null }) => (
   <div className="panel rows">
     {groupByDay(list).map((group) => (
       <React.Fragment key={group.label}>
         <h2 className="day">{group.label}</h2>
         {group.items.map((entry) => (
-          <Row
-            key={entry.id}
-            entry={entry.id === opened?.id ? opened : entry}
-            open={entry.id === openId}
-          />
+          <Row key={entry.id} entry={entry} open={entry.id === openId} />
         ))}
       </React.Fragment>
     ))}
@@ -340,7 +354,8 @@ export const InboxScreen = () => {
   const audit = useInfiniteQuery(auditQuery(connection));
   const entries = audit.data?.pages.flatMap((page) => page.entries);
   const listed = entryId === undefined ? undefined : entries?.find((entry) => entry.id === entryId);
-  const shown = useShown(entryId, listed);
+  const shown = useShown(connection, entryId, listed);
+  const blocked = useBlocking() !== null;
   const filtered = connection !== undefined;
 
   React.useEffect(() => {
@@ -373,17 +388,15 @@ export const InboxScreen = () => {
             </div>
           ) : (
             <>
-              <Rows
-                list={entries}
-                opened={shown?.kind === "entry" ? shown.entry : undefined}
-                openId={wide ? (entryId ?? null) : null}
-              />
+              <Rows list={entries} openId={wide ? (entryId ?? null) : null} />
               {audit.hasNextPage && (
                 <footer className="more">
                   <Button
                     className="btn"
-                    pendingAnnouncement="Loading"
-                    onClick={() => audit.fetchNextPage()}
+                    disabled={audit.isFetching}
+                    data-busy={audit.isFetching ? "" : undefined}
+                    aria-busy={audit.isFetching}
+                    onClick={() => void audit.fetchNextPage()}
                   >
                     <span className="btn-label">Load more</span>
                     <span className="btn-wait">
@@ -396,7 +409,9 @@ export const InboxScreen = () => {
           )}
         </div>
       </div>
-      {wide ? shown !== null && <EntryPane shown={shown} /> : <EntrySheet shown={shown} />}
+      {wide
+        ? shown !== null && <EntryPane shown={shown} />
+        : !blocked && <EntrySheet shown={shown} />}
     </div>
   );
 };
