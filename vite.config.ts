@@ -1,5 +1,6 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
+import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite-plus";
 
 const testing = process.env.VITEST !== undefined;
@@ -13,9 +14,13 @@ const testBindings = {
 export default defineConfig(async ({ command }) => ({
   define: {
     SYNTHETIC_OWNER: JSON.stringify(command === "serve"),
+    BUILD_ID: JSON.stringify(Date.now().toString(36)),
   },
   server: { strictPort: true },
-  plugins: testing ? [] : [cloudflare()],
+  environments: {
+    client: { build: { rolldownOptions: { output: { codeSplitting: false } } } },
+  },
+  plugins: testing ? [] : [react(), cloudflare()],
   test: {
     projects: testing
       ? [
@@ -33,6 +38,14 @@ export default defineConfig(async ({ command }) => ({
               }),
             ],
             test: { name: "worker", include: ["test/core/**/*.test.ts"] },
+          },
+          {
+            test: {
+              name: "app",
+              environment: "happy-dom",
+              environmentOptions: { happyDOM: { url: "http://localhost/" } },
+              include: ["test/app/**/*.test.tsx"],
+            },
           },
           {
             test: {

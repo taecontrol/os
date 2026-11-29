@@ -1,6 +1,6 @@
 # OS
 
-OS is a Cloudflare Worker that one person, the owner, installs in their own Cloudflare account. Its goal is to give the owner's AI agents tools to act on what the owner cares about, such as memory, secrets, and Google accounts, and to show the owner what those agents did. The owner signs in through Cloudflare Access and can manage agent connections and grants through the Core HTTP API.
+OS is a Cloudflare Worker that one person, the owner, installs in their own Cloudflare account. Its goal is to give the owner's AI agents tools to act on what the owner cares about, such as memory, secrets, and Google accounts, and to show the owner what those agents did. The owner signs in through Cloudflare Access and uses its web app, on a computer or installed on a phone's Home Screen, to approve agent connections, choose what each may do, and read what agents did.
 
 ## Install
 
@@ -104,6 +104,8 @@ Then run `curl -i -H 'Cf-Access-Jwt-Assertion: x' https://os.example.com/mcp`. I
 
 Last, open `https://os.example.com/api/owner` in a browser and sign in. It shows your email. This first sign-in records you as the owner.
 
+To install OS on an iPhone, open `https://os.example.com` in Safari, sign in, and choose **Share → Add to Home Screen**.
+
 ## Update OS
 
 From the updated checkout, build OS and apply pending migrations to the existing D1 database.
@@ -134,4 +136,4 @@ Until the reset, the new owner and machine requests get `503` with `{"error":"ow
 
 ## Run locally
 
-Put `OWNER_EMAIL=owner@example.com` in `.dev.vars`, run `vp run dev`, and open `/api/owner` at the address it prints. It shows that email. Locally, OS signs in every visitor as that email, without Cloudflare Access, so it listens only on localhost. To open it from another device, bind it to one address that device can reach, such as a Tailscale IP: `vp run dev --host <ip>`. OS signs in anyone who reaches that address as the owner. Agents still sign in only through localhost, because OAuth needs HTTPS on any other address. `vp run owner:reset:local` resets the local owner.
+Put `OWNER_EMAIL=owner@example.com` in `.dev.vars`, run `vp run dev`, and open the address it prints. The web app opens, and `/api/owner` shows that email. Locally, OS signs in every visitor as that email, without Cloudflare Access, so it listens only on localhost. To open it from another device, bind it to one address that device can reach, such as a Tailscale IP: `vp run dev --host <ip>`. OS signs in anyone who reaches that address as the owner. Agents still sign in only through localhost, because OAuth needs HTTPS on any other address. `vp run owner:reset:local` resets the local owner.

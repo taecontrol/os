@@ -13,7 +13,17 @@ The `os-core` Worker owns owner sign-in, agent connections, capability grants, a
 - Agent calls and audit: `src/core/gate.ts` records the grant decision before running an action. `src/core/audit.ts` reads the audit log for the owner.
 - MCP clients over OAuth: `src/core/oauth.ts` runs the authorization server from `@cloudflare/workers-oauth-provider` for the OAuth client allowlist, screens `/oauth/token`, creates the connection when a client redeems its code, and checks every `/mcp` bearer token against a live connection. `src/core/consent.ts` turns `/authorize` into a consent request and serves the owner's consent API. Consent requests and OAuth grants live in the `OAUTH_KV` namespace.
 - Configuration: `wrangler.jsonc` declares the Worker, its D1 and KV bindings, and the required secrets; `src/core/config.ts` validates the secrets.
+- Speed samples: `POST /api/timings` in `src/core/owner-api.ts` writes one `pwa_timing` log line per sample the PWA reports.
 - Tests: `test/core/` runs in workerd; `test/*.test.ts` runs in Node (production build, owner reset, dev server, no-comments rule).
+
+## PWA
+
+The owner's web app, served by `os-core` as static assets behind Access. `index.html` loads `src/app/main.tsx`; `public/` holds the manifest, the icons, and `_headers`. `wrangler.jsonc` sends API, OAuth, and machine paths to the Worker first and every other path to the app.
+
+- Routes and preloading: `src/app/router.tsx`. The shell, navigation, and failure screens: `src/app/shell.tsx`.
+- Screens: `src/app/inbox.tsx`, `src/app/connections.tsx`, `src/app/consent.tsx`.
+- Data: `src/app/api.ts` derives the client from `OwnerApi` in `src/core/owner-contract.ts`; `src/app/queries.ts` holds the query cache and its keys; `src/app/writes.ts` runs grant and revoke writes one at a time per connection; `src/app/failures.ts` handles sign-in reloads and the screens that block owner data.
+- Speed reporting: `src/app/timing.ts`. Type checking uses `src/app/tsconfig.json`, which adds DOM types for the app only.
 
 ## Tooling
 
