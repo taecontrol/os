@@ -113,9 +113,9 @@ export const auditEntryQuery = (id: string) =>
     meta: { handles: ["audit_entry_not_found"] },
   });
 
-export const notificationQuery = (id: string) =>
+export const notificationQuery = ({ id, outcome }: Pick<AuditEntry, "id" | "outcome">) =>
   queryOptions({
-    queryKey: ["notification", id],
+    queryKey: ["notification", id, outcome === "unfinished" ? "unfinished" : "finished"],
     queryFn: ({ signal }) =>
       call((owner) => owner.notification({ params: { id } }), { signal }).catch(
         (error: unknown) => {
@@ -123,6 +123,7 @@ export const notificationQuery = (id: string) =>
           throw error;
         },
       ),
+    staleTime: (query) => (query.state.data == null ? 0 : Number.POSITIVE_INFINITY),
   });
 
 export const pushKeyQuery = queryOptions({

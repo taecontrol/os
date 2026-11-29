@@ -17,7 +17,7 @@ const Details = ({ source }: { source: string }) => {
 };
 
 export const NotificationContent = ({ entry }: { entry: AuditEntry }) => {
-  const { data } = useQuery(notificationQuery(entry.id));
+  const { data } = useQuery(notificationQuery(entry));
   if (data == null) return null;
   const notDelivered = entry.reason === "NoDevice";
   return (

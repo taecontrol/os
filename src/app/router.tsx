@@ -64,7 +64,7 @@ const inboxEntryRoute = createRoute({
     const entry = listedEntry(queryClient, deps.connection, params.entryId);
     if (entry === undefined) preload(queryClient.ensureQueryData(auditEntryQuery(params.entryId)));
     if (entry?.capability === notificationsSend.id) {
-      preload(queryClient.ensureQueryData(notificationQuery(params.entryId)));
+      preload(queryClient.ensureQueryData(notificationQuery(entry)));
     }
   },
 });
