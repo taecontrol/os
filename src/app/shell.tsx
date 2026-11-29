@@ -6,7 +6,12 @@ import * as React from "react";
 import { type Blocking, reloadForSignIn, retryBlocked, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, SlidersIcon, Spinner } from "./icons.tsx";
-import { syncPush, usePushAtStart } from "./push-settings.tsx";
+import {
+  pushToggleRetry,
+  syncPush,
+  usePushAtStart,
+  usePushTogglePending,
+} from "./push-settings.tsx";
 import { connectionsQuery } from "./queries.ts";
 import { retriedConnection, useWrite } from "./writes.ts";
 
@@ -179,6 +184,18 @@ const RetryAction = ({ connection }: { connection: string }) => {
   );
 };
 
+const PushToggleAction = () => {
+  const pending = usePushTogglePending();
+  return (
+    <ToastAction
+      className="btn ghost toast-action"
+      disabled={pending}
+      aria-busy={pending || undefined}
+      data-disabled={pending ? "" : undefined}
+    />
+  );
+};
+
 export const Root = () => {
   usePushAtStart();
   const blocking = useBlocking();
@@ -198,7 +215,9 @@ export const Root = () => {
                 !
               </span>
               <ToastTitle className="toast-text" />
-              {retried !== null ? (
+              {item.data === pushToggleRetry ? (
+                <PushToggleAction />
+              ) : retried !== null ? (
                 <RetryAction connection={retried} />
               ) : (
                 <ToastAction className="btn ghost toast-action" />

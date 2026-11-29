@@ -38,11 +38,15 @@ let lastEndpoint: string | undefined;
 let savedEndpoint: string | undefined;
 const saveToast = "push-save";
 const toggleToast = "push-toggle";
+export const pushToggleRetry = Symbol("push-toggle-retry");
 
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
+
+export const usePushTogglePending = () =>
+  React.useSyncExternalStore(subscribe, () => device.pending !== null);
 
 const show = (next: Partial<Device>) => {
   device = { ...device, ...next };
@@ -151,6 +155,7 @@ const failedToggle = (
     id: unsaved ? saveToast : toggleToast,
     duration: unsaved ? Number.POSITIVE_INFINITY : 6000,
     dismissible: !unsaved,
+    data: pushToggleRetry,
     action: {
       label: mayBeOn ? "Turn off" : "Try again",
       onAction: () => toggle(client, mayBeOn ? "off" : target),
@@ -257,12 +262,13 @@ const turnOff = async (manager: PushManager, client: QueryClient) => {
 };
 
 const toggle = (client: QueryClient, target: Pending) => {
+  if (device.pending !== null) return;
   const manager = declarativePush();
   if (manager === null) return;
+  show({ pending: target });
   const prompted =
     target === "on" && Notification.permission === "default" ? startPermissionPrompt() : undefined;
   return enqueue(async () => {
-    show({ pending: target });
     try {
       if (target === "on") await turnOn(manager, client, prompted);
       else await turnOff(manager, client);
