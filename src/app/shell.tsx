@@ -3,10 +3,10 @@ import { Link, Outlet, useLocation } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { Toast, ToastAction, ToastClose, ToastRegion, ToastTitle } from "@ui-sdk/react/toast";
 import * as React from "react";
-import { type Blocking, retryBlocked, useBlocking } from "./failures.ts";
+import { type Blocking, reloadForSignIn, retryBlocked, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, SlidersIcon, Spinner } from "./icons.tsx";
-import { usePushAtStart } from "./push-settings.tsx";
+import { syncPush, usePushAtStart } from "./push-settings.tsx";
 import { connectionsQuery } from "./queries.ts";
 import { retriedConnection, useWrite } from "./writes.ts";
 
@@ -103,6 +103,11 @@ const ownerCopy: Record<string, { readonly title: string; readonly body: string 
 
 const blockingCopy = (blocking: Blocking): { readonly title: string; readonly body: string } => {
   switch (blocking.kind) {
+    case "signing-in":
+      return {
+        title: "Signing you in",
+        body: "OS will reload after the notification setting finishes updating.",
+      };
     case "sign-in-failed":
       return {
         title: "Couldn't sign you in",
@@ -141,21 +146,24 @@ const BlockingScreen = ({ blocking }: { blocking: Blocking }) => {
   const queryClient = useQueryClient();
   const { title, body } = blockingCopy(blocking);
   const retry = async () => {
-    if (blocking.kind === "sign-in-failed" || blocking.reloadOnRetry)
-      return window.location.reload();
-    await retryBlocked(() => queryClient.invalidateQueries());
+    if (blocking.kind === "sign-in-failed") return reloadForSignIn();
+    await retryBlocked(async () => {
+      await Promise.all([queryClient.invalidateQueries(), syncPush(queryClient)]);
+    });
   };
   return (
     <main className="wall">
       <Brand />
       <h1>{title}</h1>
       <p className="muted">{body}</p>
-      <Button className="btn solid" pendingAnnouncement="Trying again" onClick={retry}>
-        <span className="btn-label">Try again</span>
-        <span className="btn-wait">
-          <Spinner />
-        </span>
-      </Button>
+      {blocking.kind !== "signing-in" && (
+        <Button className="btn solid" pendingAnnouncement="Trying again" onClick={retry}>
+          <span className="btn-label">Try again</span>
+          <span className="btn-wait">
+            <Spinner />
+          </span>
+        </Button>
+      )}
     </main>
   );
 };
@@ -195,9 +203,11 @@ export const Root = () => {
               ) : (
                 <ToastAction className="btn ghost toast-action" />
               )}
-              <ToastClose className="btn icon ghost" aria-label="Dismiss">
-                <CloseIcon size={16} />
-              </ToastClose>
+              {item.dismissible !== false && (
+                <ToastClose className="btn icon ghost" aria-label="Dismiss">
+                  <CloseIcon size={16} />
+                </ToastClose>
+              )}
             </Toast>
           );
         }}

@@ -1,14 +1,12 @@
 import { useSyncExternalStore } from "react";
 import type { Failure } from "./api.ts";
 
-export type Blocking = (
+export type Blocking =
   | Exclude<Failure, { readonly kind: "signed-out" }>
-  | { readonly kind: "sign-in-failed" }
-) & { readonly reloadOnRetry?: true };
+  | { readonly kind: "signing-in" | "sign-in-failed" };
 
 const reloadedForSignIn = "os.reloadedForSignIn";
 type SignInNotice = "push-turn-on";
-type FailureRecovery = Pick<Blocking, "reloadOnRetry"> & { readonly notice?: SignInNotice };
 
 export const ownerRefusals: ReadonlySet<string> = new Set([
   "not_owner",
@@ -46,7 +44,7 @@ export const takeSignInNotice = (notice: SignInNotice) => {
 
 let blocking: Blocking | null = null;
 let blockedTimes = 0;
-let reloading = false;
+let signIn: "idle" | "held" | "waiting" | "reloading" = "idle";
 const listeners = new Set<() => void>();
 
 const show = (next: Blocking | null) => {
@@ -56,7 +54,7 @@ const show = (next: Blocking | null) => {
 
 const block = (next: Blocking) => {
   blockedTimes += 1;
-  show({ ...next, reloadOnRetry: next.reloadOnRetry ?? blocking?.reloadOnRetry });
+  show(next);
 };
 
 const subscribe = (listener: () => void) => {
@@ -70,31 +68,57 @@ export const useBlocking = () => useSyncExternalStore(subscribe, () => blocking)
 
 export const isBlocked = () => blocking !== null;
 
-const signedOut = (notice?: SignInNotice) => {
-  if (reloading) return;
-  if (remembered.get() !== null) return block({ kind: "sign-in-failed" });
-  reloading = true;
-  remembered.set(notice ?? "1");
+export const reloadForSignIn = () => {
+  if (signIn === "held") {
+    signIn = "waiting";
+    block({ kind: "signing-in" });
+    return;
+  }
+  if (signIn !== "idle") return;
+  signIn = "reloading";
   window.location.reload();
 };
 
+export const holdSignInReload = () => {
+  if (signIn === "idle") signIn = "held";
+};
+
+export const releaseSignInReload = () => {
+  if (signIn === "held") signIn = "idle";
+  if (signIn === "waiting") {
+    signIn = "idle";
+    reloadForSignIn();
+  }
+};
+
+const signedOut = (notice?: SignInNotice) => {
+  if (signIn === "waiting") {
+    if (notice !== undefined) remembered.set(notice);
+    return;
+  }
+  if (signIn === "reloading") return;
+  if (remembered.get() !== null) return block({ kind: "sign-in-failed" });
+  remembered.set(notice ?? "1");
+  reloadForSignIn();
+};
+
 export const reportSuccess = () => {
-  if (!reloading) remembered.set(null);
+  if (signIn === "idle" || signIn === "held") remembered.set(null);
 };
 
 export const reportFailure = (
   failure: Failure,
   scope: "everything" | "session-only",
-  recovery?: FailureRecovery,
+  notice?: SignInNotice,
 ) => {
-  if (failure.kind === "signed-out") return signedOut(recovery?.notice);
-  if (scope === "session-only") return;
-  block({ ...failure, reloadOnRetry: recovery?.reloadOnRetry });
+  if (failure.kind === "signed-out") return signedOut(notice);
+  if (scope === "everything" && signIn !== "waiting" && signIn !== "reloading") block(failure);
 };
 
 export const reportOwnerWriteFailure = (
   failure: Failure,
-  options?: FailureRecovery & {
+  options?: {
+    readonly notice?: SignInNotice;
     readonly handlesRefusal?: (code: string) => boolean;
   },
 ) => {
@@ -102,7 +126,7 @@ export const reportOwnerWriteFailure = (
     failure.kind === "refused" &&
     ownerRefusals.has(failure.code) &&
     options?.handlesRefusal?.(failure.code) !== true;
-  reportFailure(failure, blocks ? "everything" : "session-only", options);
+  reportFailure(failure, blocks ? "everything" : "session-only", options?.notice);
 };
 
 export const retryBlocked = async (refetch: () => Promise<void>) => {
