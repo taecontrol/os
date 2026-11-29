@@ -15,9 +15,9 @@ The first design kept the screen up to date from write responses: it queued writ
 
 Every connection fact on screen comes from one read: the list of connections. Nothing writes connection data into the client cache by hand, and a write's response never reaches the screen.
 
-A connection has at most one write at a time. A write sends its request, then reads the list again, starting that read after Core answers, and the connection unlocks only when such a read succeeds. If the answer is lost, the connection stays locked until a read started after the loss succeeds; a failed read shows the blocking failure screen and keeps the lock. While a write runs, the switch shows the tapped value as pending. Each new read of the list replaces any read still running, so the newest read is the one whose result shows.
+A connection has at most one write at a time. A write sends its request, then reads the list again, starting that read after Core answers, and the connection unlocks only when such a read succeeds. If the answer is lost, the connection stays locked until a read started after the loss succeeds; a failed read shows the blocking failure screen and keeps the lock. While a write runs, the switch shows the tapped value as pending. Each new read of the list replaces any read still running, so the newest read is the one whose result shows. The exception is the first read, before any list has loaded: a new read joins it instead.
 
-An Inbox entry has one copy on screen. The detail shows the row from the list the owner opened it from, or, for a deep link, the entry read by its id, and keeps that source while it stays open. Being absent from a refreshed list does not mean the entry was deleted: the detail then reads the entry by id, and only that read's not-found says it is gone.
+An Inbox entry opened from a list has one copy on screen: the detail shows that list's row. A deep link to an entry the list does not hold shows the entry read by its id. The detail keeps its source while it stays open, so a deep-linked entry that a list loads later appears twice, from two independent reads. Being absent from a refreshed list does not mean the entry was deleted: the detail then reads the entry by id, and only that read's not-found says it is gone.
 
 The owner chose this on 2026-11-28, after the third review round of #17.
 
