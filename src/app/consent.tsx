@@ -6,9 +6,10 @@ import { Input } from "@ui-sdk/react/input";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import * as React from "react";
 import { call, failureOf, refusedWith } from "./api.ts";
+import { ownerRefusals } from "./failures.ts";
 import { countGraphemes, timeOfDay } from "./format.ts";
 import { Spinner } from "./icons.tsx";
-import { capabilitiesQuery, type ConsentRequest, consentQuery, ownerRefusals } from "./queries.ts";
+import { capabilitiesQuery, type ConsentRequest, consentQuery } from "./queries.ts";
 import { Brand, useWide } from "./shell.tsx";
 
 export const refusalReasons = ["client_not_allowed", "invalid_request", "unavailable"] as const;

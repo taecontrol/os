@@ -10,7 +10,7 @@ import {
 import * as React from "react";
 import type * as contract from "../core/owner-contract.ts";
 import { call, failureOf, refusedWith } from "./api.ts";
-import { reportFailure, reportSuccess } from "./failures.ts";
+import { reportFailure, reportOwnerWriteFailure, reportSuccess } from "./failures.ts";
 
 export type Connection = typeof contract.Connection.Type;
 export type AuditEntry = typeof contract.AuditEntry.Type;
@@ -24,13 +24,6 @@ declare module "@tanstack/react-query" {
     mutationMeta: { handlesRefusal?(code: string, variables: unknown): boolean };
   }
 }
-
-export const ownerRefusals: ReadonlySet<string> = new Set([
-  "not_owner",
-  "owner_locked",
-  "setup_incomplete",
-  "unavailable",
-]);
 
 export const makeQueryClient = () =>
   new QueryClient({
@@ -48,14 +41,10 @@ export const makeQueryClient = () =>
     }),
     mutationCache: new MutationCache({
       onSuccess: reportSuccess,
-      onError: (error, variables, _context, mutation) => {
-        const failure = failureOf(error);
-        const blocks =
-          failure.kind === "refused" &&
-          ownerRefusals.has(failure.code) &&
-          mutation.meta?.handlesRefusal?.(failure.code, variables) !== true;
-        reportFailure(failure, blocks ? "everything" : "session-only");
-      },
+      onError: (error, variables, _context, mutation) =>
+        reportOwnerWriteFailure(failureOf(error), {
+          handlesRefusal: (code) => mutation.meta?.handlesRefusal?.(code, variables) === true,
+        }),
     }),
   });
 

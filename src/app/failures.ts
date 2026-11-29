@@ -10,6 +10,13 @@ export type Blocking =
 const reloadedForSignIn = "os.reloadedForSignIn";
 type SignInNotice = "push-turn-on";
 
+export const ownerRefusals: ReadonlySet<string> = new Set([
+  "not_owner",
+  "owner_locked",
+  "setup_incomplete",
+  "unavailable",
+]);
+
 const remembered = {
   get: () => {
     try {
@@ -83,6 +90,20 @@ export const reportFailure = (
   if (failure.kind === "signed-out") return signedOut(notice);
   if (scope === "session-only") return;
   block(failure);
+};
+
+export const reportOwnerWriteFailure = (
+  failure: Failure,
+  options?: {
+    readonly notice?: SignInNotice;
+    readonly handlesRefusal?: (code: string) => boolean;
+  },
+) => {
+  const blocks =
+    failure.kind === "refused" &&
+    ownerRefusals.has(failure.code) &&
+    options?.handlesRefusal?.(failure.code) !== true;
+  reportFailure(failure, blocks ? "everything" : "session-only", options?.notice);
 };
 
 export const retryBlocked = async (refetch: () => Promise<void>) => {
