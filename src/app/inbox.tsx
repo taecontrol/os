@@ -18,6 +18,7 @@ import {
   MenuTrigger,
 } from "@ui-sdk/react/menu";
 import * as React from "react";
+import { notificationsSend } from "../core/capabilities.ts";
 import { refusedWith } from "./api.ts";
 import {
   dayLabel,
@@ -45,6 +46,7 @@ import {
   useCapabilityTitle,
 } from "./queries.ts";
 import { useBlocking } from "./failures.ts";
+import { NotificationContent } from "./notification-content.tsx";
 import { useWide } from "./shell.tsx";
 import { coldOpenEnded, coldOpenRendered, destinationRendered, tapped } from "./timing.ts";
 
@@ -101,6 +103,8 @@ const EntryBody = ({ entry }: { entry: AuditEntry }) => {
           {sentence} {entry.reason !== null && <code>{entry.reason}</code>}
         </p>
       )}
+
+      {entry.capability === notificationsSend.id && <NotificationContent entry={entry} />}
 
       {(note.purpose !== null || note.session !== null) && (
         <figure className="note">

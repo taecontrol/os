@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-query";
 import * as React from "react";
 import type * as contract from "../core/owner-contract.ts";
-import { call, failureOf } from "./api.ts";
+import { call, failureOf, refusedWith } from "./api.ts";
 import { reportFailure, reportSuccess } from "./failures.ts";
 
 export type Connection = typeof contract.Connection.Type;
@@ -123,6 +123,24 @@ export const auditEntryQuery = (id: string) =>
     queryFn: ({ signal }) => call((owner) => owner.auditEntry({ params: { id } }), { signal }),
     meta: { handles: ["audit_entry_not_found"] },
   });
+
+export const notificationQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["notification", id],
+    queryFn: ({ signal }) =>
+      call((owner) => owner.notification({ params: { id } }), { signal }).catch(
+        (error: unknown) => {
+          if (refusedWith(error, "notification_not_found")) return null;
+          throw error;
+        },
+      ),
+  });
+
+export const pushKeyQuery = queryOptions({
+  queryKey: ["pushKey"],
+  queryFn: ({ signal }) => call((owner) => owner.pushKey(), { signal }),
+  staleTime: Number.POSITIVE_INFINITY,
+});
 
 export const consentQuery = (requestId: string) =>
   queryOptions({

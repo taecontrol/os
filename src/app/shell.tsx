@@ -5,15 +5,17 @@ import { Toast, ToastAction, ToastClose, ToastRegion, ToastTitle } from "@ui-sdk
 import * as React from "react";
 import { type Blocking, retryBlocked, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
-import { CloseIcon, InboxIcon, LinkIcon, Spinner } from "./icons.tsx";
+import { CloseIcon, InboxIcon, LinkIcon, SlidersIcon, Spinner } from "./icons.tsx";
+import { usePushAtStart } from "./push-settings.tsx";
 import { connectionsQuery } from "./queries.ts";
 import { retriedConnection, useWrite } from "./writes.ts";
 
-type Tab = "inbox" | "connections";
+type Tab = "inbox" | "connections" | "settings";
 
 const tabOf = (pathname: string): Tab | null => {
   if (pathname === "/" || pathname.startsWith("/inbox/")) return "inbox";
   if (pathname === "/connections" || pathname.startsWith("/connections/")) return "connections";
+  if (pathname === "/settings") return "settings";
   return null;
 };
 
@@ -169,6 +171,7 @@ const RetryAction = ({ connection }: { connection: string }) => {
 };
 
 export const Root = () => {
+  usePushAtStart();
   const blocking = useBlocking();
   const wide = useWide();
   return (
@@ -186,7 +189,11 @@ export const Root = () => {
                 !
               </span>
               <ToastTitle className="toast-text" />
-              {retried !== null && <RetryAction connection={retried} />}
+              {retried !== null ? (
+                <RetryAction connection={retried} />
+              ) : (
+                <ToastAction className="btn ghost toast-action" />
+              )}
               <ToastClose className="btn icon ghost" aria-label="Dismiss">
                 <CloseIcon size={16} />
               </ToastClose>
@@ -201,6 +208,7 @@ export const Root = () => {
 const tabs = [
   { tab: "inbox", label: "Inbox", to: "/", icon: <InboxIcon size={20} /> },
   { tab: "connections", label: "Connections", to: "/connections", icon: <LinkIcon size={20} /> },
+  { tab: "settings", label: "Settings", to: "/settings", icon: <SlidersIcon size={20} /> },
 ] as const;
 
 const Nav = () => {

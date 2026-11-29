@@ -8,23 +8,33 @@ export type Blocking =
   | { readonly kind: "unexpected"; readonly status: number };
 
 const reloadedForSignIn = "os.reloadedForSignIn";
+type SignInNotice = "push-turn-on";
 
 const remembered = {
   get: () => {
     try {
-      return sessionStorage.getItem(reloadedForSignIn) !== null;
+      return sessionStorage.getItem(reloadedForSignIn);
     } catch {
-      return false;
+      return null;
     }
   },
-  set: (value: boolean) => {
+  set: (value: string | null) => {
     try {
-      if (value) sessionStorage.setItem(reloadedForSignIn, "1");
+      if (value !== null) sessionStorage.setItem(reloadedForSignIn, value);
       else sessionStorage.removeItem(reloadedForSignIn);
     } catch {
       return;
     }
   },
+};
+
+let signInNotice = remembered.get();
+
+export const takeSignInNotice = (notice: SignInNotice) => {
+  if (signInNotice !== notice) return false;
+  signInNotice = null;
+  if (remembered.get() === notice) remembered.set("1");
+  return true;
 };
 
 let blocking: Blocking | null = null;
@@ -53,20 +63,24 @@ export const useBlocking = () => useSyncExternalStore(subscribe, () => blocking)
 
 export const isBlocked = () => blocking !== null;
 
-const signedOut = () => {
+const signedOut = (notice?: SignInNotice) => {
   if (reloading) return;
-  if (remembered.get()) return block({ kind: "sign-in-failed" });
+  if (remembered.get() !== null) return block({ kind: "sign-in-failed" });
   reloading = true;
-  remembered.set(true);
+  remembered.set(notice ?? "1");
   window.location.reload();
 };
 
 export const reportSuccess = () => {
-  if (!reloading) remembered.set(false);
+  if (!reloading) remembered.set(null);
 };
 
-export const reportFailure = (failure: Failure, scope: "everything" | "session-only") => {
-  if (failure.kind === "signed-out") return signedOut();
+export const reportFailure = (
+  failure: Failure,
+  scope: "everything" | "session-only",
+  notice?: SignInNotice,
+) => {
+  if (failure.kind === "signed-out") return signedOut(notice);
   if (scope === "session-only") return;
   block(failure);
 };
