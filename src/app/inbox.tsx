@@ -46,7 +46,7 @@ import {
 } from "./queries.ts";
 import { useBlocking } from "./failures.ts";
 import { useWide } from "./shell.tsx";
-import { coldOpenRendered, destinationRendered, tapped } from "./timing.ts";
+import { coldOpenEnded, coldOpenRendered, destinationRendered, tapped } from "./timing.ts";
 
 const everyone = "all";
 
@@ -359,7 +359,9 @@ export const InboxScreen = () => {
   const filtered = connection !== undefined;
 
   React.useEffect(() => {
-    if (!blocked && entries !== undefined && entries.length > 0) coldOpenRendered();
+    if (blocked || entries === undefined) return;
+    if (entries.length > 0) coldOpenRendered();
+    else coldOpenEnded();
   }, [blocked, entries]);
 
   return (

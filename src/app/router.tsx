@@ -11,6 +11,7 @@ import {
   listedEntry,
 } from "./queries.ts";
 import { AppShell, NotFoundScreen, Root } from "./shell.tsx";
+import { coldOpenEnded } from "./timing.ts";
 
 type Context = { readonly queryClient: QueryClient };
 
@@ -45,7 +46,11 @@ const inboxRoute = createRoute({
   },
 });
 
-const inboxListRoute = createRoute({ getParentRoute: () => inboxRoute, path: "/" });
+const inboxListRoute = createRoute({
+  getParentRoute: () => inboxRoute,
+  path: "/",
+  onLeave: coldOpenEnded,
+});
 
 const inboxEntryRoute = createRoute({
   getParentRoute: () => inboxRoute,

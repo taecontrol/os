@@ -9,10 +9,8 @@ const installed =
   window.matchMedia("(display-mode: standalone)").matches ||
   ("standalone" in navigator && navigator.standalone === true);
 
-const coldOpenPath = window.location.pathname === "/" ? "/" : null;
-
 let samples: Array<{ readonly kind: Kind; readonly ms: number }> = [];
-let coldOpenRecorded = coldOpenPath === null;
+let launch: "waiting" | "painting" | "over" = window.location.pathname === "/" ? "waiting" : "over";
 let tapping: { readonly at: number; readonly destination: string } | null = null;
 
 const record = (kind: Kind, ms: number) => {
@@ -24,12 +22,21 @@ const afterPaint = (run: (now: number) => void) =>
   requestAnimationFrame(() => setTimeout(() => run(performance.now()), 0));
 
 export const coldOpenRendered = () => {
-  if (coldOpenRecorded || isBlocked()) return;
-  coldOpenRecorded = true;
+  if (launch !== "waiting" || isBlocked()) return;
+  launch = "painting";
   afterPaint((now) => {
-    if (isBlocked()) coldOpenRecorded = false;
-    else record("cold-open", now);
+    if (launch !== "painting") return;
+    if (isBlocked()) {
+      launch = "waiting";
+      return;
+    }
+    launch = "over";
+    record("cold-open", now);
   });
+};
+
+export const coldOpenEnded = () => {
+  launch = "over";
 };
 
 export const tapped = (event: { readonly timeStamp: number }, destination: string) => {
@@ -59,6 +66,8 @@ const send = () => {
 };
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") send();
+  if (document.visibilityState !== "hidden") return;
+  coldOpenEnded();
+  send();
 });
 window.addEventListener("pagehide", send);
