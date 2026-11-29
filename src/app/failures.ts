@@ -61,7 +61,9 @@ const signedOut = () => {
   window.location.reload();
 };
 
-export const reportSuccess = () => remembered.set(false);
+export const reportSuccess = () => {
+  if (!reloading) remembered.set(false);
+};
 
 export const reportFailure = (failure: Failure, scope: "everything" | "session-only") => {
   if (failure.kind === "signed-out") return signedOut();
