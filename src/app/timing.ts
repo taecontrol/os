@@ -10,7 +10,9 @@ const installed =
   ("standalone" in navigator && navigator.standalone === true);
 
 let samples: Array<{ readonly kind: Kind; readonly ms: number }> = [];
-let launch: "waiting" | "painting" | "over" = window.location.pathname === "/" ? "waiting" : "over";
+let launch: "waiting" | "painting" | "over" =
+  window.location.pathname === "/" && document.visibilityState === "visible" ? "waiting" : "over";
+let lastHidden = Number.NEGATIVE_INFINITY;
 let tapping: { readonly at: number; readonly destination: string } | null = null;
 
 const record = (kind: Kind, ms: number) => {
@@ -49,7 +51,7 @@ export const destinationRendered = (destination: string) => {
   if (started === null || started.destination !== destination || isBlocked()) return;
   let mounted = true;
   afterPaint((now) => {
-    if (mounted && !isBlocked()) record("navigation", now - started.at);
+    if (mounted && !isBlocked() && lastHidden < started.at) record("navigation", now - started.at);
   });
   return () => {
     mounted = false;
@@ -67,6 +69,7 @@ const send = () => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "hidden") return;
+  lastHidden = performance.now();
   coldOpenEnded();
   send();
 });
