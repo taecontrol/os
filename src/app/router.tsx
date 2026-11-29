@@ -1,10 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import {
-  createRootRouteWithContext,
-  createRoute,
-  createRouter,
-  type ParsedLocation,
-} from "@tanstack/react-router";
+import { createRootRouteWithContext, createRoute, createRouter } from "@tanstack/react-router";
 import { ConnectionScreen, ConnectionsScreen } from "./connections.tsx";
 import { ConsentRefusedScreen, ConsentScreen, refusalReasons } from "./consent.tsx";
 import { InboxScreen } from "./inbox.tsx";
@@ -15,7 +10,7 @@ import {
   connectionsQuery,
   listedEntry,
 } from "./queries.ts";
-import { AppShell, NotFoundScreen, Root, tabOf } from "./shell.tsx";
+import { AppShell, NotFoundScreen, Root } from "./shell.tsx";
 
 type Context = { readonly queryClient: QueryClient };
 
@@ -105,29 +100,12 @@ const routeTree = rootRoute.addChildren([
   consentRoute,
 ]);
 
-const depthOf = (pathname: string) => (pathname.startsWith("/connections/") ? 1 : 0);
-
-const motionBetween = (from: ParsedLocation | undefined, to: ParsedLocation) => {
-  if (from === undefined) return false;
-  const [fromTab, toTab] = [tabOf(from.pathname), tabOf(to.pathname)];
-  if (fromTab === null || toTab === null) return false;
-  if (fromTab !== toTab) return ["tab"];
-  const [fromDepth, toDepth] = [depthOf(from.pathname), depthOf(to.pathname)];
-  if (toDepth > fromDepth) return ["forward"];
-  if (toDepth < fromDepth) return ["back"];
-  if (toDepth === 1 && from.pathname !== to.pathname) return ["tab"];
-  return false;
-};
-
 export const makeRouter = (queryClient: QueryClient) =>
   createRouter({
     routeTree,
     context: { queryClient },
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
-    defaultViewTransition: {
-      types: ({ fromLocation, toLocation }) => motionBetween(fromLocation, toLocation),
-    },
   });
 
 declare module "@tanstack/react-router" {

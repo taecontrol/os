@@ -174,7 +174,6 @@ code {
   padding: 0 8px env(safe-area-inset-bottom);
   border-top: 1px solid var(--line);
   background: var(--paper);
-  view-transition-name: nav;
 }
 
 .brand {
@@ -1363,70 +1362,6 @@ h1 {
   }
 }
 
-::view-transition {
-  pointer-events: none;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  ::view-transition-old(root) {
-    animation: none 0.14s ease both;
-  }
-
-  ::view-transition-new(root) {
-    animation: none 0.34s var(--ease) both;
-  }
-
-  html:active-view-transition-type(tab)::view-transition-new(root) {
-    animation-name: page-rise;
-  }
-
-  html:active-view-transition-type(forward)::view-transition-old(root) {
-    animation-name: page-out-left;
-  }
-
-  html:active-view-transition-type(forward)::view-transition-new(root) {
-    animation-name: page-in-right;
-  }
-
-  html:active-view-transition-type(back)::view-transition-old(root) {
-    animation-name: page-out-right;
-  }
-
-  html:active-view-transition-type(back)::view-transition-new(root) {
-    animation-name: page-in-left;
-  }
-}
-
-@keyframes page-rise {
-  from {
-    transform: translateY(6px);
-  }
-}
-
-@keyframes page-out-left {
-  to {
-    transform: translateX(calc(var(--shift) * -1));
-  }
-}
-
-@keyframes page-in-right {
-  from {
-    transform: translateX(var(--shift));
-  }
-}
-
-@keyframes page-out-right {
-  to {
-    transform: translateX(var(--shift));
-  }
-}
-
-@keyframes page-in-left {
-  from {
-    transform: translateX(calc(var(--shift) * -1));
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1434,13 +1369,6 @@ h1 {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-  }
-
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation-duration: 0.12s !important;
-    animation-name: none !important;
   }
 
   .spinner {

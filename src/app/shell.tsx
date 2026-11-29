@@ -11,10 +11,59 @@ import { connectionsQuery } from "./queries.ts";
 
 type Tab = "inbox" | "connections";
 
-export const tabOf = (pathname: string): Tab | null => {
+const tabOf = (pathname: string): Tab | null => {
   if (pathname === "/" || pathname.startsWith("/inbox/")) return "inbox";
   if (pathname === "/connections" || pathname.startsWith("/connections/")) return "connections";
   return null;
+};
+
+const depthOf = (pathname: string) => (pathname.startsWith("/connections/") ? 1 : 0);
+
+type Motion = "tab" | "forward" | "back";
+
+const motionBetween = (from: string, to: string): Motion | null => {
+  const [fromTab, toTab] = [tabOf(from), tabOf(to)];
+  if (fromTab === null || toTab === null) return null;
+  if (fromTab !== toTab) return "tab";
+  const [fromDepth, toDepth] = [depthOf(from), depthOf(to)];
+  if (toDepth > fromDepth) return "forward";
+  if (toDepth < fromDepth) return "back";
+  if (toDepth === 1 && from !== to) return "tab";
+  return null;
+};
+
+const entrance = (motion: Motion, shift: string): Keyframe => {
+  switch (motion) {
+    case "tab":
+      return { transform: "translateY(6px)" };
+    case "forward":
+      return { transform: `translateX(${shift})` };
+    case "back":
+      return { transform: `translateX(calc(${shift} * -1))` };
+  }
+};
+
+const usePageMotion = () => {
+  const page = React.useRef<HTMLElement>(null);
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const previous = React.useRef(pathname);
+  React.useLayoutEffect(() => {
+    const motion = motionBetween(previous.current, pathname);
+    previous.current = pathname;
+    const element = page.current;
+    if (motion === null || element === null) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const style = getComputedStyle(element);
+    const animation = element.animate(
+      [entrance(motion, style.getPropertyValue("--shift").trim()), {}],
+      {
+        duration: 340,
+        easing: style.getPropertyValue("--ease").trim(),
+      },
+    );
+    return () => animation.cancel();
+  }, [pathname]);
+  return page;
 };
 
 const wideQuery = "(min-width: 900px)";
@@ -189,14 +238,17 @@ const Nav = () => {
   );
 };
 
-export const AppShell = () => (
-  <div className="app">
-    <Nav />
-    <main className="main">
-      <Outlet />
-    </main>
-  </div>
-);
+export const AppShell = () => {
+  const page = usePageMotion();
+  return (
+    <div className="app">
+      <Nav />
+      <main className="main" ref={page}>
+        <Outlet />
+      </main>
+    </div>
+  );
+};
 
 export const NotFoundScreen = () => (
   <main className="wall">
