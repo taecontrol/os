@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { unstable_startWorker } from "wrangler";
 import { describe, expect, it } from "vite-plus/test";
 import { checkoutCopy, withoutVitest } from "./checkout-copy.ts";
@@ -26,6 +27,20 @@ function modulesInWorker(workerDir: string): ReadonlyArray<string> {
     readonly sources: ReadonlyArray<string>;
   };
   return sourceMap.sources;
+}
+
+const initialAssetsBudget = 300 * 1024;
+
+function initialAssetsGzipBytes(clientDir: string) {
+  const html = readFileSync(join(clientDir, "index.html"), "utf8");
+  const assets = [...html.matchAll(/(?:src|href)="\/(assets\/[^"]+\.(?:js|css))"/gu)].map(
+    ([, path]) => path ?? "",
+  );
+  expect(new Set(assets.map((path) => path.split(".").at(-1)))).toEqual(new Set(["css", "js"]));
+  return assets.reduce(
+    (total, path) => total + gzipSync(readFileSync(join(clientDir, path))).byteLength,
+    0,
+  );
 }
 
 async function ownerResponse(workerDir: string, devVars: Record<string, string>) {
@@ -83,4 +98,21 @@ describe.each([
       rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+it("ships the initial JavaScript and CSS within 300 KB gzip", { timeout: 120_000 }, () => {
+  const root = checkoutCopy("os-bundle-size-");
+  try {
+    const build = spawnSync("vp", ["build"], {
+      cwd: root,
+      env: buildEnvironment(undefined),
+      encoding: "utf8",
+    });
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    expect(initialAssetsGzipBytes(join(root, "dist", "client"))).toBeLessThanOrEqual(
+      initialAssetsBudget,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

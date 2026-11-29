@@ -41,6 +41,14 @@ export default defineConfig(async ({ command }) => ({
           },
           {
             test: {
+              name: "app",
+              environment: "happy-dom",
+              environmentOptions: { happyDOM: { url: "http://localhost/" } },
+              include: ["test/app/**/*.test.tsx"],
+            },
+          },
+          {
+            test: {
               name: "repo",
               environment: "node",
               include: ["test/*.test.ts"],
