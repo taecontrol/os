@@ -138,8 +138,13 @@ export const usePushAtStart = () => {
       const before = device;
       if (before.pending !== null) return;
       const subscription = await manager.getSubscription().catch(() => undefined);
-      if (!mounted || device !== before || subscription === undefined) return;
-      show({ subscription, permission: Notification.permission });
+      if (!mounted || device !== before) return;
+      const permission = Notification.permission;
+      if (subscription === undefined) {
+        if (permission !== before.permission) show({ permission });
+        return;
+      }
+      show({ subscription, permission });
       if (takeSignInNotice("push-turn-on")) failedToggle(client, "on");
       if (before.subscription === undefined && subscription !== null) {
         void save(subscription).catch((error: unknown) =>
