@@ -39,8 +39,14 @@ export const tapped = (event: { readonly timeStamp: number }, destination: strin
 export const destinationRendered = (destination: string) => {
   const started = tapping;
   tapping = null;
-  if (started === null || started.destination !== destination) return;
-  afterPaint((now) => record("navigation", now - started.at));
+  if (started === null || started.destination !== destination || isBlocked()) return;
+  let mounted = true;
+  afterPaint((now) => {
+    if (mounted && !isBlocked()) record("navigation", now - started.at);
+  });
+  return () => {
+    mounted = false;
+  };
 };
 
 const send = () => {
