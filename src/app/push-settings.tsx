@@ -1,6 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
-import { toast } from "@ui-sdk/react/toast";
+import { toast, type ToastDismissDetails } from "@ui-sdk/react/toast";
 import * as React from "react";
 import { call, failureOf } from "./api.ts";
 import {
@@ -145,6 +145,15 @@ const deleteLastEndpoint = async () => {
   }
 };
 
+const clearDismissedActivationNotice = ({ reason }: ToastDismissDetails) => {
+  if (
+    getSignInNotice() === "push-turn-on-removed" &&
+    (reason === "close-press" || reason === "swipe" || reason === "escape-key")
+  ) {
+    setSignInNotice(null);
+  }
+};
+
 const failedToggle = (client: QueryClient, failure: Pending | "unconfirmed-rollback") => {
   const unsaved = failure === "unconfirmed-rollback";
   const message = unsaved
@@ -158,6 +167,7 @@ const failedToggle = (client: QueryClient, failure: Pending | "unconfirmed-rollb
     duration: unsaved ? Number.POSITIVE_INFINITY : 6000,
     dismissible: !unsaved,
     data: pushToggleRetry,
+    onDismiss: failure === "on" ? clearDismissedActivationNotice : undefined,
     action: {
       label: unsaved ? "Turn off" : "Try again",
       onAction: () => toggle(client, failure === "on" ? "on" : "off"),
