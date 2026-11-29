@@ -51,6 +51,8 @@ const subscribe = (listener: () => void) => {
 
 export const useBlocking = () => useSyncExternalStore(subscribe, () => blocking);
 
+export const isBlocked = () => blocking !== null;
+
 const signedOut = () => {
   if (reloading) return;
   if (remembered.get()) return block({ kind: "sign-in-failed" });

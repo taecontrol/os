@@ -12,6 +12,7 @@ import {
 import { Button } from "@ui-sdk/react/button";
 import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import * as React from "react";
+import { useBlocking } from "./failures.ts";
 import { calendarDay, exact, relative, statusLine } from "./format.ts";
 import { ArrowLeftIcon, ChevronIcon, Spinner, StatusMark } from "./icons.tsx";
 import {
@@ -224,6 +225,7 @@ const Back = ({
 const ConnectionPage = ({ connection }: { connection: Connection }) => {
   const catalog = useQuery(capabilitiesQuery).data;
   const revoked = connection.status === "revoked";
+  const blocked = useBlocking() !== null;
   React.useEffect(destinationRendered, []);
   return (
     <>
@@ -260,7 +262,7 @@ const ConnectionPage = ({ connection }: { connection: Connection }) => {
             )}
           </section>
 
-          {!revoked && (
+          {!revoked && !blocked && (
             <section className="panel">
               <div className="action">
                 <span className="setting-text">

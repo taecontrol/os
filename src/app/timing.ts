@@ -1,4 +1,5 @@
 import { call } from "./api.ts";
+import { isBlocked } from "./failures.ts";
 
 declare const BUILD_ID: string;
 
@@ -23,9 +24,12 @@ const afterPaint = (run: (now: number) => void) =>
   requestAnimationFrame(() => setTimeout(() => run(performance.now()), 0));
 
 export const coldOpenRendered = () => {
-  if (coldOpenRecorded) return;
+  if (coldOpenRecorded || isBlocked()) return;
   coldOpenRecorded = true;
-  afterPaint((now) => record("cold-open", now));
+  afterPaint((now) => {
+    if (isBlocked()) coldOpenRecorded = false;
+    else record("cold-open", now);
+  });
 };
 
 export const tapped = (event: { readonly timeStamp: number }) => {

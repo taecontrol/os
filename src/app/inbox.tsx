@@ -359,8 +359,8 @@ export const InboxScreen = () => {
   const filtered = connection !== undefined;
 
   React.useEffect(() => {
-    if (entries !== undefined && entries.length > 0) coldOpenRendered();
-  }, [entries]);
+    if (!blocked && entries !== undefined && entries.length > 0) coldOpenRendered();
+  }, [blocked, entries]);
 
   return (
     <div className="split">
