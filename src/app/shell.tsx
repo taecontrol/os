@@ -8,6 +8,7 @@ import { type Blocking, retryBlocked, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, Spinner } from "./icons.tsx";
 import { connectionsQuery } from "./queries.ts";
+import { retriedConnection, useWrite } from "./writes.ts";
 
 type Tab = "inbox" | "connections";
 
@@ -157,6 +158,17 @@ const BlockingScreen = ({ blocking }: { blocking: Blocking }) => {
   );
 };
 
+const RetryAction = ({ connection }: { connection: string }) => {
+  const { locked } = useWrite(connection);
+  return (
+    <ToastAction
+      className="btn ghost toast-action"
+      disabled={locked}
+      data-disabled={locked ? "" : undefined}
+    />
+  );
+};
+
 export const Root = () => {
   const blocking = useBlocking();
   const wide = useWide();
@@ -167,18 +179,21 @@ export const Root = () => {
         <Outlet />
       </div>
       <ToastRegion side="bottom" align={wide ? "end" : "center"}>
-        {() => (
-          <Toast className="toast">
-            <span className="toast-mark" aria-hidden="true">
-              !
-            </span>
-            <ToastTitle className="toast-text" />
-            <ToastAction className="btn ghost toast-action" />
-            <ToastClose className="btn icon ghost" aria-label="Dismiss">
-              <CloseIcon size={16} />
-            </ToastClose>
-          </Toast>
-        )}
+        {(item) => {
+          const retried = retriedConnection(item.data);
+          return (
+            <Toast className="toast">
+              <span className="toast-mark" aria-hidden="true">
+                !
+              </span>
+              <ToastTitle className="toast-text" />
+              {retried !== null && <RetryAction connection={retried} />}
+              <ToastClose className="btn icon ghost" aria-label="Dismiss">
+                <CloseIcon size={16} />
+              </ToastClose>
+            </Toast>
+          );
+        }}
       </ToastRegion>
     </div>
   );

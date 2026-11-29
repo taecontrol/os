@@ -41,7 +41,12 @@ const readStartedNow = (client: QueryClient) =>
     void client.refetchQueries({ queryKey: connectionsQuery.queryKey, exact: true });
   });
 
-const tell = (failure: Failure, message: string, retry: () => void) => {
+export const retriedConnection = (data: unknown): string | null =>
+  typeof data === "object" && data !== null && "retries" in data && typeof data.retries === "string"
+    ? data.retries
+    : null;
+
+const tell = (failure: Failure, message: string, id: string, retry: () => void) => {
   if (failure.kind === "signed-out") return reportFailure(failure, "everything");
   if (outcomeUnknown(failure)) {
     return toast.error("Couldn't confirm the change.", { duration: 6000 });
@@ -52,7 +57,7 @@ const tell = (failure: Failure, message: string, retry: () => void) => {
     duration: 6000,
     ...(refusalsRetryCannotFix.has(failure.code)
       ? {}
-      : { action: { label: "Try again", onAction: retry } }),
+      : { action: { label: "Try again", onAction: retry }, data: { retries: id } }),
   });
 };
 
@@ -77,6 +82,7 @@ const send = (client: QueryClient, id: string, write: Write) => {
         tell(
           failureOf(error),
           write.kind === "revoke" ? "Couldn't revoke." : "Couldn't save.",
+          id,
           retry,
         );
       }
