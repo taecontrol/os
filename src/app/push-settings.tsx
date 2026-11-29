@@ -36,6 +36,7 @@ let device: Device = { subscribed: undefined, permission: "default", pending: nu
 const listeners = new Set<() => void>();
 let lane = Promise.resolve();
 let queuedSync: SyncRequest | undefined;
+let runningRetry: Promise<void> | undefined;
 let lastEndpoint: string | undefined;
 let savedEndpoint: string | undefined;
 const saveToast = "push-save";
@@ -199,11 +200,18 @@ export const syncPush = (client: QueryClient, reason?: "retry") => {
     if (reason === "retry") queuedSync.retry = true;
     return queuedSync.done;
   }
+  if (reason === "retry" && runningRetry === lane) return runningRetry;
+
   const request: SyncRequest = {
     retry: reason === "retry",
     done: enqueue(async () => {
       queuedSync = undefined;
-      await sync(manager, client, request.retry);
+      runningRetry = request.retry ? request.done : undefined;
+      try {
+        await sync(manager, client, request.retry);
+      } finally {
+        runningRetry = undefined;
+      }
     }),
   };
   queuedSync = request;
