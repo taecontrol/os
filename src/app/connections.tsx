@@ -49,7 +49,7 @@ const ConnectionRow = ({ connection }: { connection: Connection }) => {
       to="/connections/$id"
       params={{ id: connection.id }}
       data-status={connection.status}
-      onClick={tapped}
+      onClick={(event) => tapped(event, `/connections/${connection.id}`)}
     >
       <StatusMark status={connection.status} />
       <span className="row-name">{connection.name}</span>
@@ -226,7 +226,7 @@ const ConnectionPage = ({ connection }: { connection: Connection }) => {
   const catalog = useQuery(capabilitiesQuery).data;
   const revoked = connection.status === "revoked";
   const blocked = useBlocking() !== null;
-  React.useEffect(destinationRendered, []);
+  React.useEffect(() => destinationRendered(`/connections/${connection.id}`), [connection.id]);
   return (
     <>
       <header className="head tall">

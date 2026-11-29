@@ -13,7 +13,7 @@ const coldOpenPath = window.location.pathname === "/" ? "/" : null;
 
 let samples: Array<{ readonly kind: Kind; readonly ms: number }> = [];
 let coldOpenRecorded = coldOpenPath === null;
-let tappedAt: number | null = null;
+let tapping: { readonly at: number; readonly destination: string } | null = null;
 
 const record = (kind: Kind, ms: number) => {
   if (!installed || ms < 0 || ms > 60_000) return;
@@ -32,15 +32,15 @@ export const coldOpenRendered = () => {
   });
 };
 
-export const tapped = (event: { readonly timeStamp: number }) => {
-  tappedAt = event.timeStamp;
+export const tapped = (event: { readonly timeStamp: number }, destination: string) => {
+  tapping = { at: event.timeStamp, destination };
 };
 
-export const destinationRendered = () => {
-  const started = tappedAt;
-  if (started === null) return;
-  tappedAt = null;
-  afterPaint((now) => record("navigation", now - started));
+export const destinationRendered = (destination: string) => {
+  const started = tapping;
+  tapping = null;
+  if (started === null || started.destination !== destination) return;
+  afterPaint((now) => record("navigation", now - started.at));
 };
 
 const send = () => {

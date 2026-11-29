@@ -62,7 +62,7 @@ const Row = ({ entry, open }: { entry: AuditEntry; open: boolean }) => {
       search={(previous) => previous}
       data-outcome={entry.outcome}
       aria-current={open ? "true" : undefined}
-      onClick={tapped}
+      onClick={open ? undefined : (event) => tapped(event, `/inbox/${entry.id}`)}
     >
       <OutcomeMark outcome={entry.outcome} />
       <span className="row-name">{entry.connection.name}</span>
@@ -93,7 +93,7 @@ const EntryBody = ({ entry }: { entry: AuditEntry }) => {
   const search = useSearch({ from: "/app/inbox" });
   const sentence = reasonSentence(entry.reason);
   const note = entry.annotation;
-  React.useEffect(destinationRendered, []);
+  React.useEffect(() => destinationRendered(`/inbox/${entry.id}`), [entry.id]);
   return (
     <>
       {sentence !== null && (
