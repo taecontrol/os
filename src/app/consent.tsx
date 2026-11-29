@@ -96,6 +96,16 @@ const ConsentForm = ({
     if (redirectUrl !== undefined) window.location.assign(redirectUrl);
   }, [redirectUrl]);
 
+  const decided = decide.isSuccess;
+  React.useEffect(() => {
+    if (!decided) return;
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) setEnding("closed");
+    };
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, [decided]);
+
   const trimmed = name.trim();
   const length = countGraphemes(trimmed);
   const nameValid = length > 0 && length <= nameLimit;
@@ -124,6 +134,7 @@ const ConsentForm = ({
     }
   };
 
+  if (ending === "closed") return <Closed />;
   if (decide.isSuccess) {
     return decide.variables.decision === "allow" ? (
       <Standalone title="Connected">
@@ -142,7 +153,7 @@ const ConsentForm = ({
       </Standalone>
     );
   }
-  if (ending === "closed" || (closed && !decide.isPending)) return <Closed />;
+  if (closed && !decide.isPending) return <Closed />;
 
   const deciding = decide.isPending ? decide.variables.decision : null;
 
