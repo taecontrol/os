@@ -52,10 +52,6 @@ const publicKeyBytes = (base64url: string) =>
     char.charCodeAt(0),
   );
 
-const unsubscribe = async (subscription: PushSubscription) => {
-  if (!(await subscription.unsubscribe())) throw new Error("Push subscription was not removed.");
-};
-
 const turnOn = async (manager: PushManager, client: QueryClient) => {
   const permission = await Notification.requestPermission();
   show({ permission });
@@ -70,7 +66,8 @@ const turnOn = async (manager: PushManager, client: QueryClient) => {
   } catch (error) {
     const failure = failureOf(error);
     if (failure.kind !== "signed-out") reportOwnerWriteFailure(failure);
-    await unsubscribe(subscription).catch(() => show({ subscription }));
+    const removed = await subscription.unsubscribe().catch(() => false);
+    if (!removed) show({ subscription });
     if (failure.kind === "signed-out") throw error;
     failedToggle(client, "on");
     return;
@@ -78,8 +75,14 @@ const turnOn = async (manager: PushManager, client: QueryClient) => {
   show({ subscription });
 };
 
-const turnOff = async (subscription: PushSubscription) => {
-  await unsubscribe(subscription);
+const turnOff = async (manager: PushManager, subscription: PushSubscription) => {
+  if (!(await subscription.unsubscribe())) {
+    const current = await manager.getSubscription();
+    if (current !== null) {
+      show({ subscription: current });
+      throw new Error("Push subscription was not removed.");
+    }
+  }
   show({ subscription: null, pending: null });
   void call((owner) =>
     owner.deletePushSubscription({ payload: { endpoint: subscription.endpoint } }),
@@ -115,7 +118,8 @@ const toggle = (client: QueryClient, target: Pending) => {
   if ((target === "on") !== (subscription === null)) return;
 
   show({ pending: target });
-  const operation = subscription === null ? turnOn(manager, client) : turnOff(subscription);
+  const operation =
+    subscription === null ? turnOn(manager, client) : turnOff(manager, subscription);
   void operation
     .catch((error: unknown) => {
       failedToggle(client, target);
