@@ -333,8 +333,10 @@ h1 {
   content: "";
 }
 
-.btn[data-disabled] {
-  opacity: 0.4;
+.btn[data-disabled]:not([data-pending], [data-busy]) {
+  background: transparent !important;
+  color: var(--ink-3) !important;
+  opacity: 1;
   cursor: not-allowed;
 }
 
