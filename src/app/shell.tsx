@@ -3,12 +3,12 @@ import { Link, Outlet, useLocation } from "@tanstack/react-router";
 import { Button } from "@ui-sdk/react/button";
 import { Toast, ToastAction, ToastClose, ToastRegion, ToastTitle } from "@ui-sdk/react/toast";
 import * as React from "react";
-import { type Blocking, reloadForSignIn, retryBlocked, useBlocking } from "./failures.ts";
+import { type Blocking, reloadForSignIn, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, SlidersIcon, Spinner } from "./icons.tsx";
 import {
   pushToggleRetry,
-  syncPush,
+  retryOwnerScreen,
   usePushAtStart,
   usePushTogglePending,
 } from "./push-settings.tsx";
@@ -150,12 +150,8 @@ const blockingCopy = (blocking: Blocking): { readonly title: string; readonly bo
 const BlockingScreen = ({ blocking }: { blocking: Blocking }) => {
   const queryClient = useQueryClient();
   const { title, body } = blockingCopy(blocking);
-  const retry = async () => {
-    if (blocking.kind === "sign-in-failed") return reloadForSignIn();
-    await retryBlocked(async () => {
-      await Promise.all([queryClient.invalidateQueries(), syncPush(queryClient, "retry")]);
-    });
-  };
+  const retry = () =>
+    blocking.kind === "sign-in-failed" ? reloadForSignIn() : retryOwnerScreen(queryClient);
   return (
     <main className="wall">
       <Brand />

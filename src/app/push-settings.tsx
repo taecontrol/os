@@ -10,6 +10,7 @@ import {
   reportFailure,
   reportOwnerWriteFailure,
   reportSuccess,
+  retryBlocked,
   takeSignInNotice,
 } from "./failures.ts";
 import { Spinner } from "./icons.tsx";
@@ -194,6 +195,11 @@ export const syncPush = (client: QueryClient, reason?: "retry") => {
   queuedSync = request;
   return request.done;
 };
+
+export const retryOwnerScreen = (client: QueryClient) =>
+  retryBlocked(async () => {
+    await Promise.all([client.invalidateQueries(), syncPush(client, "retry")]);
+  });
 
 const publicKeyBytes = (base64url: string) =>
   Uint8Array.from(atob(base64url.replace(/-/gu, "+").replace(/_/gu, "/")), (char) =>
