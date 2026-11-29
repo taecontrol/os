@@ -246,6 +246,7 @@ const EntrySheet = ({ shown }: { shown: Shown | null }) => {
   const kept = last.current;
   return (
     <Drawer
+      driver="pointer"
       open={shown !== null}
       onOpenChange={(open) => {
         if (!open) void navigate({ to: "/", search: (previous) => previous });
