@@ -746,8 +746,13 @@ h1 {
   background: var(--ink);
 }
 
-[data-slot="switch"][data-disabled]:not([aria-busy="true"]) {
+[data-slot="switch"][data-disabled] {
   opacity: 0.4;
+}
+
+[data-slot="switch"][aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
 }
 
 [data-slot="switch-thumb"] {
