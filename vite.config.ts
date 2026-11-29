@@ -37,7 +37,7 @@ export default defineConfig(async ({ command }) => ({
                 },
               }),
             ],
-            test: { name: "worker", include: ["test/core/**/*.test.ts"] },
+            test: { name: "worker", include: ["test/core/**/*.test.ts"], fsModuleCache: false },
           },
           {
             test: {
