@@ -3,7 +3,7 @@ import { Switch, SwitchThumb } from "@ui-sdk/react/switch";
 import { toast } from "@ui-sdk/react/toast";
 import * as React from "react";
 import { call, failureOf } from "./api.ts";
-import { reportFailure, reportSuccess, takeSignInNotice } from "./failures.ts";
+import { reportOwnerWriteFailure, reportSuccess, takeSignInNotice } from "./failures.ts";
 import { Spinner } from "./icons.tsx";
 import { pushKeyQuery } from "./queries.ts";
 import { afterPaint } from "./timing.ts";
@@ -52,6 +52,10 @@ const publicKeyBytes = (base64url: string) =>
     char.charCodeAt(0),
   );
 
+const unsubscribe = async (subscription: PushSubscription) => {
+  if (!(await subscription.unsubscribe())) throw new Error("Push subscription was not removed.");
+};
+
 const turnOn = async (manager: PushManager, client: QueryClient) => {
   const permission = await Notification.requestPermission();
   show({ permission });
@@ -64,23 +68,30 @@ const turnOn = async (manager: PushManager, client: QueryClient) => {
   try {
     await save(subscription);
   } catch (error) {
-    await subscription.unsubscribe().catch(() => undefined);
+    await unsubscribe(subscription).catch(() => show({ subscription }));
     throw error;
   }
   show({ subscription });
 };
 
 const turnOff = async (subscription: PushSubscription) => {
-  await subscription.unsubscribe();
+  await unsubscribe(subscription);
   show({ subscription: null, pending: null });
   void call((owner) =>
     owner.deletePushSubscription({ payload: { endpoint: subscription.endpoint } }),
   )
     .then(reportSuccess)
-    .catch((error: unknown) => reportFailure(failureOf(error), "session-only"));
+    .catch((error: unknown) => reportOwnerWriteFailure(failureOf(error)));
 };
 
 const failedToggle = (client: QueryClient, target: Pending) => {
+  if (target === "on" && device.subscription != null) {
+    toast.error("Notifications may still be on.", {
+      duration: 6000,
+      action: { label: "Turn off", onAction: () => toggle(client, "off") },
+    });
+    return;
+  }
   toast.error(target === "on" ? "Couldn't turn on." : "Couldn't turn off.", {
     duration: 6000,
     action: { label: "Try again", onAction: () => toggle(client, target) },
@@ -104,7 +115,9 @@ const toggle = (client: QueryClient, target: Pending) => {
   void operation
     .catch((error: unknown) => {
       failedToggle(client, target);
-      reportFailure(failureOf(error), "session-only", target === "on" ? "push-turn-on" : undefined);
+      reportOwnerWriteFailure(failureOf(error), {
+        notice: target === "on" ? "push-turn-on" : undefined,
+      });
     })
     .finally(() => {
       if (device.pending === target) show({ pending: null });
@@ -119,25 +132,24 @@ export const usePushAtStart = () => {
     let mounted = true;
     const read = async () => {
       const before = device;
-      const subscription = await manager.getSubscription().catch(() => null);
-      if (!mounted || device !== before || before.pending !== null) return undefined;
+      if (before.pending !== null) return;
+      const subscription = await manager.getSubscription().catch(() => undefined);
+      if (!mounted || device !== before || subscription === undefined) return;
       show({ subscription, permission: Notification.permission });
-      return subscription;
+      if (takeSignInNotice("push-turn-on")) failedToggle(client, "on");
+      if (before.subscription === undefined && subscription !== null) {
+        void save(subscription).catch((error: unknown) =>
+          reportOwnerWriteFailure(failureOf(error)),
+        );
+      }
     };
     const resumed = () => {
-      if (document.visibilityState === "visible" && device.subscription !== undefined) void read();
+      if (document.visibilityState === "visible") void read();
     };
-    document.addEventListener("visibilitychange", resumed);
     const frame = afterPaint(() => {
       if (!mounted) return;
-      void read().then((subscription) => {
-        if (takeSignInNotice("push-turn-on")) failedToggle(client, "on");
-        if (subscription != null) {
-          void save(subscription).catch((error: unknown) =>
-            reportFailure(failureOf(error), "session-only"),
-          );
-        }
-      });
+      document.addEventListener("visibilitychange", resumed);
+      void read();
     });
     return () => {
       mounted = false;
@@ -158,7 +170,9 @@ export const SettingsScreen = () => {
     ? "Add OS to your Home Screen and open it from there to turn this on."
     : blocked
       ? "Blocked. Allow notifications for OS in iOS Settings."
-      : null;
+      : subscription === undefined
+        ? "Waiting for this device's notification status."
+        : null;
 
   return (
     <div className="scroll">

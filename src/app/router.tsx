@@ -79,6 +79,7 @@ const settingsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/settings",
   component: SettingsScreen,
+  preload: false,
   loader: ({ context: { queryClient } }) => {
     if (supportsPush()) preload(queryClient.ensureQueryData(pushKeyQuery));
   },
