@@ -7,6 +7,7 @@ import { type Blocking, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
 import { CloseIcon, InboxIcon, LinkIcon, SlidersIcon, Spinner } from "./icons.tsx";
 import {
+  pushSyncRetry,
   pushToggleRetry,
   retryOwnerScreen,
   usePushAtStart,
@@ -204,6 +205,7 @@ export const Root = () => {
       <ToastRegion side="bottom" align={wide ? "end" : "center"}>
         {(item) => {
           const retried = retriedConnection(item.data);
+          const saveRetriedByScreen = blocking !== null && item.data === pushSyncRetry;
           return (
             <Toast className="toast">
               <span className="toast-mark" aria-hidden="true">
@@ -215,7 +217,7 @@ export const Root = () => {
               ) : retried !== null ? (
                 <RetryAction connection={retried} />
               ) : (
-                <ToastAction className="btn ghost toast-action" />
+                !saveRetriedByScreen && <ToastAction className="btn ghost toast-action" />
               )}
               {item.dismissible !== false && (
                 <ToastClose className="btn icon ghost" aria-label="Dismiss">

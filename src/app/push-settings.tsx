@@ -6,7 +6,6 @@ import { call, failureOf } from "./api.ts";
 import {
   getSignInNotice,
   holdSignInReload,
-  isBlocked,
   releaseSignInReload,
   reportFailure,
   reportOwnerWriteFailure,
@@ -42,6 +41,7 @@ let lastEndpoint: string | undefined;
 let savedEndpoint: string | undefined;
 const saveToast = "push-save";
 const toggleToast = "push-toggle";
+export const pushSyncRetry = Symbol("push-sync-retry");
 export const pushToggleRetry = Symbol("push-toggle-retry");
 
 const subscribe = (listener: () => void) => {
@@ -176,9 +176,10 @@ const showRecovery = (client: QueryClient, notice: SignInNotice) => {
     id: saveToast,
     duration: Number.POSITIVE_INFINITY,
     dismissible: false,
+    data: pushSyncRetry,
     action: {
       label: "Try again",
-      onAction: () => (isBlocked() ? retryOwnerScreen(client) : syncPush(client, "retry")),
+      onAction: () => syncPush(client, "retry"),
       dismiss: false,
     },
   });
