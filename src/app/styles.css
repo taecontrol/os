@@ -1126,8 +1126,11 @@ h1 {
 
 .prose {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  overflow-x: auto;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
@@ -1148,12 +1151,32 @@ h1 {
   list-style: revert;
 }
 
-.prose .task-list-item {
+.prose li:has(> input[type="checkbox"]) {
   list-style: none;
 }
 
-.prose input[type="checkbox"] {
-  accent-color: var(--ink);
+.prose li > input[type="checkbox"] {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0 5px 0 -24px;
+  border: 1.5px solid var(--ink-3);
+  border-radius: 4px;
+  vertical-align: -3px;
+  appearance: none;
+}
+
+.prose li > input[type="checkbox"]:checked {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+.prose li > input[type="checkbox"]:checked::after {
+  content: "✓";
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .prose blockquote {
@@ -1168,8 +1191,7 @@ h1 {
 }
 
 .prose table {
-  display: block;
-  overflow-x: auto;
+  width: 100%;
   border-collapse: collapse;
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;

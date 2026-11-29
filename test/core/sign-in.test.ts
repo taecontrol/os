@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import {
-  answer,
   base64url,
   claudeCode,
   type Installation,
