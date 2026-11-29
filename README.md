@@ -142,4 +142,10 @@ Until the reset, the new owner and machine requests get `503` with `{"error":"ow
 
 Put `OWNER_EMAIL=owner@example.com` in `.dev.vars`, run `vp run dev`, and open the address it prints. The web app opens, and `/api/owner` shows that email. To try Web Push, generate a separate local key pair and add its two values to `.dev.vars` as `NAME=value` lines.
 
-Locally, OS signs in every visitor as that email, without Cloudflare Access, so it listens only on localhost. Use an HTTPS proxy such as Tailscale Serve to open the local app on an iPhone. OS signs in anyone who can reach the dev server as the owner. Local agents can use the loopback address for OAuth. `vp run owner:reset:local` resets the local owner.
+Locally, OS signs in every visitor as the owner, without Cloudflare Access. To open the local app on an iPhone, use an HTTPS proxy such as Tailscale Serve. Keep the dev server on loopback and set `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` to the proxy's hostname.
+
+```sh
+__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=os-dev.example.com vp run dev --host 127.0.0.1
+```
+
+Preserve the original `Host` header through the proxy so notification links open the same origin on the phone. Local agents can use the loopback address for OAuth. `vp run owner:reset:local` resets the local owner.
