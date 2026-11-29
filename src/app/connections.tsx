@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type HistoryState, Link, useLocation, useParams } from "@tanstack/react-router";
+import { Link, useLocation, useParams } from "@tanstack/react-router";
 import {
   AlertDialog,
   AlertDialogBackdrop,
@@ -195,13 +195,8 @@ const RevokeAction = ({ connection }: { connection: Connection }) => {
   );
 };
 
-const Back = ({
-  state,
-  connection,
-}: {
-  state: HistoryState;
-  connection: Connection | undefined;
-}) => {
+const Back = ({ connection }: { connection: Connection | undefined }) => {
+  const state = useLocation({ select: (location) => location.state });
   const link =
     state.back !== undefined ? (
       <Link
@@ -291,27 +286,40 @@ const ConnectionPage = ({ connection }: { connection: Connection }) => {
   );
 };
 
+const ConnectionFrame = ({
+  connection,
+  children,
+}: {
+  connection: Connection | undefined;
+  children: React.ReactNode;
+}) => (
+  <div className="scroll">
+    <div className="page">
+      <Back connection={connection} />
+      {children}
+    </div>
+  </div>
+);
+
+const loadingPanel = <div className="panel loading" aria-busy="true" />;
+
 export const ConnectionScreen = () => {
   const { id } = useParams({ from: "/app/connections/$id" });
-  const state = useLocation({ select: (location) => location.state });
   const query = useConnectionsReadOnView();
   const connection = query.data?.find((item) => item.id === id);
   const gone = connection === undefined && query.isSuccess && !query.isFetching;
   return (
-    <div className="scroll">
-      <div className="page">
-        <Back state={state} connection={connection} />
-        {gone ? (
-          <div className="panel empty">
-            <p className="empty-title">This connection no longer exists</p>
-            <p className="muted">It may have been removed when OS was reset.</p>
-          </div>
-        ) : connection !== undefined ? (
-          <ConnectionPage key={connection.id} connection={connection} />
-        ) : (
-          <div className="panel loading" aria-busy="true" />
-        )}
-      </div>
-    </div>
+    <ConnectionFrame connection={connection}>
+      {gone ? (
+        <div className="panel empty">
+          <p className="empty-title">This connection no longer exists</p>
+          <p className="muted">It may have been removed when OS was reset.</p>
+        </div>
+      ) : connection !== undefined ? (
+        <ConnectionPage key={connection.id} connection={connection} />
+      ) : (
+        loadingPanel
+      )}
+    </ConnectionFrame>
   );
 };
