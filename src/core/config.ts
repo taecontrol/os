@@ -20,10 +20,28 @@ export const AccessAudience = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64
 );
 export type AccessAudience = typeof AccessAudience.Type;
 
+const urlSafeKey = (length: number, firstByte?: number) =>
+  Schema.String.check(
+    Schema.makeFilter((key) => {
+      if (key.length !== Math.ceil((length * 8) / 6) || !/^[A-Za-z0-9_-]+$/u.test(key)) {
+        return false;
+      }
+      const bytes = atob(key.replace(/-/gu, "+").replace(/_/gu, "/"));
+      return (
+        bytes.length === length && (firstByte === undefined || bytes.charCodeAt(0) === firstByte)
+      );
+    }),
+  );
+
+export const PushPublicKey = urlSafeKey(65, 4);
+export const PushAuthKey = urlSafeKey(16);
+
 const parsers = {
   OWNER_EMAIL: normalizeEmail,
   ACCESS_ISSUER: Schema.decodeUnknownOption(AccessIssuer),
   ACCESS_AUDIENCE: Schema.decodeUnknownOption(AccessAudience),
+  VAPID_PUBLIC_KEY: Schema.decodeUnknownOption(PushPublicKey),
+  VAPID_PRIVATE_KEY: Schema.decodeUnknownOption(urlSafeKey(32)),
 };
 
 export type ConfigKey = keyof typeof parsers;
@@ -52,3 +70,6 @@ export const readConfig = <K extends ConfigKey>(
     ? Result.fail(new SetupIncomplete({ missing }))
     : Result.succeed(config as Config<K>);
 };
+
+export const readVapid = (env: object) =>
+  readConfig(env, ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY"]);

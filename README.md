@@ -51,19 +51,21 @@ vp build
 
 ### 3. Deploy for the first time
 
-Create a secrets file that only you can read. Git does not ignore it, so never commit it.
+Generate the Web Push key pair once for your installation. The command writes it to a new secrets file that only you can read. Keep the file out of Git and keep the same key pair across deploys so devices stay subscribed.
 
 ```sh
-(umask 077 && touch secrets.json)
+node scripts/generate-vapid.ts secrets.json
 ```
 
-Write the three secrets into it:
+Add the owner and Access settings to that file. A complete file has these five fields.
 
 ```json
 {
   "OWNER_EMAIL": "you@example.com",
   "ACCESS_ISSUER": "https://<your-team>.cloudflareaccess.com",
-  "ACCESS_AUDIENCE": "<the AUD tag from step 1>"
+  "ACCESS_AUDIENCE": "<the AUD tag from step 1>",
+  "VAPID_PUBLIC_KEY": "<generated public key>",
+  "VAPID_PRIVATE_KEY": "<generated private key>"
 }
 ```
 
@@ -104,7 +106,7 @@ Then run `curl -i -H 'Cf-Access-Jwt-Assertion: x' https://os.example.com/mcp`. I
 
 Last, open `https://os.example.com/api/owner` in a browser and sign in. It shows your email. This first sign-in records you as the owner.
 
-To install OS on an iPhone, open `https://os.example.com` in Safari, sign in, and choose **Share → Add to Home Screen**.
+To install OS on an iPhone, open `https://os.example.com` in Safari, sign in, and choose **Share → Add to Home Screen**. On iOS 18.4 or later, open the installed app and turn on **Settings → Notifications on this device**. Grant **Send you notifications** to the connections that should be able to reach you.
 
 ## Update OS
 
@@ -126,14 +128,24 @@ Deploy the Worker once you finish the Access steps and Wrangler reports no migra
 vp exec wrangler deploy < /dev/null
 ```
 
+For an upgrade from a version before Web Push, generate the two VAPID keys as in step 3 and add them with `vp exec wrangler deploy --secrets-file secrets.json < /dev/null` in place of that deploy command. Remove the local secrets file after the deploy.
+
 ## Change the owner
 
 1. Change the Allow policy of the OS Access application to the new email.
-2. Create a secrets file as in step 3 that holds only `{"OWNER_EMAIL": "<new email>"}`. Run `vp exec wrangler deploy --secrets-file secrets.json < /dev/null`, then delete the file. This deploy sends the new version to all traffic. Do not roll it out gradually, because an older version that still serves requests accepts the old owner.
+2. Create a private secrets file with `(umask 077 && touch secrets.json)` and put only `{"OWNER_EMAIL": "<new email>"}` in it. Run `vp exec wrangler deploy --secrets-file secrets.json < /dev/null`, then delete the file. This deploy sends the new version to all traffic. Do not roll it out gradually, because an older version that still serves requests accepts the old owner.
 3. Run `vp run owner:reset`.
 
 Until the reset, the new owner and machine requests get `503` with `{"error":"owner_locked"}`. A session the previous owner still holds gets `403` with `{"error":"not_owner"}`. To go back without a reset, restore both the Allow policy and the old `OWNER_EMAIL`. The reset clears the recorded owner and deletes their connections, grants, and audit entries. The new owner's first sign-in records them.
 
 ## Run locally
 
-Put `OWNER_EMAIL=owner@example.com` in `.dev.vars`, run `vp run dev`, and open the address it prints. The web app opens, and `/api/owner` shows that email. Locally, OS signs in every visitor as that email, without Cloudflare Access, so it listens only on localhost. To open it from another device, bind it to one address that device can reach, such as a Tailscale IP: `vp run dev --host <ip>`. OS signs in anyone who reaches that address as the owner. Agents still sign in only through localhost, because OAuth needs HTTPS on any other address. `vp run owner:reset:local` resets the local owner.
+Put `OWNER_EMAIL=owner@example.com` in `.dev.vars`, run `vp run dev`, and open the address it prints. The web app opens, and `/api/owner` shows that email. To try Web Push, generate a separate local key pair and add its two values to `.dev.vars` as `NAME=value` lines.
+
+Locally, OS signs in every visitor as the owner, without Cloudflare Access. To open the local app on an iPhone, use an HTTPS proxy such as Tailscale Serve. Keep the dev server on loopback and set `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` to the proxy's hostname.
+
+```sh
+__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=os-dev.example.com vp run dev --host 127.0.0.1
+```
+
+Preserve the original `Host` header through the proxy so notification links open the same origin on the phone. Local agents can use the loopback address for OAuth. `vp run owner:reset:local` resets the local owner.

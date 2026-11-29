@@ -12,12 +12,16 @@
     "owner:reset:local": "wrangler d1 execute DB --local --command \"REPLACE INTO owner (id, generation, email) SELECT 1, generation + 1, NULL FROM owner WHERE id = 1\""
   },
   "dependencies": {
+    "@block65/webcrypto-web-push": "2.0.0",
     "@cloudflare/workers-oauth-provider": "1.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
     "@tanstack/react-query": "5.108.4",
     "@tanstack/react-router": "1.170.46",
     "@ui-sdk/core": "0.1.0-beta.17",
     "@ui-sdk/react": "0.1.0-beta.17",
     "effect": "4.1.7",
+    "micromark": "4.0.3",
+    "micromark-extension-gfm": "3.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

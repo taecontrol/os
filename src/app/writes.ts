@@ -1,8 +1,8 @@
 import { type QueryClient, useIsMutating, useMutationState } from "@tanstack/react-query";
 import { toast } from "@ui-sdk/react/toast";
 import { call, type Failure, failureOf } from "./api.ts";
-import { reportFailure } from "./failures.ts";
-import { type Connection, connectionsQuery, ownerRefusals } from "./queries.ts";
+import { ownerRefusals, reportFailure } from "./failures.ts";
+import { type Connection, connectionsQuery } from "./queries.ts";
 
 type Write =
   | { readonly kind: "grant"; readonly capability: string; readonly allowed: boolean }

@@ -9,8 +9,8 @@ import {
 } from "@tanstack/react-query";
 import * as React from "react";
 import type * as contract from "../core/owner-contract.ts";
-import { call, failureOf } from "./api.ts";
-import { reportFailure, reportSuccess } from "./failures.ts";
+import { call, failureOf, refusedWith } from "./api.ts";
+import { reportFailure, reportOwnerWriteFailure, reportSuccess } from "./failures.ts";
 
 export type Connection = typeof contract.Connection.Type;
 export type AuditEntry = typeof contract.AuditEntry.Type;
@@ -18,19 +18,14 @@ export type AuditPage = typeof contract.AuditPage.Type;
 export type Capability = typeof contract.Capability.Type;
 export type ConsentRequest = typeof contract.ConsentRequest.Type;
 
+const notificationKey = "notification";
+
 declare module "@tanstack/react-query" {
   interface Register {
     queryMeta: { readonly handles?: ReadonlyArray<string> };
     mutationMeta: { handlesRefusal?(code: string, variables: unknown): boolean };
   }
 }
-
-export const ownerRefusals: ReadonlySet<string> = new Set([
-  "not_owner",
-  "owner_locked",
-  "setup_incomplete",
-  "unavailable",
-]);
 
 export const makeQueryClient = () =>
   new QueryClient({
@@ -43,19 +38,21 @@ export const makeQueryClient = () =>
       onError: (error, query) => {
         const failure = failureOf(error);
         if (failure.kind === "refused" && query.meta?.handles?.includes(failure.code)) return;
+        if (
+          failure.kind === "unanswered" &&
+          query.queryKey[0] === notificationKey &&
+          !query.isActive()
+        )
+          return;
         reportFailure(failure, "everything");
       },
     }),
     mutationCache: new MutationCache({
       onSuccess: reportSuccess,
-      onError: (error, variables, _context, mutation) => {
-        const failure = failureOf(error);
-        const blocks =
-          failure.kind === "refused" &&
-          ownerRefusals.has(failure.code) &&
-          mutation.meta?.handlesRefusal?.(failure.code, variables) !== true;
-        reportFailure(failure, blocks ? "everything" : "session-only");
-      },
+      onError: (error, variables, _context, mutation) =>
+        reportOwnerWriteFailure(failureOf(error), {
+          handlesRefusal: (code) => mutation.meta?.handlesRefusal?.(code, variables) === true,
+        }),
     }),
   });
 
@@ -123,6 +120,27 @@ export const auditEntryQuery = (id: string) =>
     queryFn: ({ signal }) => call((owner) => owner.auditEntry({ params: { id } }), { signal }),
     meta: { handles: ["audit_entry_not_found"] },
   });
+
+export const notificationQuery = ({ id, outcome }: Pick<AuditEntry, "id" | "outcome">) => {
+  const unfinished = outcome === "unfinished";
+  return queryOptions({
+    queryKey: [notificationKey, id, unfinished ? "unfinished" : "finished"],
+    queryFn: ({ signal }) =>
+      call((owner) => owner.notification({ params: { id } }), { signal }).catch(
+        (error: unknown) => {
+          if (refusedWith(error, "notification_not_found")) return null;
+          throw error;
+        },
+      ),
+    staleTime: (query) => (unfinished && query.state.data == null ? 0 : Number.POSITIVE_INFINITY),
+  });
+};
+
+export const pushKeyQuery = queryOptions({
+  queryKey: ["pushKey"],
+  queryFn: ({ signal }) => call((owner) => owner.pushKey(), { signal }),
+  staleTime: Number.POSITIVE_INFINITY,
+});
 
 export const consentQuery = (requestId: string) =>
   queryOptions({

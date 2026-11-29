@@ -93,7 +93,10 @@ export interface RequestOptions {
 export const ownerRow = () =>
   env.DB.prepare("SELECT generation, email FROM owner WHERE id = 1").first();
 
-export const install = async (keys: ReadonlyArray<SigningKey>) => {
+export const install = async (
+  keys: ReadonlyArray<SigningKey>,
+  reply?: (request: Request) => Response | Promise<Response> | undefined,
+) => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   await reset();
@@ -103,12 +106,15 @@ export const install = async (keys: ReadonlyArray<SigningKey>) => {
   let metadataFetches = 0;
   let databaseReads = 0;
   let keyValueReads = 0;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const { url } = new Request(input);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    const { url } = request;
     if (url === certificatesUrl) {
       certificateFetches += 1;
       return respond();
     }
+    const response = reply?.(request);
+    if (response !== undefined) return response;
     metadataFetches += 1;
     if (url !== claudeCode) throw new Error(`unexpected fetch of ${url}`);
     return Response.json(claudeCodeDocument, { headers: { "cache-control": "no-store" } });

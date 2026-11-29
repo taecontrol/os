@@ -76,6 +76,7 @@ const reasonWords: Record<string, string> = {
   connection_revoked: "Connection revoked",
   connection_expired: "Connection expired",
   NoDevice: "No device has notifications on",
+  PushNotConfirmed: "Push acceptance unconfirmed",
 };
 
 const reasonSentences: Record<string, string> = {
@@ -85,6 +86,7 @@ const reasonSentences: Record<string, string> = {
   connection_revoked: "The connection is revoked. OS refused it before reading the request.",
   connection_expired: "The connection has expired. OS refused it before reading the request.",
   NoDevice: "No device has notifications on, so nothing was delivered.",
+  PushNotConfirmed: "OS could not confirm that the push service accepted the notification.",
   InvalidInput: "The agent sent a request OS could not accept.",
   defect: "Something broke inside OS.",
 };

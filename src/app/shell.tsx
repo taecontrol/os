@@ -5,15 +5,23 @@ import { Toast, ToastAction, ToastClose, ToastRegion, ToastTitle } from "@ui-sdk
 import * as React from "react";
 import { type Blocking, retryBlocked, useBlocking } from "./failures.ts";
 import { statusLine } from "./format.ts";
-import { CloseIcon, InboxIcon, LinkIcon, Spinner } from "./icons.tsx";
+import { CloseIcon, InboxIcon, LinkIcon, SlidersIcon, Spinner } from "./icons.tsx";
+import {
+  pushSyncRetry,
+  pushToggleRetry,
+  syncPush,
+  usePushAtStart,
+  usePushTogglePending,
+} from "./push-settings.tsx";
 import { connectionsQuery } from "./queries.ts";
 import { retriedConnection, useWrite } from "./writes.ts";
 
-type Tab = "inbox" | "connections";
+type Tab = "inbox" | "connections" | "settings";
 
 const tabOf = (pathname: string): Tab | null => {
   if (pathname === "/" || pathname.startsWith("/inbox/")) return "inbox";
   if (pathname === "/connections" || pathname.startsWith("/connections/")) return "connections";
+  if (pathname === "/settings") return "settings";
   return null;
 };
 
@@ -101,6 +109,11 @@ const ownerCopy: Record<string, { readonly title: string; readonly body: string 
 
 const blockingCopy = (blocking: Blocking): { readonly title: string; readonly body: string } => {
   switch (blocking.kind) {
+    case "signing-in":
+      return {
+        title: "Signing you in",
+        body: "OS will reload after the notification setting finishes updating.",
+      };
     case "sign-in-failed":
       return {
         title: "Couldn't sign you in",
@@ -138,21 +151,23 @@ const blockingCopy = (blocking: Blocking): { readonly title: string; readonly bo
 const BlockingScreen = ({ blocking }: { blocking: Blocking }) => {
   const queryClient = useQueryClient();
   const { title, body } = blockingCopy(blocking);
-  const retry = async () => {
-    if (blocking.kind === "sign-in-failed") return window.location.reload();
-    await retryBlocked(() => queryClient.invalidateQueries());
-  };
+  const retry = () =>
+    retryBlocked(async () => {
+      await Promise.all([queryClient.invalidateQueries(), syncPush(queryClient, "retry")]);
+    });
   return (
     <main className="wall">
       <Brand />
       <h1>{title}</h1>
       <p className="muted">{body}</p>
-      <Button className="btn solid" pendingAnnouncement="Trying again" onClick={retry}>
-        <span className="btn-label">Try again</span>
-        <span className="btn-wait">
-          <Spinner />
-        </span>
-      </Button>
+      {blocking.kind !== "signing-in" && (
+        <Button className="btn solid" pendingAnnouncement="Trying again" onClick={retry}>
+          <span className="btn-label">Try again</span>
+          <span className="btn-wait">
+            <Spinner />
+          </span>
+        </Button>
+      )}
     </main>
   );
 };
@@ -168,7 +183,20 @@ const RetryAction = ({ connection }: { connection: string }) => {
   );
 };
 
+const PushToggleAction = () => {
+  const pending = usePushTogglePending();
+  return (
+    <ToastAction
+      className="btn ghost toast-action"
+      disabled={pending}
+      aria-busy={pending || undefined}
+      data-disabled={pending ? "" : undefined}
+    />
+  );
+};
+
 export const Root = () => {
+  usePushAtStart();
   const blocking = useBlocking();
   const wide = useWide();
   return (
@@ -180,16 +208,25 @@ export const Root = () => {
       <ToastRegion side="bottom" align={wide ? "end" : "center"}>
         {(item) => {
           const retried = retriedConnection(item.data);
+          const saveRetriedByScreen = blocking !== null && item.data === pushSyncRetry;
           return (
             <Toast className="toast">
               <span className="toast-mark" aria-hidden="true">
                 !
               </span>
               <ToastTitle className="toast-text" />
-              {retried !== null && <RetryAction connection={retried} />}
-              <ToastClose className="btn icon ghost" aria-label="Dismiss">
-                <CloseIcon size={16} />
-              </ToastClose>
+              {item.data === pushToggleRetry ? (
+                <PushToggleAction />
+              ) : retried !== null ? (
+                <RetryAction connection={retried} />
+              ) : (
+                !saveRetriedByScreen && <ToastAction className="btn ghost toast-action" />
+              )}
+              {item.dismissible !== false && (
+                <ToastClose className="btn icon ghost" aria-label="Dismiss">
+                  <CloseIcon size={16} />
+                </ToastClose>
+              )}
             </Toast>
           );
         }}
@@ -201,6 +238,7 @@ export const Root = () => {
 const tabs = [
   { tab: "inbox", label: "Inbox", to: "/", icon: <InboxIcon size={20} /> },
   { tab: "connections", label: "Connections", to: "/connections", icon: <LinkIcon size={20} /> },
+  { tab: "settings", label: "Settings", to: "/settings", icon: <SlidersIcon size={20} /> },
 ] as const;
 
 const Nav = () => {

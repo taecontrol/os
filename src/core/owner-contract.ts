@@ -8,6 +8,7 @@ import {
 } from "effect/http-api";
 import type { Bindings } from "./bindings.ts";
 import { GrantMode, Grants } from "./capabilities.ts";
+import { PushAuthKey, PushPublicKey } from "./config.ts";
 import type { Owner } from "./owner.ts";
 import { refusalSchema, SetupIncompleteResponse } from "./refusal.ts";
 
@@ -66,6 +67,23 @@ export const AuditEntry = Schema.Struct({
 export const AuditPage = Schema.Struct({
   entries: Schema.Array(AuditEntry),
   nextCursor: Schema.NullOr(Schema.String),
+});
+
+const PushEndpoint = Schema.String.check(
+  Schema.makeFilter((value) => {
+    const url = URL.parse(value);
+    return url !== null && url.protocol === "https:" && !url.username && !url.password && !url.hash;
+  }),
+);
+export const PushSubscriptionEndpoint = Schema.Struct({ endpoint: PushEndpoint });
+export const PushSubscription = Schema.Struct({
+  endpoint: PushEndpoint,
+  keys: Schema.Struct({ p256dh: PushPublicKey, auth: PushAuthKey }),
+});
+
+export const Notification = Schema.Struct({
+  message: Schema.String,
+  details: Schema.NullOr(Schema.String),
 });
 
 const AuditQuery = Schema.Struct({
@@ -143,6 +161,24 @@ export const OwnerApiGroup = HttpApiGroup.make("owner")
       params: ById,
       success: AuditEntry,
       error: refusalSchema("AuditEntryNotFound"),
+    }),
+    HttpApiEndpoint.get("notification", "/api/notifications/:id", {
+      params: ById,
+      success: Notification,
+      error: refusalSchema("NotificationNotFound"),
+    }),
+    HttpApiEndpoint.get("pushKey", "/api/push/key", {
+      success: Schema.Struct({ publicKey: PushPublicKey }),
+    }),
+    HttpApiEndpoint.put("putPushSubscription", "/api/push/subscription", {
+      payload: PushSubscription,
+      success: HttpApiSchema.NoContent,
+      error: invalidRequest,
+    }),
+    HttpApiEndpoint.delete("deletePushSubscription", "/api/push/subscription", {
+      payload: PushSubscriptionEndpoint,
+      success: HttpApiSchema.NoContent,
+      error: invalidRequest,
     }),
     HttpApiEndpoint.get("consent", "/api/consent/:id", {
       params: ById,

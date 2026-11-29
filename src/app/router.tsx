@@ -1,14 +1,18 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, createRoute, createRouter } from "@tanstack/react-router";
+import { notificationsSend } from "../core/capabilities.ts";
 import { ConnectionPending, ConnectionScreen, ConnectionsScreen } from "./connections.tsx";
 import { ConsentRefusedScreen, ConsentScreen, refusalReasons } from "./consent.tsx";
 import { InboxScreen } from "./inbox.tsx";
+import { SettingsScreen, supportsPush } from "./push-settings.tsx";
 import {
   auditEntryQuery,
   auditQuery,
   capabilitiesQuery,
   connectionsQuery,
   listedEntry,
+  notificationQuery,
+  pushKeyQuery,
 } from "./queries.ts";
 import { AppShell, NotFoundScreen, Root } from "./shell.tsx";
 import { coldOpenEnded } from "./timing.ts";
@@ -57,8 +61,11 @@ const inboxEntryRoute = createRoute({
   path: "/inbox/$entryId",
   loaderDeps: ({ search }) => ({ connection: search.connection }),
   loader: ({ context: { queryClient }, params, deps }) => {
-    if (listedEntry(queryClient, deps.connection, params.entryId) !== undefined) return;
-    preload(queryClient.ensureQueryData(auditEntryQuery(params.entryId)));
+    const entry = listedEntry(queryClient, deps.connection, params.entryId);
+    if (entry === undefined) preload(queryClient.ensureQueryData(auditEntryQuery(params.entryId)));
+    if (entry?.capability === notificationsSend.id) {
+      preload(queryClient.ensureQueryData(notificationQuery(entry)));
+    }
   },
 });
 
@@ -66,6 +73,16 @@ const connectionsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/connections",
   component: ConnectionsScreen,
+});
+
+const settingsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/settings",
+  component: SettingsScreen,
+  preload: false,
+  loader: ({ context: { queryClient } }) => {
+    if (supportsPush()) preload(queryClient.ensureQueryData(pushKeyQuery));
+  },
 });
 
 const connectionRoute = createRoute({
@@ -103,6 +120,7 @@ const routeTree = rootRoute.addChildren([
     inboxRoute.addChildren([inboxListRoute, inboxEntryRoute]),
     connectionsRoute,
     connectionRoute,
+    settingsRoute,
   ]),
   consentRefusedRoute,
   consentRoute,

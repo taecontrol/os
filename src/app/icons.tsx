@@ -35,6 +35,14 @@ export const LinkIcon = (props: IconProps) => (
   </Glyph>
 );
 
+export const SlidersIcon = (props: IconProps) => (
+  <Glyph {...props}>
+    <path d="M4 8h9M19 8h1M4 16h1M11 16h9" />
+    <circle cx="16" cy="8" r="2.5" />
+    <circle cx="8" cy="16" r="2.5" />
+  </Glyph>
+);
+
 export const ArrowLeftIcon = (props: IconProps) => (
   <Glyph {...props}>
     <path d="M19 12H5M11 6l-6 6 6 6" />

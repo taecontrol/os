@@ -20,7 +20,7 @@ const record = (kind: Kind, ms: number) => {
   samples.push({ kind, ms: Math.round(ms) });
 };
 
-const afterPaint = (run: (now: number) => void) =>
+export const afterPaint = (run: (now: number) => void) =>
   requestAnimationFrame(() => setTimeout(() => run(performance.now()), 0));
 
 export const coldOpenRendered = () => {

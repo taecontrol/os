@@ -39,3 +39,7 @@
 **Consent request**: an allowlisted client's validated authorization request, waiting 10 minutes for the owner to allow it, with a connection name and grants, or deny it. Allowing it gives the client a code. During a valid code exchange, OS creates the connection before the provider issues tokens.
 
 **Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused. Agent notes show as the agent's words, apart from Core's facts.
+
+**Push subscription**: a browser-issued address and encryption keys for one device on one OS origin. Turning notifications on saves the subscription in Core. An owner reset clears the subscriptions saved in Core.
+
+**Notification**: the message and optional details an agent sends with `send_notification`. It belongs to the call's audit entry. The push carries the connection name and message, and the Inbox entry shows the message and details.

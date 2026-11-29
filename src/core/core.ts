@@ -6,6 +6,7 @@ import type { ConfigKey } from "./config.ts";
 import { AuthenticatedConnection } from "./connections.ts";
 import { authorize } from "./consent.ts";
 import type { OwnerIdentity } from "./identity.ts";
+import { mcp } from "./mcp.ts";
 import {
   authenticateBearer,
   authorizationServerMetadata,
@@ -118,8 +119,8 @@ export const makeCore = <K extends ConfigKey>(identity: OwnerIdentity<K>) => {
     ),
     HttpRouter.route("GET", "/authorize", asOwner(authorize)),
     HttpRouter.route("*", "/api/*", asOwner(Effect.succeed(notFound))),
-    HttpRouter.route("*", "/mcp", asAgentConnection(Effect.succeed(notFound))),
-    HttpRouter.route("*", "/mcp/*", asAgentConnection(Effect.succeed(notFound))),
+    HttpRouter.route("*", "/mcp", asAgentConnection(mcp)),
+    HttpRouter.route("*", "/mcp/*", asAgentConnection(mcp)),
     HttpRouter.route("*", "/oauth/token", asAgent(tokenEndpoint)),
     HttpRouter.route(
       "*",

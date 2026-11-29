@@ -15,6 +15,7 @@ export class ConnectionNotFound extends Data.TaggedError("ConnectionNotFound") {
 export class CapabilityNotFound extends Data.TaggedError("CapabilityNotFound") {}
 export class ConnectionRevoked extends Data.TaggedError("ConnectionRevoked") {}
 export class AuditEntryNotFound extends Data.TaggedError("AuditEntryNotFound") {}
+export class NotificationNotFound extends Data.TaggedError("NotificationNotFound") {}
 export class InvalidClient extends Data.TaggedError("InvalidClient") {}
 export class ConsentNotFound extends Data.TaggedError("ConsentNotFound") {}
 export class BearerChallenge extends Data.TaggedError("BearerChallenge")<{
@@ -34,6 +35,7 @@ export type Refusal =
   | CapabilityNotFound
   | ConnectionRevoked
   | AuditEntryNotFound
+  | NotificationNotFound
   | InvalidClient
   | ConsentNotFound
   | BearerChallenge;
@@ -51,6 +53,7 @@ const refusals = {
   CapabilityNotFound: [404, "capability_not_found"],
   ConnectionRevoked: [409, "connection_revoked"],
   AuditEntryNotFound: [404, "audit_entry_not_found"],
+  NotificationNotFound: [404, "notification_not_found"],
   InvalidClient: [401, "invalid_client"],
   ConsentNotFound: [404, "consent_not_found"],
   BearerChallenge: [401, "invalid_token"],

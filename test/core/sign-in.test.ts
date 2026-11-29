@@ -1,115 +1,33 @@
 import { env } from "cloudflare:workers";
 import { expect, it, vi } from "vite-plus/test";
 import {
-  answer,
-  base64url,
   claudeCode,
   type Installation,
   install,
   installationOrigin,
-  makeKey,
   signedBy,
 } from "./installation.ts";
-
-const accessKey = await makeKey("access");
-const owner = await signedBy(accessKey);
+import {
+  accessKey,
+  approval,
+  approve,
+  authorizePath,
+  callback,
+  form,
+  formEncoded,
+  issuedTokens,
+  owner,
+  pkce,
+  redeem,
+  startSignIn,
+  state,
+  tokenRequest,
+} from "./oauth-fixture.ts";
 
 const minute = 60_000;
 const day = 86_400_000;
-const callback = "http://localhost:51234/callback";
-const state = "client-state";
-const formEncoded = { "content-type": "application/x-www-form-urlencoded" };
-const approval = {
-  decision: "allow",
-  name: "Claude Code on laptop",
-  grants: [{ capability: "notifications.send", mode: "allow" }],
-} as const;
-
-const form = (fields: Record<string, string>, clientIds: ReadonlyArray<string> = [claudeCode]) => {
-  const params = new URLSearchParams(fields);
-  for (const clientId of clientIds) params.append("client_id", clientId);
-  return params.toString();
-};
-
-const pkce = async () => {
-  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  return { verifier, challenge: base64url(new Uint8Array(digest)) };
-};
-
-const authorizePath = (challenge: string, clientIds: ReadonlyArray<string>, origin: string) =>
-  `/authorize?${form(
-    {
-      response_type: "code",
-      redirect_uri: callback,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      state,
-      resource: `${origin}/mcp`,
-    },
-    clientIds,
-  )}`;
-
-const startSignIn = async (installation: Installation, origin = installationOrigin) => {
-  const { verifier, challenge } = await pkce();
-  const response = await installation.request(authorizePath(challenge, [claudeCode], origin), {
-    headers: owner,
-    origin,
-  });
-  const location = response.headers.get("location") ?? "";
-  const id = /^\/consent\/([0-9a-f]+)$/u.exec(location)?.[1];
-  if (id === undefined) throw new Error(`authorize answered ${response.status} ${location}`);
-  return { id, verifier, origin };
-};
-
-type Consent = Awaited<ReturnType<typeof startSignIn>>;
-
-const approve = async (installation: Installation, consent: Consent, origin = consent.origin) => {
-  const response = await installation.request(`/api/consent/${consent.id}`, {
-    method: "POST",
-    headers: { ...owner, "content-type": "application/json" },
-    body: JSON.stringify(approval),
-    origin,
-  });
-  expect(response.status).toBe(200);
-  return new URL(((await response.json()) as { redirectUrl: string }).redirectUrl).searchParams;
-};
-
-const tokenRequest = (
-  installation: Installation,
-  fields: Record<string, string>,
-  origin = installationOrigin,
-) =>
-  installation.request("/oauth/token", {
-    method: "POST",
-    headers: formEncoded,
-    body: form({ ...fields, resource: `${origin}/mcp` }),
-    origin,
-  });
-
-const redeem = (installation: Installation, consent: Consent, code: string | null) =>
-  tokenRequest(
-    installation,
-    {
-      grant_type: "authorization_code",
-      code: code ?? "",
-      code_verifier: consent.verifier,
-      redirect_uri: callback,
-    },
-    consent.origin,
-  );
-
 const refresh = (installation: Installation, refreshToken: string) =>
   tokenRequest(installation, { grant_type: "refresh_token", refresh_token: refreshToken });
-
-const issuedTokens = async (response: Response) => {
-  expect(response.status).toBe(200);
-  return (await response.json()) as {
-    access_token: string;
-    refresh_token: string;
-    expires_in: number;
-  };
-};
 
 const tokenOutcome = async (response: Response) => ({
   status: response.status,
@@ -118,7 +36,6 @@ const tokenOutcome = async (response: Response) => ({
 
 const callMcp = (installation: Installation, accessToken: string) =>
   installation.request("/mcp", {
-    method: "POST",
     headers: { authorization: `Bearer ${accessToken}` },
   });
 
@@ -281,9 +198,10 @@ it("keeps the connection's deadline on a late refresh and refuses its tokens onc
   expect(await connections(installation, lateOwner)).toEqual([
     expect.objectContaining({ id: connection?.id, expiresAt: deadline }),
   ]);
-  expect(await answer(await callMcp(installation, late.access_token))).toEqual({
-    status: 404,
-    body: { error: "not_found" },
+  const accepted = await callMcp(installation, late.access_token);
+  expect({ status: accepted.status, allow: accepted.headers.get("allow") }).toEqual({
+    status: 405,
+    allow: "POST",
   });
 
   const revocation = `/api/connections/${connection?.id}/revoke`;
