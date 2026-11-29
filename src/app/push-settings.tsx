@@ -152,7 +152,7 @@ export const usePushAtStart = () => {
       if (takeSignInNotice("push-turn-on")) failedToggle(client, "on");
       if (before.subscription === undefined && subscription !== null) {
         void save(subscription).catch((error: unknown) =>
-          reportOwnerWriteFailure(failureOf(error)),
+          reportOwnerWriteFailure(failureOf(error), { reloadOnRetry: true }),
         );
       }
     };

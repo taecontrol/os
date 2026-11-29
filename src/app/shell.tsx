@@ -141,7 +141,8 @@ const BlockingScreen = ({ blocking }: { blocking: Blocking }) => {
   const queryClient = useQueryClient();
   const { title, body } = blockingCopy(blocking);
   const retry = async () => {
-    if (blocking.kind === "sign-in-failed") return window.location.reload();
+    if (blocking.kind === "sign-in-failed" || blocking.reloadOnRetry)
+      return window.location.reload();
     await retryBlocked(() => queryClient.invalidateQueries());
   };
   return (

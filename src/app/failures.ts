@@ -1,14 +1,14 @@
 import { useSyncExternalStore } from "react";
 import type { Failure } from "./api.ts";
 
-export type Blocking =
+export type Blocking = (
+  | Exclude<Failure, { readonly kind: "signed-out" }>
   | { readonly kind: "sign-in-failed" }
-  | { readonly kind: "refused"; readonly code: string; readonly missing: ReadonlyArray<string> }
-  | { readonly kind: "unanswered" }
-  | { readonly kind: "unexpected"; readonly status: number };
+) & { readonly reloadOnRetry?: true };
 
 const reloadedForSignIn = "os.reloadedForSignIn";
 type SignInNotice = "push-turn-on";
+type FailureRecovery = Pick<Blocking, "reloadOnRetry"> & { readonly notice?: SignInNotice };
 
 export const ownerRefusals: ReadonlySet<string> = new Set([
   "not_owner",
@@ -56,7 +56,7 @@ const show = (next: Blocking | null) => {
 
 const block = (next: Blocking) => {
   blockedTimes += 1;
-  show(next);
+  show({ ...next, reloadOnRetry: next.reloadOnRetry ?? blocking?.reloadOnRetry });
 };
 
 const subscribe = (listener: () => void) => {
@@ -85,17 +85,16 @@ export const reportSuccess = () => {
 export const reportFailure = (
   failure: Failure,
   scope: "everything" | "session-only",
-  notice?: SignInNotice,
+  recovery?: FailureRecovery,
 ) => {
-  if (failure.kind === "signed-out") return signedOut(notice);
+  if (failure.kind === "signed-out") return signedOut(recovery?.notice);
   if (scope === "session-only") return;
-  block(failure);
+  block({ ...failure, reloadOnRetry: recovery?.reloadOnRetry });
 };
 
 export const reportOwnerWriteFailure = (
   failure: Failure,
-  options?: {
-    readonly notice?: SignInNotice;
+  options?: FailureRecovery & {
     readonly handlesRefusal?: (code: string) => boolean;
   },
 ) => {
@@ -103,7 +102,7 @@ export const reportOwnerWriteFailure = (
     failure.kind === "refused" &&
     ownerRefusals.has(failure.code) &&
     options?.handlesRefusal?.(failure.code) !== true;
-  reportFailure(failure, blocks ? "everything" : "session-only", options?.notice);
+  reportFailure(failure, blocks ? "everything" : "session-only", options);
 };
 
 export const retryBlocked = async (refetch: () => Promise<void>) => {
