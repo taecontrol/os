@@ -510,8 +510,10 @@ h1 {
   transition: background-color 0.15s;
 }
 
-.row:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .row:hover {
+    background: var(--hover);
+  }
 }
 
 .row[aria-current] {
