@@ -51,7 +51,7 @@ vp build
 
 ### 3. Deploy for the first time
 
-Generate the Web Push key pair once for your installation. The command writes it to a new secrets file that only you can read. Keep both keys across deploys so devices stay subscribed.
+Generate the Web Push key pair once for your installation. The command writes it to a new secrets file that only you can read. Keep the file out of Git and keep the same key pair across deploys so devices stay subscribed.
 
 ```sh
 node scripts/generate-vapid.ts secrets.json
