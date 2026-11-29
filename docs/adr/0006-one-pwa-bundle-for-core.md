@@ -19,7 +19,7 @@ Build Core's screens into one JavaScript bundle and one stylesheet, with code sp
 
 The first load stays within budget: Core's screens, React, the router, the query cache, the ui-sdk components, and the Effect API client weigh about 273 KB gzip, under the 300 KB limit, and opened in about 0.6 s on an emulated 4G profile.
 
-The owner accepted this as part of the #17 spec on 2026-11-27, following Despensa's ADR-0009, which made the same choice for the same reason.
+The owner accepted this as part of the #17 spec on 2026-11-27.
 
 ## Consequences
 
