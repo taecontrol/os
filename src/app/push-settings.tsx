@@ -28,11 +28,12 @@ type Device = {
   readonly permission: NotificationPermission;
   readonly pending: Pending | null;
 };
+type SyncRequest = { retry: boolean; readonly done: Promise<void> };
 
 let device: Device = { subscribed: undefined, permission: "default", pending: null };
 const listeners = new Set<() => void>();
 let lane = Promise.resolve();
-let queuedSync: Promise<void> | undefined;
+let queuedSync: SyncRequest | undefined;
 let lastEndpoint: string | undefined;
 let savedEndpoint: string | undefined;
 const saveToast = "push-save";
@@ -133,15 +134,23 @@ const deleteLastEndpoint = async () => {
   }
 };
 
-const failedToggle = (client: QueryClient, target: Pending, mayBeOn = false) => {
+const failedToggle = (
+  client: QueryClient,
+  target: Pending,
+  warning?: "unsaved" | "after-sign-in",
+) => {
+  const mayBeOn = warning !== undefined;
+  const unsaved = warning === "unsaved";
   const message = mayBeOn
     ? "Notifications may still be on."
     : target === "on"
       ? "Couldn't turn on."
       : "Couldn't turn off.";
+  if (unsaved) toast.dismiss(toggleToast);
   toast.error(message, {
-    id: toggleToast,
-    duration: 6000,
+    id: unsaved ? saveToast : toggleToast,
+    duration: unsaved ? Number.POSITIVE_INFINITY : 6000,
+    dismissible: !unsaved,
     action: {
       label: mayBeOn ? "Turn off" : "Try again",
       onAction: () => toggle(client, mayBeOn ? "off" : target),
@@ -150,29 +159,39 @@ const failedToggle = (client: QueryClient, target: Pending, mayBeOn = false) => 
   });
 };
 
-const sync = async (manager: PushManager, client: QueryClient) => {
+const sync = async (manager: PushManager, client: QueryClient, retry: boolean) => {
   const subscription = await read(manager);
   if (subscription === undefined) return;
-  if (takeSignInNotice("push-turn-on")) failedToggle(client, "on", subscription !== null);
+  if (takeSignInNotice("push-turn-on"))
+    failedToggle(client, "on", subscription === null ? undefined : "after-sign-in");
   if (subscription === null) return deleteLastEndpoint();
-  if (subscription.endpoint === savedEndpoint || (await save(subscription, "sync"))) return;
+  if ((!retry && subscription.endpoint === savedEndpoint) || (await save(subscription, "sync")))
+    return;
 
   toast.error("Couldn't save.", {
     id: saveToast,
     duration: Number.POSITIVE_INFINITY,
     dismissible: false,
-    action: { label: "Try again", onAction: () => syncPush(client), dismiss: false },
+    action: { label: "Try again", onAction: () => syncPush(client, "retry"), dismiss: false },
   });
 };
 
-export const syncPush = (client: QueryClient) => {
+export const syncPush = (client: QueryClient, reason?: "retry") => {
   const manager = declarativePush();
   if (manager === null) return;
-  queuedSync ??= enqueue(async () => {
-    queuedSync = undefined;
-    await sync(manager, client);
-  });
-  return queuedSync;
+  if (queuedSync !== undefined) {
+    if (reason === "retry") queuedSync.retry = true;
+    return queuedSync.done;
+  }
+  const request: SyncRequest = {
+    retry: reason === "retry",
+    done: enqueue(async () => {
+      queuedSync = undefined;
+      await sync(manager, client, request.retry);
+    }),
+  };
+  queuedSync = request;
+  return request.done;
 };
 
 const publicKeyBytes = (base64url: string) =>
@@ -219,7 +238,7 @@ const turnOn = async (manager: PushManager, client: QueryClient, prompted?: Prom
   }
   const remaining = await remove(manager, subscription);
   observe(remaining === undefined ? subscription : remaining);
-  failedToggle(client, "on", remaining !== null);
+  failedToggle(client, "on", remaining === null ? undefined : "unsaved");
 };
 
 const turnOff = async (manager: PushManager, client: QueryClient) => {

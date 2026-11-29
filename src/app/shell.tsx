@@ -148,7 +148,7 @@ const BlockingScreen = ({ blocking }: { blocking: Blocking }) => {
   const retry = async () => {
     if (blocking.kind === "sign-in-failed") return reloadForSignIn();
     await retryBlocked(async () => {
-      await Promise.all([queryClient.invalidateQueries(), syncPush(queryClient)]);
+      await Promise.all([queryClient.invalidateQueries(), syncPush(queryClient, "retry")]);
     });
   };
   return (
