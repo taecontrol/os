@@ -81,13 +81,15 @@ export const connectionsQuery = queryOptions({
   queryFn: ({ signal }) => call((owner) => owner.connections(), { signal }),
 });
 
-export const useConnectionsReadOnView = () => {
+export const useConnectionsReadOnView = (showing?: string) => {
   const client = useQueryClient();
   const query = useQuery({ ...connectionsQuery, refetchOnMount: false });
   React.useEffect(() => {
-    if (client.getQueryData(connectionsQuery.queryKey) === undefined) return;
+    const cached = client.getQueryData(connectionsQuery.queryKey);
+    if (cached === undefined) return;
+    if (showing !== undefined && !cached.some((connection) => connection.id === showing)) return;
     void client.refetchQueries({ queryKey: connectionsQuery.queryKey, exact: true });
-  }, [client]);
+  }, [client, showing]);
   return query;
 };
 

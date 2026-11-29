@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { createRootRouteWithContext, createRoute, createRouter } from "@tanstack/react-router";
-import { ConnectionScreen, ConnectionsScreen } from "./connections.tsx";
+import { ConnectionPending, ConnectionScreen, ConnectionsScreen } from "./connections.tsx";
 import { ConsentRefusedScreen, ConsentScreen, refusalReasons } from "./consent.tsx";
 import { InboxScreen } from "./inbox.tsx";
 import {
@@ -72,11 +72,14 @@ const connectionRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/connections/$id",
   component: ConnectionScreen,
+  pendingComponent: ConnectionPending,
+  pendingMs: 0,
+  pendingMinMs: 0,
   remountDeps: ({ params }) => params,
   loader: ({ context: { queryClient }, params }) => {
     const listed = queryClient.getQueryData(connectionsQuery.queryKey);
     if (listed?.some((connection) => connection.id === params.id) === true) return;
-    preload(queryClient.refetchQueries({ queryKey: connectionsQuery.queryKey, exact: true }));
+    return queryClient.refetchQueries({ queryKey: connectionsQuery.queryKey, exact: true });
   },
 });
 

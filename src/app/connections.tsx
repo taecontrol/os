@@ -303,9 +303,13 @@ const ConnectionFrame = ({
 
 const loadingPanel = <div className="panel loading" aria-busy="true" />;
 
+export const ConnectionPending = () => (
+  <ConnectionFrame connection={undefined}>{loadingPanel}</ConnectionFrame>
+);
+
 export const ConnectionScreen = () => {
   const { id } = useParams({ from: "/app/connections/$id" });
-  const query = useConnectionsReadOnView();
+  const query = useConnectionsReadOnView(id);
   const connection = query.data?.find((item) => item.id === id);
   const gone = connection === undefined && query.isSuccess && !query.isFetching;
   return (
