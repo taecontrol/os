@@ -4,15 +4,16 @@ import { toast } from "@ui-sdk/react/toast";
 import * as React from "react";
 import { call, failureOf } from "./api.ts";
 import {
+  getSignInNotice,
   holdSignInReload,
   isBlocked,
   releaseSignInReload,
-  rememberSignInNotice,
   reportFailure,
   reportOwnerWriteFailure,
   reportSuccess,
   retryBlocked,
-  takeSignInNotice,
+  setSignInNotice,
+  type SignInNotice,
 } from "./failures.ts";
 import { Spinner } from "./icons.tsx";
 import { pushKeyQuery } from "./queries.ts";
@@ -72,10 +73,10 @@ const observe = (subscription: PushSubscription | null | undefined) => {
   if (subscription === null) {
     savedEndpoint = undefined;
     toast.dismiss(saveToast);
-    if (device.subscribed === true) {
-      rememberSignInNotice(null);
-      toast.dismiss(toggleToast);
+    if (device.subscribed === true || getSignInNotice() !== "push-turn-on-removed") {
+      setSignInNotice(null);
     }
+    if (device.subscribed === true) toast.dismiss(toggleToast);
   } else if (subscription !== undefined) {
     lastEndpoint = subscription.endpoint;
   }
@@ -117,7 +118,7 @@ const save = async (subscription: PushSubscription) => {
     );
     savedEndpoint = subscription.endpoint;
     toast.dismiss(saveToast);
-    rememberSignInNotice(null);
+    setSignInNotice(null);
     reportSuccess();
     return true;
   } catch (error) {
@@ -165,12 +166,12 @@ const failedToggle = (client: QueryClient, failure: Pending | "unconfirmed-rollb
   });
 };
 
-const sync = async (manager: PushManager, client: QueryClient, retry: boolean) => {
-  const subscription = await read(manager);
-  if (subscription === undefined) return;
-  if (subscription === null) return deleteLastEndpoint();
-  if ((!retry && subscription.endpoint === savedEndpoint) || (await save(subscription))) return;
-
+const showRecovery = (client: QueryClient, notice: SignInNotice) => {
+  setSignInNotice(notice);
+  if (notice !== "push-save-failed") {
+    failedToggle(client, notice === "push-turn-on-removed" ? "on" : "unconfirmed-rollback");
+    return;
+  }
   toast.error("Couldn't save.", {
     id: saveToast,
     duration: Number.POSITIVE_INFINITY,
@@ -181,6 +182,14 @@ const sync = async (manager: PushManager, client: QueryClient, retry: boolean) =
       dismiss: false,
     },
   });
+};
+
+const sync = async (manager: PushManager, client: QueryClient, retry: boolean) => {
+  const subscription = await read(manager);
+  if (subscription === undefined) return;
+  if (subscription === null) return deleteLastEndpoint();
+  if ((!retry && subscription.endpoint === savedEndpoint) || (await save(subscription))) return;
+  showRecovery(client, "push-save-failed");
 };
 
 export const syncPush = (client: QueryClient, reason?: "retry") => {
@@ -250,9 +259,7 @@ const turnOn = async (manager: PushManager, client: QueryClient, prompted?: Prom
   }
   const remaining = await remove(manager, subscription);
   observe(remaining === undefined ? subscription : remaining);
-  const removed = remaining === null;
-  rememberSignInNotice(removed ? "push-turn-on-removed" : "push-turn-on-unconfirmed");
-  failedToggle(client, removed ? "on" : "unconfirmed-rollback");
+  showRecovery(client, remaining === null ? "push-turn-on-removed" : "push-turn-on-unconfirmed");
 };
 
 const turnOff = async (manager: PushManager, client: QueryClient) => {
@@ -291,11 +298,8 @@ export const usePushAtStart = () => {
   const client = useQueryClient();
   React.useEffect(() => {
     if (!supportsPush()) return;
-    if (takeSignInNotice("push-turn-on-unconfirmed")) {
-      failedToggle(client, "unconfirmed-rollback");
-    } else if (takeSignInNotice("push-turn-on-removed")) {
-      failedToggle(client, "on");
-    }
+    const notice = getSignInNotice();
+    if (notice !== null) showRecovery(client, notice);
     let mounted = true;
     const resumed = () => {
       if (document.visibilityState === "visible") void syncPush(client);

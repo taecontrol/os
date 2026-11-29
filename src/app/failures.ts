@@ -6,7 +6,12 @@ export type Blocking =
   | { readonly kind: "signing-in" | "sign-in-failed" };
 
 const reloadedForSignIn = "os.reloadedForSignIn";
-type SignInNotice = "push-turn-on-removed" | "push-turn-on-unconfirmed";
+const signInNotices = [
+  "push-turn-on-removed",
+  "push-turn-on-unconfirmed",
+  "push-save-failed",
+] as const;
+export type SignInNotice = (typeof signInNotices)[number];
 
 export const ownerRefusals: ReadonlySet<string> = new Set([
   "not_owner",
@@ -33,13 +38,14 @@ const remembered = {
   },
 };
 
-let signInNotice = remembered.get();
+const reloadMarker = remembered.get();
+let signInNotice = signInNotices.find((notice) => notice === reloadMarker) ?? null;
+if (signInNotice !== null) remembered.set("1");
 
-export const takeSignInNotice = (notice: SignInNotice) => {
-  if (signInNotice !== notice) return false;
-  signInNotice = null;
-  if (remembered.get() === notice) remembered.set("1");
-  return true;
+export const getSignInNotice = () => signInNotice;
+
+export const setSignInNotice = (notice: SignInNotice | null) => {
+  signInNotice = notice;
 };
 
 let blocking: Blocking | null = null;
@@ -68,7 +74,7 @@ export const useBlocking = () => useSyncExternalStore(subscribe, () => blocking)
 
 export const isBlocked = () => blocking !== null;
 
-export const reloadForSignIn = () => {
+const reloadForSignIn = () => {
   if (signIn === "held") {
     signIn = "waiting";
     block({ kind: "signing-in" });
@@ -76,15 +82,12 @@ export const reloadForSignIn = () => {
   }
   if (signIn !== "idle") return;
   signIn = "reloading";
+  remembered.set(signInNotice ?? "1");
   window.location.reload();
 };
 
 export const holdSignInReload = () => {
   if (signIn === "idle") signIn = "held";
-};
-
-export const rememberSignInNotice = (notice: SignInNotice | null) => {
-  if (signIn === "waiting") remembered.set(notice ?? "1");
 };
 
 export const releaseSignInReload = () => {
@@ -98,7 +101,6 @@ export const releaseSignInReload = () => {
 const signedOut = () => {
   if (signIn === "waiting" || signIn === "reloading") return;
   if (remembered.get() !== null) return block({ kind: "sign-in-failed" });
-  remembered.set("1");
   reloadForSignIn();
 };
 
