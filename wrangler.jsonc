@@ -7,7 +7,13 @@
   "workers_dev": false,
   "preview_urls": false,
   "secrets": {
-    "required": ["OWNER_EMAIL", "ACCESS_ISSUER", "ACCESS_AUDIENCE"],
+    "required": [
+      "OWNER_EMAIL",
+      "ACCESS_ISSUER",
+      "ACCESS_AUDIENCE",
+      "VAPID_PUBLIC_KEY",
+      "VAPID_PRIVATE_KEY",
+    ],
   },
   "d1_databases": [{ "binding": "DB", "migrations_dir": "migrations" }],
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],

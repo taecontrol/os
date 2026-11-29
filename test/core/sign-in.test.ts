@@ -118,7 +118,6 @@ const tokenOutcome = async (response: Response) => ({
 
 const callMcp = (installation: Installation, accessToken: string) =>
   installation.request("/mcp", {
-    method: "POST",
     headers: { authorization: `Bearer ${accessToken}` },
   });
 
@@ -281,9 +280,10 @@ it("keeps the connection's deadline on a late refresh and refuses its tokens onc
   expect(await connections(installation, lateOwner)).toEqual([
     expect.objectContaining({ id: connection?.id, expiresAt: deadline }),
   ]);
-  expect(await answer(await callMcp(installation, late.access_token))).toEqual({
-    status: 404,
-    body: { error: "not_found" },
+  const accepted = await callMcp(installation, late.access_token);
+  expect({ status: accepted.status, allow: accepted.headers.get("allow") }).toEqual({
+    status: 405,
+    allow: "POST",
   });
 
   const revocation = `/api/connections/${connection?.id}/revoke`;

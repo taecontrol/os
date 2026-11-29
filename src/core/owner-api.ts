@@ -1,16 +1,19 @@
-import { Effect, Layer } from "effect";
-import { HttpIncomingMessage, HttpServer } from "effect/http";
+import { Effect, Layer, Option } from "effect";
+import { HttpIncomingMessage, HttpServer, HttpServerRequest } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import { getAuditEntry, listAuditEntries } from "./audit.ts";
 import { Bindings } from "./bindings.ts";
 import { capabilityCatalog, findCapability, type GrantMode, grantModes } from "./capabilities.ts";
 import { changeGrant, getConnection, listConnections, revokeConnection } from "./connections.ts";
 import { decideConsent, describeConsent } from "./consent.ts";
+import { deleteSubscription, getNotification, pushKey, saveSubscription } from "./notifications.ts";
 import {
   ConsentDecision,
   GrantPayload,
   OwnerApi,
   OwnerApiGroup,
+  PushSubscription,
+  PushSubscriptionEndpoint,
   TimingReport,
 } from "./owner-contract.ts";
 import { CapabilityNotFound, InvalidRequest, refuse, type Refusal } from "./refusal.ts";
@@ -37,6 +40,18 @@ const updateGrant = (
 const decodeGrant = HttpIncomingMessage.schemaBodyJson(GrantPayload);
 const decodeDecision = HttpIncomingMessage.schemaBodyJson(ConsentDecision);
 const decodeTimings = HttpIncomingMessage.schemaBodyJson(TimingReport);
+const decodeSubscription = HttpIncomingMessage.schemaBodyJson(PushSubscription);
+const decodeSubscriptionEndpoint = HttpIncomingMessage.schemaBodyJson(PushSubscriptionEndpoint);
+
+const saveDevice = (request: HttpServerRequest.HttpServerRequest) =>
+  Effect.gen(function* () {
+    const url = HttpServerRequest.toURL(request);
+    if (Option.isNone(url)) return yield* new InvalidRequest();
+    const subscription = yield* decodeSubscription(request).pipe(
+      Effect.mapError(() => new InvalidRequest()),
+    );
+    yield* saveSubscription(subscription, `https://${url.value.host}`);
+  });
 
 const logTimings = ({ build, samples }: typeof TimingReport.Type) =>
   Effect.sync(() => {
@@ -72,6 +87,17 @@ const handlers = HttpApiBuilder.group(OwnerApi, OwnerApiGroup.identifier, (group
       ),
     )
     .handle("auditEntry", ({ params }) => withDatabase((db) => getAuditEntry(db, params.id)))
+    .handle("notification", ({ params }) => refusing(getNotification(params.id)))
+    .handle("pushKey", () => refusing(pushKey))
+    .handleRaw("putPushSubscription", ({ request }) => refusing(saveDevice(request)))
+    .handleRaw("deletePushSubscription", ({ request }) =>
+      refusing(
+        decodeSubscriptionEndpoint(request).pipe(
+          Effect.mapError(() => new InvalidRequest()),
+          Effect.flatMap(({ endpoint }) => deleteSubscription(endpoint)),
+        ),
+      ),
+    )
     .handle("consent", ({ params }) => refusing(describeConsent(params.id)))
     .handleRaw("decideConsent", ({ params, request }) =>
       refusing(
