@@ -1,9 +1,4 @@
-import {
-  MutationObserver,
-  type QueryClient,
-  useIsMutating,
-  useMutationState,
-} from "@tanstack/react-query";
+import { type QueryClient, useIsMutating, useMutationState } from "@tanstack/react-query";
 import { toast } from "@ui-sdk/react/toast";
 import { call, type Failure, failureOf } from "./api.ts";
 import { reportFailure } from "./failures.ts";
@@ -67,7 +62,7 @@ const writing = (client: QueryClient, id: string) =>
 const send = (client: QueryClient, id: string, write: Write) => {
   if (writing(client, id)) return;
   const retry = () => send(client, id, write);
-  void new MutationObserver<void, never, Write>(client, {
+  const mutation = client.getMutationCache().build<void, never, Write, unknown>(client, {
     mutationKey: writeKey(id),
     mutationFn: async () => {
       try {
@@ -88,7 +83,8 @@ const send = (client: QueryClient, id: string, write: Write) => {
       }
       await readStartedNow(client);
     },
-  }).mutate(write);
+  });
+  void mutation.execute(write);
 };
 
 export const isAllowed = (connection: Connection, capability: string) =>
