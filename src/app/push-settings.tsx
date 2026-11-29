@@ -68,8 +68,12 @@ const turnOn = async (manager: PushManager, client: QueryClient) => {
   try {
     await save(subscription);
   } catch (error) {
+    const failure = failureOf(error);
+    if (failure.kind !== "signed-out") reportOwnerWriteFailure(failure);
     await unsubscribe(subscription).catch(() => show({ subscription }));
-    throw error;
+    if (failure.kind === "signed-out") throw error;
+    failedToggle(client, "on");
+    return;
   }
   show({ subscription });
 };
