@@ -6,6 +6,7 @@ import { call, failureOf } from "./api.ts";
 import {
   holdSignInReload,
   releaseSignInReload,
+  rememberSignInNotice,
   reportFailure,
   reportOwnerWriteFailure,
   reportSuccess,
@@ -69,6 +70,7 @@ const observe = (subscription: PushSubscription | null | undefined) => {
   if (subscription === null) {
     savedEndpoint = undefined;
     toast.dismiss(saveToast);
+    if (device.subscribed === true) rememberSignInNotice(null);
   } else if (subscription !== undefined) {
     lastEndpoint = subscription.endpoint;
   }
@@ -97,7 +99,7 @@ const remove = async (manager: PushManager, subscription: PushSubscription) => {
   return readSubscription(manager);
 };
 
-const save = async (subscription: PushSubscription, source: "sync" | "turnOn") => {
+const save = async (subscription: PushSubscription) => {
   try {
     const { keys } = subscription.toJSON();
     const { p256dh, auth } = keys ?? {};
@@ -110,13 +112,12 @@ const save = async (subscription: PushSubscription, source: "sync" | "turnOn") =
     );
     savedEndpoint = subscription.endpoint;
     toast.dismiss(saveToast);
+    rememberSignInNotice(null);
     reportSuccess();
     return true;
   } catch (error) {
     savedEndpoint = undefined;
-    reportOwnerWriteFailure(failureOf(error), {
-      notice: source === "turnOn" ? "push-turn-on" : undefined,
-    });
+    reportOwnerWriteFailure(failureOf(error));
     return false;
   }
 };
@@ -138,16 +139,11 @@ const deleteLastEndpoint = async () => {
   }
 };
 
-const failedToggle = (
-  client: QueryClient,
-  target: Pending,
-  warning?: "unsaved" | "after-sign-in",
-) => {
-  const mayBeOn = warning !== undefined;
-  const unsaved = warning === "unsaved";
-  const message = mayBeOn
+const failedToggle = (client: QueryClient, failure: Pending | "unconfirmed-rollback") => {
+  const unsaved = failure === "unconfirmed-rollback";
+  const message = unsaved
     ? "Notifications may still be on."
-    : target === "on"
+    : failure === "on"
       ? "Couldn't turn on."
       : "Couldn't turn off.";
   if (unsaved) toast.dismiss(toggleToast);
@@ -157,8 +153,8 @@ const failedToggle = (
     dismissible: !unsaved,
     data: pushToggleRetry,
     action: {
-      label: mayBeOn ? "Turn off" : "Try again",
-      onAction: () => toggle(client, mayBeOn ? "off" : target),
+      label: unsaved ? "Turn off" : "Try again",
+      onAction: () => toggle(client, failure === "on" ? "on" : "off"),
       dismiss: false,
     },
   });
@@ -167,11 +163,8 @@ const failedToggle = (
 const sync = async (manager: PushManager, client: QueryClient, retry: boolean) => {
   const subscription = await read(manager);
   if (subscription === undefined) return;
-  if (takeSignInNotice("push-turn-on"))
-    failedToggle(client, "on", subscription === null ? undefined : "after-sign-in");
   if (subscription === null) return deleteLastEndpoint();
-  if ((!retry && subscription.endpoint === savedEndpoint) || (await save(subscription, "sync")))
-    return;
+  if ((!retry && subscription.endpoint === savedEndpoint) || (await save(subscription))) return;
 
   toast.error("Couldn't save.", {
     id: saveToast,
@@ -236,14 +229,16 @@ const turnOn = async (manager: PushManager, client: QueryClient, prompted?: Prom
   }
 
   lastEndpoint = subscription.endpoint;
-  if (await save(subscription, "turnOn")) {
+  if (await save(subscription)) {
     observe(subscription);
     toast.dismiss(toggleToast);
     return;
   }
   const remaining = await remove(manager, subscription);
   observe(remaining === undefined ? subscription : remaining);
-  failedToggle(client, "on", remaining === null ? undefined : "unsaved");
+  const removed = remaining === null;
+  rememberSignInNotice(removed ? "push-turn-on-removed" : "push-turn-on-unconfirmed");
+  failedToggle(client, removed ? "on" : "unconfirmed-rollback");
 };
 
 const turnOff = async (manager: PushManager, client: QueryClient) => {
@@ -282,6 +277,11 @@ export const usePushAtStart = () => {
   const client = useQueryClient();
   React.useEffect(() => {
     if (!supportsPush()) return;
+    if (takeSignInNotice("push-turn-on-unconfirmed")) {
+      failedToggle(client, "unconfirmed-rollback");
+    } else if (takeSignInNotice("push-turn-on-removed")) {
+      failedToggle(client, "on");
+    }
     let mounted = true;
     const resumed = () => {
       if (document.visibilityState === "visible") void syncPush(client);

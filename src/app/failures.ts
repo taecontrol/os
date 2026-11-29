@@ -6,7 +6,7 @@ export type Blocking =
   | { readonly kind: "signing-in" | "sign-in-failed" };
 
 const reloadedForSignIn = "os.reloadedForSignIn";
-type SignInNotice = "push-turn-on";
+type SignInNotice = "push-turn-on-removed" | "push-turn-on-unconfirmed";
 
 export const ownerRefusals: ReadonlySet<string> = new Set([
   "not_owner",
@@ -83,6 +83,10 @@ export const holdSignInReload = () => {
   if (signIn === "idle") signIn = "held";
 };
 
+export const rememberSignInNotice = (notice: SignInNotice | null) => {
+  if (signIn === "waiting") remembered.set(notice ?? "1");
+};
+
 export const releaseSignInReload = () => {
   if (signIn === "held") signIn = "idle";
   if (signIn === "waiting") {
@@ -91,14 +95,10 @@ export const releaseSignInReload = () => {
   }
 };
 
-const signedOut = (notice?: SignInNotice) => {
-  if (signIn === "waiting") {
-    if (notice !== undefined) remembered.set(notice);
-    return;
-  }
-  if (signIn === "reloading") return;
+const signedOut = () => {
+  if (signIn === "waiting" || signIn === "reloading") return;
   if (remembered.get() !== null) return block({ kind: "sign-in-failed" });
-  remembered.set(notice ?? "1");
+  remembered.set("1");
   reloadForSignIn();
 };
 
@@ -106,19 +106,14 @@ export const reportSuccess = () => {
   if (signIn === "idle" || signIn === "held") remembered.set(null);
 };
 
-export const reportFailure = (
-  failure: Failure,
-  scope: "everything" | "session-only",
-  notice?: SignInNotice,
-) => {
-  if (failure.kind === "signed-out") return signedOut(notice);
+export const reportFailure = (failure: Failure, scope: "everything" | "session-only") => {
+  if (failure.kind === "signed-out") return signedOut();
   if (scope === "everything" && signIn !== "waiting" && signIn !== "reloading") block(failure);
 };
 
 export const reportOwnerWriteFailure = (
   failure: Failure,
   options?: {
-    readonly notice?: SignInNotice;
     readonly handlesRefusal?: (code: string) => boolean;
   },
 ) => {
@@ -126,7 +121,7 @@ export const reportOwnerWriteFailure = (
     failure.kind === "refused" &&
     ownerRefusals.has(failure.code) &&
     options?.handlesRefusal?.(failure.code) !== true;
-  reportFailure(failure, blocks ? "everything" : "session-only", options?.notice);
+  reportFailure(failure, blocks ? "everything" : "session-only");
 };
 
 export const retryBlocked = async (refetch: () => Promise<void>) => {
