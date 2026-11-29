@@ -747,7 +747,7 @@ h1 {
   background: var(--ink);
 }
 
-[data-slot="switch"][data-disabled] {
+[data-slot="switch"][data-disabled]:not([aria-busy="true"]) {
   opacity: 0.4;
 }
 
@@ -911,13 +911,10 @@ h1 {
   box-shadow: var(--shadow-pop);
   color: var(--ink);
   font-size: 14.5px;
-  transition:
-    opacity 0.16s,
-    translate 0.24s var(--ease);
+  transition: translate 0.24s var(--ease);
 }
 
 .menu:is([data-starting-style], [data-ending-style]) {
-  opacity: 0;
   translate: 0 -6px;
 }
 
@@ -1110,13 +1107,10 @@ h1 {
   background: var(--paper);
   box-shadow: var(--shadow-pop);
   color: var(--ink);
-  transition:
-    opacity 0.2s,
-    translate 0.3s var(--ease);
+  transition: translate 0.3s var(--ease);
 }
 
 .toast:is([data-starting-style], [data-ending-style]) {
-  opacity: 0;
   translate: 0 8px;
 }
 
@@ -1160,13 +1154,10 @@ h1 {
   color: var(--ink);
   font-size: 15px;
   inset: auto 0 calc(env(safe-area-inset-bottom) + 12px);
-  transition:
-    opacity 0.2s,
-    translate 0.36s var(--ease);
+  transition: translate 0.36s var(--ease);
 }
 
 .confirm:is([data-starting-style], [data-ending-style]) {
-  opacity: 0;
   translate: 0 24px;
 }
 
