@@ -58,3 +58,9 @@ jobs:
             - run: cargo fmt --all -- --check
             - run: cargo clippy --all-targets -- -D warnings
             - run: cargo test
+
+    ci:
+        runs-on: ubuntu-latest
+        needs: [frontend, rust]
+        steps:
+            - run: echo "All checks passed"
