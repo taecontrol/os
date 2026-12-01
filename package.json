@@ -1,41 +1,42 @@
 {
-  "name": "os",
-  "version": "0.0.0",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "dev": "wrangler d1 migrations apply DB --local && X_LOCAL_OBSERVABILITY=false vp dev",
-    "build": "vp build",
-    "check": "vp check && wrangler types --check",
-    "test": "vp test run",
-    "owner:reset": "wrangler d1 execute DB --remote --command \"REPLACE INTO owner (id, generation, email) SELECT 1, generation + 1, NULL FROM owner WHERE id = 1\"",
-    "owner:reset:local": "wrangler d1 execute DB --local --command \"REPLACE INTO owner (id, generation, email) SELECT 1, generation + 1, NULL FROM owner WHERE id = 1\""
-  },
-  "dependencies": {
-    "@block65/webcrypto-web-push": "2.0.0",
-    "@cloudflare/workers-oauth-provider": "1.4.0",
-    "@modelcontextprotocol/server": "2.4.0",
-    "@tanstack/react-query": "5.108.4",
-    "@tanstack/react-router": "1.170.46",
-    "@ui-sdk/core": "0.1.0-beta.17",
-    "@ui-sdk/react": "0.1.0-beta.17",
-    "effect": "4.1.7",
-    "micromark": "4.0.3",
-    "micromark-extension-gfm": "3.0.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
-  },
-  "devDependencies": {
-    "@cloudflare/vite-plugin": "1.70.2",
-    "@cloudflare/vitest-plugin": "1.9.2",
-    "@types/node": "26.6.11",
-    "@types/react": "19.3.3",
-    "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.0",
-    "happy-dom": "21.0.4",
-    "typescript": "7.0.2",
-    "vite-plus": "1.8.0",
-    "wrangler": "4.168.0"
-  },
-  "packageManager": "pnpm@12.23.0"
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "concurrently --kill-others --names server,queue,vite --prefix-colors blue,green,magenta \"pnpm run dev:server\" \"pnpm run dev:queue\" \"pnpm run dev:vite\"",
+        "dev:server": "nodemon --watch src --watch Cargo.toml --watch Cargo.lock --watch .env --ext rs,toml,lock,env --delay 300ms --signal SIGTERM --exec \"cargo run\"",
+        "dev:queue": "nodemon --watch src --watch Cargo.toml --watch Cargo.lock --watch .env --ext rs,toml,lock,env --delay 300ms --signal SIGTERM --exec \"cargo run --quiet -- queue:work\"",
+        "dev:vite": "vp dev",
+        "build": "vp build",
+        "build:ssr": "vp build && vp build --ssr",
+        "ssr": "node bootstrap/ssr/app.js",
+        "types:check": "tsc --noEmit",
+        "check": "vp check",
+        "check:fix": "vp check --fix"
+    },
+    "dependencies": {
+        "@inertiajs/react": "^3.8.0",
+        "@inertiajs/vite": "^3.8.0",
+        "@tailwindcss/vite": "^4.3.3",
+        "@types/react": "^19.3.0",
+        "@types/react-dom": "^19.3.0",
+        "@ui-sdk/core": "0.1.0-beta.17",
+        "@ui-sdk/react": "0.1.0-beta.17",
+        "@vitejs/plugin-react": "^6.1.1",
+        "react": "^19.3.0",
+        "react-dom": "^19.3.0",
+        "tailwindcss": "^4.3.3",
+        "typescript": "^5.9.3",
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+    },
+    "devDependencies": {
+        "@types/node": "^22.13.5",
+        "concurrently": "^10.0.6",
+        "laravel-vite-plugin": "^3.2.0",
+        "nodemon": "3.1.11",
+        "vite-plus": "1.8.0"
+    },
+    "engines": {
+        "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
+    },
+    "packageManager": "pnpm@12.23.0"
 }

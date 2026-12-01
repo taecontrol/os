@@ -1,31 +1,66 @@
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+    pull_request:
+    push:
+        branches: [main]
 
 permissions:
-  contents: read
+    contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
 
 jobs:
-  ci:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: voidzero-dev/setup-vp@v1.22.0
-        with:
-          node-version-file: .node-version
-          package-manager: true
-          cache: true
-          run-install: false
-      - run: vp install --frozen-lockfile
-      - run: vp check
-      - run: vp build
-      - run: vp test run
-      - run: vp exec wrangler deploy --dry-run
+    frontend:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v7.0.1
+            - uses: voidzero-dev/setup-vp@v1.22.0
+              with:
+                  node-version-file: .node-version
+                  package-manager: true
+                  cache: true
+                  run-install: false
+            - run: vp install --frozen-lockfile
+            - run: pnpm run types:check
+            - run: pnpm run check
+            - run: pnpm run build
+
+    rust:
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        services:
+            postgres:
+                image: postgres:17
+                env:
+                    POSTGRES_USER: postgres
+                    POSTGRES_HOST_AUTH_METHOD: trust
+                    POSTGRES_DB: os_test
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd pg_isready
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 5
+        env:
+            DB_CONNECTION: postgres
+            DATABASE_URL: postgres://postgres@127.0.0.1:5432/os_test
+        steps:
+            - uses: actions/checkout@v7.0.1
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
+            - uses: Swatinem/rust-cache@v2
+            - run: cargo fmt --all -- --check
+            - run: cargo clippy --all-targets -- -D warnings
+            - run: cargo test
+
+    ci:
+        runs-on: ubuntu-latest
+        needs: [frontend, rust]
+        steps:
+            - run: echo "All checks passed"
