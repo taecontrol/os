@@ -1,26 +1,18 @@
 # Glossary
 
-**Core**: the `os-core` Worker. It owns identity, permissions, the audit log, approvals, and notifications, and every external request enters OS through it.
+**Core**: the shared part of OS that owns owner identity, agent connections, capability grants, the audit log, approvals, and notifications. Every external request enters OS through Core.
 
-**Module**: one capability area, such as Memory, Secrets, or Google accounts. Each runs as its own private Worker behind Core, and the owner can turn an installed module on or off.
+**Module**: one capability area, such as Memory, Secrets, or Google accounts. The owner can turn an installed module on or off inside OS without losing stored data.
 
-**Owner**: the one person an installation serves. They sign in through Cloudflare Access with the email in `OWNER_EMAIL`.
+**Owner**: the one person an installation serves. They sign in to OS using native Laravel for Rust session authentication.
 
-**Owner generation**: a number in Core D1 that starts at 1 and goes up by one on every owner reset. Every owner-bound row belongs to one generation, directly or through a parent row.
+**Owner generation**: a monotonic number starting at 1 that increments on every owner reset. Owner-bound rows belong to one generation so an owner reset deletes them atomically.
 
-**Pinned owner**: the owner email recorded in Core D1 by the first verified sign-in. Only an owner reset clears it.
+**Owner reset**: the operator action that clears the current owner and deletes every owner-bound row from the prior generation.
 
-**Locked installation**: an installation whose pinned owner differs from `OWNER_EMAIL`. Owner and machine routes refuse every request until `OWNER_EMAIL` is restored or the owner is reset.
+**Owner route**: a browser route under Laravel's `web` session guard and CSRF protection. It acts only for the owner and refuses agent credentials.
 
-**Owner reset**: the operator command that clears the pinned owner, moves to the next owner generation, and in the same statement deletes every owner-bound row of the old generation.
-
-**Owner route**: a route under `/api/`, and `/authorize`. It acts only for the pinned owner, verified from the Cloudflare Access assertion, and refuses any agent credential.
-
-**Machine route**: a route that Cloudflare Access bypasses, under `/mcp`, `/oauth/token`, `/.well-known/`, or `/agent/`. Agents call it with their own credentials, and it refuses any Access assertion.
-
-**Synthetic owner**: the identity Core uses under `vp dev` and Vitest in place of Cloudflare Access. It signs in as `OWNER_EMAIL` and goes through the same pinning and lock checks. Production builds do not contain it.
-
-**Owner-bound row**: a row that belongs to one owner generation through a foreign key to the owner's generation, directly or through a parent row. An owner reset deletes it.
+**Machine route**: a non-browser route for agents and OAuth clients, such as `/mcp` or OAuth token endpoints. Agents authenticate with their own credentials and cannot use owner session cookies.
 
 **Connection**: an owner-approved identity an agent uses to act in OS. It has a name, an expiry, a revocation state, and grants.
 
@@ -34,12 +26,8 @@
 
 **Attempt**: an agent call that names a catalog capability, or an authentication check that finds a revoked or expired connection.
 
-**OAuth client allowlist**: the Client ID Metadata Document URLs of the MCP clients that may connect through OAuth: Claude Code, Codex, and Claude. Core refuses any other client before it fetches anything for it, and shows the owner the client's name and domain from the allowlist.
+**Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused, and holds pending `ask` approvals.
 
-**Consent request**: an allowlisted client's validated authorization request, waiting 10 minutes for the owner to allow it, with a connection name and grants, or deny it. Allowing it gives the client a code. During a valid code exchange, OS creates the connection before the provider issues tokens.
+**Push subscription**: a browser-issued address and encryption keys for one device on one OS origin.
 
-**Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused. Agent notes show as the agent's words, apart from Core's facts.
-
-**Push subscription**: a browser-issued address and encryption keys for one device on one OS origin. Turning notifications on saves the subscription in Core. An owner reset clears the subscriptions saved in Core.
-
-**Notification**: the message and optional details an agent sends with `send_notification`. It belongs to the call's audit entry. The push carries the connection name and message, and the Inbox entry shows the message and details.
+**Notification**: a message and optional details an agent sends to the owner's phone via Declarative Web Push, tied to the call's audit entry.

@@ -2,30 +2,24 @@
 
 Where each area lives and how the areas connect. Decisions are in `docs/adr/`, terms in `docs/glossary.md`.
 
-## Core
+## Server
 
-The `os-core` Worker owns owner sign-in, agent connections, capability grants, the audit log, and notifications.
+OS is a single Laravel for Rust application configured in `src/app.rs` and launched from `src/main.rs`.
 
-- Requests enter at `src/core/worker.ts`. `src/core/core.ts` groups owner and machine routes and applies the identity checks in ADR-0003. `src/core/refusal.ts` maps errors to JSON responses.
-- Owner identity: the contract in `src/core/identity.ts`; Access verification in `src/core/access.ts`; the local-only synthetic owner in `src/core/synthetic-owner.ts`, which the `SYNTHETIC_OWNER` flag in `vite.config.ts` keeps out of production builds.
-- Owner state: `src/core/owner.ts`, `migrations/`, and the `owner:reset` scripts in `package.json`. New owner-bound tables follow ADR-0004.
-- Connections and grants: `src/core/connections.ts` accepts a consent request, creates the connection at redemption, and checks whether a connection is live. `src/core/owner-api.ts` serves the owner HTTP API. `src/core/capabilities.ts` declares what agents can be granted.
-- Agent calls and audit: `src/core/gate.ts` records the grant decision before running an action. `src/core/audit.ts` reads the audit log for the owner.
-- MCP clients over OAuth: `src/core/oauth.ts` runs the authorization server from `@cloudflare/workers-oauth-provider` for the OAuth client allowlist, screens `/oauth/token`, creates the connection when a client redeems its code, and checks every `/mcp` bearer token against a live connection. `src/core/consent.ts` turns `/authorize` into a consent request and serves the owner's consent API. Consent requests and OAuth grants live in the `OAUTH_KV` namespace.
-- MCP tools and notifications: `src/core/mcp.ts` serves discovery and gated calls. `src/core/notifications.ts` stores messages and push subscriptions and ties delivery to the call's audit entry. `src/core/push.ts` encrypts and sends each push.
-- Configuration: `wrangler.jsonc` declares the Worker, its D1 and KV bindings, and the required secrets; `src/core/config.ts` validates the secrets.
-- Speed samples: `POST /api/timings` in `src/core/owner-api.ts` writes one `pwa_timing` log line per sample the PWA reports.
-- Tests: `test/core/` runs in workerd; `test/*.test.ts` runs in Node (production build, owner reset, dev server, no-comments rule).
+- Routing: `src/routes/web.rs` registers Inertia web routes, `src/routes/api.rs` registers JSON API routes, and `src/routes/channels.rs` registers broadcast channels. Health checks answer at `/up`.
+- HTTP layer: `src/http/handlers/` holds resource handlers, starting with `src/http/handlers/home.rs`. `src/http/middleware/handle_inertia_requests.rs` shares app props and renders the Inertia `Error` page.
+- Models and database: `src/models/user.rs` defines the `User` model and its factory. `src/config/database.rs` registers the `postgres` and `sqlite` connections, and `src/config/cors.rs` configures CORS for `/api/*`. Forward-only Rust migrations live in `database/migrations/` and compile into the binary via `build.rs`; seeders live in `database/seeders/`.
+- Tests: `src/testing.rs` configures isolated test applications with `refresh_database()` (using `DATABASE_URL` when set, such as PostgreSQL in CI, or SQLite locally). Feature tests live in `tests/home.rs` and `tests/api.rs`; `tests/no_comments.rs` enforces the no-comments rule across Rust sources.
 
-## PWA
+## Web app
 
-The owner's web app, served by `os-core` as static assets behind Access. `index.html` loads `src/app/main.tsx`; `public/` holds the manifest, the icons, and `_headers`. `wrangler.jsonc` sends API, OAuth, and machine paths to the Worker first and every other path to the app.
+The owner's installable PWA is built with Inertia v3, React 19, `@ui-sdk/react`, Tailwind CSS v4, and Vite+, and served by Laravel for Rust.
 
-- Routes and preloading: `src/app/router.tsx`. The shell, navigation, and failure screens: `src/app/shell.tsx`.
-- Screens: `src/app/inbox.tsx`, `src/app/connections.tsx`, `src/app/consent.tsx`, and `src/app/push-settings.tsx`. `src/app/notification-content.tsx` renders notification previews and Markdown details in the Inbox.
-- Data: `src/app/api.ts` derives the client from `OwnerApi` in `src/core/owner-contract.ts`; `src/app/queries.ts` holds the query cache and its keys; `src/app/writes.ts` runs grant and revoke writes one at a time per connection; `src/app/failures.ts` handles sign-in reloads and the screens that block owner data.
-- Speed reporting: `src/app/timing.ts`. Type checking uses `src/app/tsconfig.json`, which adds DOM types for the app only.
+- Root HTML template: `resources/views/app.html` loads the PWA manifest, icons, and Vite assets.
+- Client entry and styles: `resources/js/app.tsx` boots Inertia; `resources/css/app.css` imports Tailwind CSS v4.
+- Pages: `resources/js/pages/Home.tsx` and `resources/js/pages/Error.tsx`.
+- Static PWA assets: `public/manifest.webmanifest`, `public/favicon.ico`, and `public/icons/`.
 
 ## Tooling
 
-Vite+ in `vite.config.ts`, the no-comments rule in `lint/`, CI in `.github/workflows/ci.yml`. `scripts/generate-vapid.ts` creates an installation's Web Push key pair.
+Vite+ and the TypeScript no-comments plugin (`lint/no-comments.ts`) are configured in `vite.config.ts`. Rust formatting uses `rustfmt.toml`, Cargo build cache sharing lives in `.cargo/config.toml`, CI runs in `.github/workflows/ci.yml`, and version-matched Laravel for Rust agent skills live in `.agents/skills/`.

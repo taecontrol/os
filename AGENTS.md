@@ -10,15 +10,16 @@ OS is public, and anyone should be able to install it. Each installation serves 
 
 - Agents do the work; the owner keeps control. Every capability starts as an agent tool. The PWA is where the owner sees what agents did, approves what waits on them, and gets notified on their phone.
 - OS feels like one product. One permission concept spans every module, and one inbox holds agent activity and pending approvals. The owner's agent handles module installation and asks the owner only for what it cannot obtain alone. Toggling an installed module on or off is instant inside OS.
-- Design mobile first. The web app feels instant: preload routes and data on intent, cache queries, and apply predictable writes optimistically. A cold open shows its first screen within 1 s on a 4G phone network, and navigation after intent takes under 100 ms.
+- Design mobile first. The web app feels instant: preload routes and data on intent with Inertia prefetching, use deferred or live props where appropriate, and keep predictable interactions responsive. A cold open shows its first screen within 1 s on a 4G phone network, and navigation after intent takes under 100 ms.
 - When two designs are both valid, choose the one that grants less by default and fails closed.
-- Use one stack: TypeScript and Effect, with Vite+ as the toolchain. Build interfaces from ui-sdk components rather than custom controls. Introduce another language, framework, or UI library only for a concrete reason, recorded in an ADR.
+- Use one stack: Rust with Laravel for Rust on the server, deployed to Laravel Cloud; Inertia with React, TypeScript, Tailwind CSS, and Vite+ on the client. Build interfaces from ui-sdk (`@ui-sdk/react` and `@ui-sdk/core`) components rather than custom controls. Introduce another language, framework, or UI library only for a concrete reason, recorded in an ADR.
+- Never guess Laravel for Rust APIs from Laravel PHP or other Rust frameworks. Before writing or changing Rust handlers, models, migrations, Inertia pages, workflows, or tests, read the relevant skill under `.agents/skills/` and consult the version-matched docs bundled with the installed `laravel-rust` crate.
 
 ## Obligations on every change
 
 - Secret values never enter a model's context. No agent tool, error, log line, or audit entry returns or records a value.
 - Every agent action is authorized against the owner's grant, fails closed outside it, and lands in the audit log.
-- Code carries no comments; lint enforces it. Put a decision in an ADR and every other why in a name, a type, or a test.
+- Code carries no comments. `pnpm run check` enforces this in TypeScript and `cargo test` enforces it in Rust. Put a decision in an ADR and every other why in a name, a type, or a test.
 - The only documentation is ADRs in `docs/adr/`, the glossary in `docs/glossary.md`, the map in `docs/map.md`, and a short README that says what OS is and how to install it. Update the map when you add, move, or remove an area, and the glossary when you name a domain concept. Leave everything the code already says to the code.
 
 ## Development phase

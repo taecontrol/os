@@ -1,8 +1,4 @@
 allowBuilds:
-  esbuild: true
-  workerd: true
-minimumReleaseAgeExclude:
-  - effect@4.1.7
+    esbuild: true
 overrides:
-  vite@*: npm:@voidzero-dev/vite-plus-core@8.3.8001
-  vitest@*: 5.1.1
+    vite@*: npm:@voidzero-dev/vite-plus-core@8.3.8001
