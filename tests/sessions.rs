@@ -1,0 +1,180 @@
+mod support;
+
+use app::models::User;
+use laravel::model::create;
+use laravel::testing::prelude::*;
+use support::{NEW_PASSWORD, PASSWORD, account, choose, printed_link, remember_cookie, session_cookie, sign_in};
+
+async fn user(email: &str) -> laravel::Result<User> {
+    create!(User {
+        name: "Synthetic",
+        email: email,
+        password: PASSWORD
+    })
+    .await
+}
+
+#[laravel::test]
+async fn the_three_forms_refuse_cross_site_requests(app: Application) -> laravel::Result<()> {
+    user("ana@example.com").await?;
+    let signed_in = sign_in(&app, "ana@example.com", PASSWORD).await;
+    let link = printed_link(&app, &["user:password-link", "ana@example.com"]).await;
+
+    app.post("/login")
+        .header("sec-fetch-site", "cross-site")
+        .form([("email", "ana@example.com"), ("password", PASSWORD)])
+        .await
+        .assert_status(419);
+
+    app.post("/logout")
+        .header("sec-fetch-site", "cross-site")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_status(419);
+    let home = account(app.get("/").with_cookies_from(&signed_in)).await;
+    assert_eq!(home.as_deref(), Some("ana@example.com"));
+
+    choose(app.post(&link).header("sec-fetch-site", "cross-site"), NEW_PASSWORD)
+        .await
+        .assert_status(419);
+    sign_in(&app, "ana@example.com", PASSWORD).await.assert_authenticated();
+    app.get(&link).await.assert_inertia().component("auth/ChoosePassword");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_credential_failure_gets_the_same_answer(app: Application) -> laravel::Result<()> {
+    user("ana@example.com").await?;
+    printed_link(&app, &["user:create", "cai@example.com", "Cai"]).await;
+
+    let wrong = sign_in(&app, "ana@example.com", NEW_PASSWORD).await;
+    let unknown = sign_in(&app, "nobody@example.com", PASSWORD).await;
+    let unactivated = sign_in(&app, "cai@example.com", PASSWORD).await;
+
+    for response in [&wrong, &unknown, &unactivated] {
+        response
+            .assert_guest()
+            .assert_invalid_messages(&[("credentials", "The email or password is incorrect.")]);
+        assert_eq!(response.session("errors"), wrong.session("errors"));
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_server_decides_when_someone_may_try_again(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    user("ana@example.com").await?;
+    user("bea@example.com").await?;
+
+    for email in [
+        "ana@example.com",
+        "ANA@example.com",
+        "ana@example.com",
+        "Ana@Example.com",
+        "ana@example.com",
+    ] {
+        sign_in(&app, email, NEW_PASSWORD)
+            .await
+            .assert_invalid(&["credentials"]);
+    }
+    sign_in(&app, "ana@example.com", PASSWORD)
+        .await
+        .assert_guest()
+        .assert_invalid_messages(&[("throttle", "Too many attempts. Try again in 12 seconds.")]);
+
+    sign_in(&app, "bea@example.com", PASSWORD).await.assert_authenticated();
+    app.post("/login")
+        .with_ip([203, 0, 113, 7])
+        .form([("email", "ana@example.com"), ("password", PASSWORD)])
+        .await
+        .assert_authenticated();
+
+    app.travel(11.seconds());
+    sign_in(&app, "ana@example.com", PASSWORD)
+        .await
+        .assert_guest()
+        .assert_invalid_messages(&[("throttle", "Too many attempts. Try again in 1 second.")]);
+
+    app.travel(1.second());
+    sign_in(&app, "ana@example.com", PASSWORD).await.assert_authenticated();
+
+    for _ in 0..5 {
+        sign_in(&app, "ana@example.com", NEW_PASSWORD)
+            .await
+            .assert_invalid(&["credentials"]);
+    }
+    sign_in(&app, "ana@example.com", PASSWORD)
+        .await
+        .assert_invalid(&["throttle"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_remembered_sign_in_lasts_four_hundred_days(app: Application) -> laravel::Result<()> {
+    user("ana@example.com").await?;
+    let signed_in = sign_in(&app, "ana@example.com", PASSWORD).await;
+    let (remember, value) = remember_cookie(&signed_in);
+
+    let home = account(app.get("/").cookie(&remember, &value)).await;
+    assert_eq!(home.as_deref(), Some("ana@example.com"));
+
+    app.travel(399.days());
+    let home = account(app.get("/").with_cookies_from(&signed_in)).await;
+    assert_eq!(home.as_deref(), Some("ana@example.com"));
+
+    app.travel(2.days());
+    assert_eq!(account(app.get("/").with_cookies_from(&signed_in)).await, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn signing_out_and_changing_the_password_decide_which_devices_keep_access(
+    app: Application,
+) -> laravel::Result<()> {
+    user("ana@example.com").await?;
+    let first = sign_in(&app, "ana@example.com", PASSWORD).await;
+    let second = sign_in(&app, "ana@example.com", PASSWORD).await;
+
+    assert!(
+        app.get("/")
+            .with_cookies_from(&first)
+            .await
+            .assert_inertia()
+            .component("Home")
+            .page()
+            .encrypt_history,
+        "Home asks the browser to encrypt its history"
+    );
+
+    let signed_out = app.post("/logout").with_cookies_from(&first).follow_redirects().await;
+    signed_out.assert_guest();
+    assert!(
+        signed_out.assert_inertia().component("auth/Login").page().clear_history,
+        "the page after signing out asks the browser to clear its history"
+    );
+
+    let (session, value) = session_cookie(&first);
+    assert_eq!(account(app.get("/").cookie(&session, &value)).await, None);
+    for response in [&first, &second] {
+        let (remember, value) = remember_cookie(response);
+        assert_eq!(account(app.get("/").cookie(&remember, &value)).await, None);
+    }
+    let (session, value) = session_cookie(&second);
+    let still = account(app.get("/").cookie(&session, &value)).await;
+    assert_eq!(still.as_deref(), Some("ana@example.com"));
+
+    let first = sign_in(&app, "ana@example.com", PASSWORD).await;
+    let link = printed_link(&app, &["user:password-link", "ana@example.com"]).await;
+    let third = choose(app.post(&link), NEW_PASSWORD).await;
+
+    assert_eq!(account(app.get("/").with_cookies_from(&first)).await, None);
+    assert_eq!(account(app.get("/").with_cookies_from(&second)).await, None);
+    let own = account(app.get("/").with_cookies_from(&third)).await;
+    assert_eq!(own.as_deref(), Some("ana@example.com"));
+
+    Ok(())
+}
