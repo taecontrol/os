@@ -1,10 +1,15 @@
 import { Head, router } from '@inertiajs/react';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Screen, SecondaryLink, Title } from '../../components/sheet';
 
 export default function DeadLink() {
+    const loginModuleLoaded = useRef<Promise<boolean>>(null);
+
     useEffect(() => {
-        void router.resolveComponent('auth/Login');
+        loginModuleLoaded.current = router.resolveComponent('auth/Login').then(
+            () => true,
+            () => false,
+        );
     }, []);
 
     return (
@@ -16,7 +21,21 @@ export default function DeadLink() {
                     If you already chose a password, sign in. If not, ask the person who runs this OS for a new link.
                 </p>
                 <div className="mt-6">
-                    <SecondaryLink href="/login">Go to sign in</SecondaryLink>
+                    <SecondaryLink
+                        href="/login"
+                        onBefore={(visit) => {
+                            void loginModuleLoaded.current?.then((loaded) => {
+                                if (loaded) {
+                                    router.visit(visit.url, { viewTransition: visit.viewTransition });
+                                } else {
+                                    window.location.assign(visit.url);
+                                }
+                            });
+                            return false;
+                        }}
+                    >
+                        Go to sign in
+                    </SecondaryLink>
                 </div>
             </Screen>
         </>
