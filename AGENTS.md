@@ -2,14 +2,14 @@
 
 OS gives its users' AI agents the tools to act on the things each user cares about: memory, secrets, Google accounts, and more areas to come. It replaces Nook and google-accounts-mcp. Redesign each area for OS rather than porting it; their code and decisions are input, not a template.
 
-Each area is a module the owner can turn on or off. Keep the shared core small: identity, permissions, the audit log, approvals, and notifications. How modules are packaged and enabled is an architecture decision that belongs in an ADR.
+Each area is a module the operator installs and turns on or off for every user of the installation. Keep the shared core small: identity, permissions, the audit log, approvals, and notifications. How modules are packaged and enabled is an architecture decision that belongs in an ADR.
 
 OS is public, and anyone should be able to install it. An installation serves several users, and each user owns their records and sees only their own. Every record a user owns references that user with a foreign key that cascades on delete, so deleting the user deletes everything they own. Keep installation-specific values in configuration, never in code.
 
 ## How to decide
 
 - Agents do the work; the user keeps control. Every capability starts as an agent tool. The PWA is where each user sees what their agents did, approves what waits on them, and gets notified on their phone.
-- OS feels like one product. One permission concept spans every module, and one inbox holds agent activity and pending approvals. The owner's agent handles module installation and asks the owner only for what it cannot obtain alone. Toggling an installed module on or off is instant inside OS.
+- OS feels like one product. One permission concept spans every module, and one inbox holds agent activity and pending approvals. The operator's agent handles module installation and asks the operator only for what it cannot obtain alone. Toggling an installed module on or off is instant inside OS.
 - Design mobile first. The web app feels instant: preload routes and data on intent with Inertia prefetching, use deferred or live props where appropriate, and keep predictable interactions responsive. A cold open shows its first screen within 1 s on a 4G phone network, and navigation after intent takes under 100 ms.
 - When two designs are both valid, choose the one that grants less by default and fails closed.
 - Use one stack: Rust with Laravel for Rust on the server, deployed to Laravel Cloud; Inertia with React, TypeScript, Tailwind CSS, and Vite+ on the client. Build interfaces from ui-sdk (`@ui-sdk/react` and `@ui-sdk/core`) components rather than custom controls. Introduce another language, framework, or UI library only for a concrete reason, recorded in an ADR.

@@ -2,11 +2,11 @@
 
 **Core**: the shared part of OS that owns user identity, agent connections, capability grants, the audit log, approvals, and notifications. Every external request enters OS through Core.
 
-**Module**: one capability area, such as Memory, Secrets, or Google accounts. An installed module can be turned on or off inside OS without losing stored data.
+**Module**: one capability area, such as Memory, Secrets, or Google accounts. The operator turns an installed module on or off for every user inside OS without losing stored data.
 
 **User**: a person an installation serves. They sign in to OS with email and password and own their records; no user sees another user's data. Deleting a user deletes everything they own.
 
-**Operator**: whoever runs an installation's console commands. The operator creates and deletes users and gets their set-password links.
+**Operator**: whoever runs an installation and its console commands. The operator creates and deletes users, gets their set-password links, and installs modules and turns them on or off for every user.
 
 **Set-password link**: a signed link the operator hands to a user so they can choose a password. It works for 60 minutes and only until the user's password changes.
 
