@@ -16,13 +16,12 @@ import {
 
 interface Props {
     email: string;
+    minLength: number;
+    maxLength: number;
 }
 
-const minimumLength = 15;
-const maximumLength = 64;
-const passwordRules = `minlength: ${minimumLength}; maxlength: ${maximumLength};`;
-
-export default function ChoosePassword({ email }: Props) {
+export default function ChoosePassword({ email, minLength, maxLength }: Props) {
+    const passwordRules = `minlength: ${minLength}; maxlength: ${maxLength};`;
     const { url } = usePage();
     const form = useForm({ password: '', password_confirmation: '' });
     const [visible, setVisible] = useState(false);
@@ -62,12 +61,12 @@ export default function ChoosePassword({ email }: Props) {
                             autoComplete="new-password"
                             enterKeyHint="next"
                             passwordRules={passwordRules}
-                            hint="15 to 64 characters."
+                            hint={`${minLength} to ${maxLength} characters.`}
                             hintAside={
                                 <LengthCount
                                     length={Array.from(form.data.password).length}
-                                    minimum={minimumLength}
-                                    maximum={maximumLength}
+                                    minimum={minLength}
+                                    maximum={maxLength}
                                 />
                             }
                             invalid={form.errors.password}

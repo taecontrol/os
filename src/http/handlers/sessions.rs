@@ -29,7 +29,7 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     let key = format!("login:{}|{}", login.email, login.request().ip());
 
     if let Err(throttled) = rate_limit::check(&key, FAILED_LOGINS).await? {
-        refuse_for(&throttled)?;
+        return refuse(&throttled);
     }
 
     let Some(user) = auth.validate(&login.email, &login.password).await? else {
@@ -50,7 +50,7 @@ pub async fn destroy(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redi
     Ok(Redirect::to(route!(create)?))
 }
 
-fn refuse_for(throttled: &TooManyAttempts) -> laravel::Result<()> {
+fn refuse(throttled: &TooManyAttempts) -> laravel::Result<Redirect> {
     let seconds = throttled.retry_after().as_millis().div_ceil(1_000).max(1);
     let unit = if seconds == 1 { "second" } else { "seconds" };
 

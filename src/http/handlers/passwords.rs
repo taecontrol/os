@@ -35,7 +35,10 @@ pub async fn edit(request: Request) -> laravel::Result<Page> {
         return Ok(dead_link());
     };
 
-    Ok(inertia::render("auth/ChoosePassword", props! { email => user.email }))
+    Ok(inertia::render(
+        "auth/ChoosePassword",
+        props! { email => user.email, minLength => MIN_LENGTH, maxLength => MAX_LENGTH },
+    ))
 }
 
 pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
