@@ -13,7 +13,7 @@ With OS running on Laravel for Rust and Laravel Cloud ([ADR-0001](0001-run-on-la
 
 Use Laravel for Rust's built-in session authentication for users, and keep agent credentials strictly separate from user sessions.
 
-Users sign in with email and password, and stay signed in with the framework's remember-me cookie until they sign out. OS sends no sign-in link or code by email or any other channel. An operator creates users and gets each set-password link from the console, then hands it to its user by a channel they choose. The same console link recovers a lost password. A link is signed, expires after 60 minutes, and carries a hash of the user's current password hash, so setting a password kills every outstanding link without storing links.
+Users sign in with email and password. The framework's remember-me cookie keeps a device signed in for up to 400 days. Signing out ends that device's session and stops the user's remember-me cookies on every device; another device stays signed in only until its own session ends. Setting a new password signs every other device out on its next request. OS sends no sign-in link or code by email or any other channel. An operator creates users and gets each set-password link from the console, then hands it to its user by a channel they choose. The same console link recovers a lost password. A link is signed, expires after 60 minutes, and carries a hash of the user's current password hash, so setting a password kills every outstanding link without storing links.
 
 Every record a user owns references that user with a foreign key that cascades on delete. Deleting the user row deletes everything they own; there is no separate reset.
 
