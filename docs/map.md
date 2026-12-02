@@ -10,7 +10,7 @@ OS is a single Laravel for Rust application configured in `src/app.rs` and launc
 - HTTP layer: `src/http/handlers/` holds resource handlers: `home.rs` for the signed-in Home, `sessions.rs` for signing in and out (with the login throttle), and `passwords.rs` for set-password links, which it both builds and checks. `src/http/middleware/handle_inertia_requests.rs` shares app props, turns on Inertia history encryption, and renders the Inertia `Error` page.
 - Users and authentication: `src/app.rs` registers the session guard and the password rule. `src/console/users.rs` holds the operator's `user:create`, `user:password-link`, and `user:delete` commands.
 - Models and database: `src/models/user.rs` defines the `User` model and its factory. `src/config/database.rs` registers the `postgres` and `sqlite` connections, and `src/config/cors.rs` configures CORS for `/api/*`. Forward-only Rust migrations live in `database/migrations/` and compile into the binary via `build.rs`.
-- Tests: `src/testing.rs` configures isolated test applications with `refresh_database()` (using `DATABASE_URL` when set, such as PostgreSQL in CI, or SQLite locally). Feature tests live in `tests/home.rs` and `tests/api.rs`; `tests/no_comments.rs` enforces the no-comments rule across Rust sources.
+- Tests: `src/testing.rs` configures isolated test applications with `refresh_database()` (using `DATABASE_URL` when set, such as PostgreSQL in CI, or SQLite locally). Feature tests live in `tests/` (`home.rs`, `api.rs`, `sessions.rs`, `password_links.rs`, and `users.rs`, with shared helpers in `tests/support/`); `tests/no_comments.rs` enforces the no-comments rule across Rust sources.
 
 ## Web app
 
