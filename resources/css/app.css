@@ -1,3 +1,4 @@
+@layer ui-sdk;
 @import 'tailwindcss';
 
 @source '../js';
@@ -5,3 +6,140 @@
 @source not '../../src';
 @source not '../../storage';
 @source not '../../target';
+
+@custom-variant short (&:where([data-short], [data-short] *));
+@custom-variant roomy (@media (min-width: 768px) and (min-height: 640px));
+
+@theme {
+    --font-sans: 'Inter', 'Adwaita Sans', -apple-system, system-ui, sans-serif;
+    --color-danger: oklch(0.577 0.245 27.325);
+    --color-danger-dark: oklch(0.704 0.191 22.216);
+    --ease-settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --animate-note-in: note-in 200ms var(--ease-settle) both;
+    --animate-mark-in: mark-in 240ms var(--ease-settle) both;
+}
+
+:root {
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    color-scheme: light dark;
+    overscroll-behavior-y: none;
+    touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+}
+
+body {
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+}
+
+[data-slot='button']:not([data-busy]) [data-show='busy'] {
+    display: none;
+}
+
+@keyframes note-in {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+}
+
+@keyframes mark-in {
+    from {
+        opacity: 0;
+        transform: scale(0.9);
+    }
+}
+
+@keyframes screen-fade-out {
+    to {
+        opacity: 0;
+    }
+}
+
+@keyframes screen-recede {
+    to {
+        opacity: 0;
+        transform: scale(0.97);
+    }
+}
+
+@keyframes screen-drop {
+    to {
+        opacity: 0;
+        transform: translateY(14px);
+    }
+}
+
+@keyframes screen-rise {
+    from {
+        opacity: 0;
+        transform: translateY(14px);
+    }
+}
+
+@keyframes screen-approach {
+    from {
+        opacity: 0;
+        transform: scale(0.97);
+    }
+}
+
+::view-transition-old(root) {
+    display: none;
+}
+
+::view-transition-new(root) {
+    animation: none;
+}
+
+::view-transition-group(screen) {
+    animation: none;
+}
+
+::view-transition-image-pair(screen) {
+    isolation: auto;
+}
+
+::view-transition-old(screen),
+::view-transition-new(screen) {
+    mix-blend-mode: normal;
+    transform-origin: 50% 30%;
+}
+
+::view-transition-old(screen) {
+    animation: screen-fade-out 140ms ease-in both;
+}
+
+::view-transition-new(screen) {
+    animation: screen-rise 240ms var(--ease-settle) both;
+}
+
+:root[data-screen-change='enter']::view-transition-old(screen) {
+    animation-name: screen-recede;
+}
+
+:root[data-screen-change='leave']::view-transition-old(screen) {
+    animation-name: screen-drop;
+}
+
+:root[data-screen-change='leave']::view-transition-new(screen) {
+    animation-name: screen-approach;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after,
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+        animation: none !important;
+        transition: none !important;
+    }
+}

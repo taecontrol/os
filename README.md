@@ -1,6 +1,6 @@
 # OS
 
-OS is a single-owner Laravel for Rust application that gives the owner's AI agents tools to act on what the owner cares about, such as memory, secrets, and Google accounts, while keeping the owner in control from a mobile-first Inertia and React PWA.
+OS is a Laravel for Rust application that gives its users' AI agents tools to act on what each user cares about, such as memory, secrets, and Google accounts, while keeping each user in control from a mobile-first Inertia and React PWA. An installation serves several users, and each user sees only their own data.
 
 ## Prerequisites
 
@@ -21,7 +21,25 @@ laravel migrate
 laravel dev
 ```
 
-Open `http://127.0.0.1:8000` in your browser. `laravel dev` starts the Rust web server, queue worker, and Vite+ asset server together.
+Open `http://localhost:8000` in your browser. `laravel dev` starts the Rust web server, queue worker, and Vite+ asset server together.
+
+## Manage users
+
+OS sends no email. Create each user from the console, then hand them the link the command prints. The link lets them choose a password and works for 60 minutes:
+
+```sh
+laravel user:create ana@example.com "Ana Morales"
+```
+
+When a user loses their password, or their link expires, print a new link. Their data and current password stay as they were until they use it:
+
+```sh
+laravel user:password-link ana@example.com
+```
+
+To delete a user and everything they own, run `laravel user:delete ana@example.com`. It asks for confirmation; `--force` skips it.
+
+In production, run the same commands with the release binary, such as `os user:create ana@example.com "Ana Morales"`. Anyone who can run console commands in production can sign in as any user.
 
 To use PostgreSQL locally instead of SQLite, set `DB_CONNECTION=postgres` and `DATABASE_URL=postgres://postgres@127.0.0.1/os` in `.env` before running `laravel migrate`.
 
@@ -53,4 +71,12 @@ pnpm install --frozen-lockfile && pnpm run build
 os migrate --force
 ```
 
-Laravel Cloud sets `APP_KEY`, `DATABASE_URL`, and the listening host and port automatically for each environment.
+Laravel Cloud sets `APP_KEY`, `DATABASE_URL`, and the listening host and port automatically for each environment. Set these environment variables yourself:
+
+```sh
+APP_URL=https://your-installation.example.com
+SESSION_DRIVER=database
+CACHE_STORE=database
+```
+
+`APP_URL` makes set-password links point at your installation. Database sessions make signing out end the session on the server, and the database cache shares the login throttle across instances and restarts.
