@@ -1,22 +1,22 @@
 # Glossary
 
-**Core**: the shared part of OS that owns owner identity, agent connections, capability grants, the audit log, approvals, and notifications. Every external request enters OS through Core.
+**Core**: the shared part of OS that owns user identity, agent connections, capability grants, the audit log, approvals, and notifications. Every external request enters OS through Core.
 
-**Module**: one capability area, such as Memory, Secrets, or Google accounts. The owner can turn an installed module on or off inside OS without losing stored data.
+**Module**: one capability area, such as Memory, Secrets, or Google accounts. An installed module can be turned on or off inside OS without losing stored data.
 
-**Owner**: the one person an installation serves. They sign in to OS using native Laravel for Rust session authentication.
+**User**: a person an installation serves. They sign in to OS with email and password and own their records; no user sees another user's data. Deleting a user deletes everything they own.
 
-**Owner generation**: a monotonic number starting at 1 that increments on every owner reset. Owner-bound rows belong to one generation so an owner reset deletes them atomically.
+**Operator**: whoever runs an installation's console commands. The operator creates and deletes users and gets their set-password links.
 
-**Owner reset**: the operator action that clears the current owner and deletes every owner-bound row from the prior generation.
+**Set-password link**: a signed link the operator hands to a user so they can choose a password. It works for 60 minutes and only until the user's password changes.
 
-**Owner route**: a browser route under Laravel's `web` session guard and CSRF protection. It acts only for the owner and refuses agent credentials.
+**User route**: a browser route under Laravel's `web` session guard and CSRF protection. It acts only for the signed-in user and refuses agent credentials.
 
-**Machine route**: a non-browser route for agents and OAuth clients, such as `/mcp` or OAuth token endpoints. Agents authenticate with their own credentials and cannot use owner session cookies.
+**Machine route**: a non-browser route for agents and OAuth clients, such as `/mcp` or OAuth token endpoints. Agents authenticate with their own credentials and cannot use user session cookies.
 
-**Connection**: an owner-approved identity an agent uses to act in OS. It has a name, an expiry, a revocation state, and grants.
+**Connection**: a user-approved identity an agent uses to act in OS. It has a name, an expiry, a revocation state, and grants.
 
-**Grant**: the owner's choice of `allow`, `ask`, or `deny` for one connection, capability, and scope. Without a grant, the gate denies the attempt.
+**Grant**: the user's choice of `allow`, `ask`, or `deny` for one connection, capability, and scope. Without a grant, the gate denies the attempt.
 
 **Capability**: an action an agent can ask OS to take. Core's catalog declares each capability and its scope.
 
@@ -30,4 +30,4 @@
 
 **Push subscription**: a browser-issued address and encryption keys for one device on one OS origin.
 
-**Notification**: a message and optional details an agent sends to the owner's phone via Declarative Web Push, tied to the call's audit entry.
+**Notification**: a message and optional details an agent sends to the user's phone via Declarative Web Push, tied to the call's audit entry.
