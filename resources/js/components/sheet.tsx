@@ -407,7 +407,7 @@ export function PrimaryButton({
 export function SecondaryLink({ href, children }: { href: string; children: ReactNode }) {
     return (
         <Button
-            render={<Link href={href} viewTransition={screenChange('swap')} />}
+            render={<Link href={href} prefetch="mount" viewTransition={screenChange('swap')} />}
             className={`flex h-11 w-full items-center justify-center rounded-lg bg-white text-[16px] font-semibold text-neutral-900 ring-1 ring-black/[0.09] select-none hover:bg-neutral-100 active:bg-neutral-200 dark:bg-neutral-900 dark:text-neutral-100 dark:ring-white/[0.1] dark:hover:bg-neutral-800 dark:active:bg-neutral-700 ${pressable} ${focusRing}`}
         >
             {children}
