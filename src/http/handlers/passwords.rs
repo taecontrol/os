@@ -4,7 +4,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::url;
-use laravel::validation::{Field, Message, RuleError, ValidationRule};
+use laravel::validation::{Field, InputValue, Rule, RuleError, ValidationRule};
 use sha2::{Digest, Sha256};
 
 use crate::http::handlers::home;
@@ -16,10 +16,10 @@ pub const MAX_LENGTH: usize = 64;
 #[laravel::input]
 #[validate(anyone)]
 pub struct ChosenPassword {
-    #[validate(required.message("Enter a password."), Length)]
+    #[validate(required.message("Enter a password."), RegisteredPolicyCounted)]
     password: Password,
-    #[validate(same(password).message("The two passwords do not match."))]
-    password_confirmation: Password,
+    #[validate(SameAsPassword)]
+    password_confirmation: Option<Password>,
 }
 
 pub fn link(user: &User) -> laravel::Result<String> {
@@ -82,25 +82,41 @@ fn fingerprint(password: &PasswordHash) -> String {
         .collect()
 }
 
-struct Length;
+struct RegisteredPolicyCounted;
 
-impl ValidationRule for Length {
+impl ValidationRule for RegisteredPolicyCounted {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-        let length = field
-            .value
-            .and_then(|value| value.as_str())
-            .map_or(0, |value| value.chars().count());
-
-        if length < MIN_LENGTH {
-            let unit = if length == 1 { "character" } else { "characters" };
-            return Err(field.reject(Message::new(format!("This password has only {length} {unit}."))));
+        match Rule::password().validate(field).await {
+            Err(RuleError::Invalid(_)) => {}
+            outcome => return outcome,
         }
+
+        let length = text(field.value).chars().count();
         if length > MAX_LENGTH {
-            return Err(field.reject(Message::new(format!(
+            return Err(field.reject(format!(
                 "This password has {length} characters. The limit is {MAX_LENGTH}."
-            ))));
+            )));
         }
-
-        Ok(())
+        let unit = if length == 1 { "character" } else { "characters" };
+        Err(field.reject(format!("This password has only {length} {unit}.")))
     }
+}
+
+struct SameAsPassword;
+
+impl ValidationRule for SameAsPassword {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        if text(field.value) == text(field.get("password")) {
+            return Ok(());
+        }
+        Err(field.reject("The two passwords do not match."))
+    }
+
+    fn implicit(&self) -> bool {
+        true
+    }
+}
+
+fn text(value: Option<&InputValue>) -> &str {
+    value.and_then(InputValue::as_str).unwrap_or_default()
 }
