@@ -1,4 +1,4 @@
-import { Head, useForm, usePage } from '@inertiajs/react';
+import { Head, useForm } from '@inertiajs/react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { screenChange, useSecondsLeft } from '../../components/motion';
 import {
@@ -20,8 +20,8 @@ function throttledMessage(seconds: number) {
 }
 
 export default function Login() {
-    const { errors } = usePage().props;
     const form = useForm({ email: '', password: '' });
+    const errors: Partial<Record<string, string>> = form.errors;
     const [throttledUntil, setThrottledUntil] = useState<number | null>(null);
     const secondsLeft = useSecondsLeft(throttledUntil);
     const element = useRef<HTMLFormElement>(null);
@@ -38,6 +38,7 @@ export default function Login() {
         if (form.processing || throttled) return;
         form.post('/login', {
             viewTransition: screenChange('enter'),
+            onStart: () => form.clearErrors(),
             onFlash: (flash) => {
                 const seconds = flash.retryAfter;
                 setThrottledUntil(typeof seconds === 'number' ? Date.now() + seconds * 1000 : null);
