@@ -51,7 +51,7 @@ pub async fn destroy(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redi
 }
 
 fn refuse_for(throttled: &TooManyAttempts) -> laravel::Result<()> {
-    let seconds = throttled.retry_after().as_secs().max(1);
+    let seconds = throttled.retry_after().as_millis().div_ceil(1_000).max(1);
     let unit = if seconds == 1 { "second" } else { "seconds" };
 
     inertia::flash("retryAfter", seconds)?;
