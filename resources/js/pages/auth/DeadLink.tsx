@@ -1,7 +1,12 @@
-import { Head } from '@inertiajs/react';
+import { Head, router } from '@inertiajs/react';
+import { useEffect } from 'react';
 import { Screen, SecondaryLink, Title } from '../../components/sheet';
 
 export default function DeadLink() {
+    useEffect(() => {
+        void router.resolveComponent('auth/Login');
+    }, []);
+
     return (
         <>
             <Head title="This link no longer works" />
