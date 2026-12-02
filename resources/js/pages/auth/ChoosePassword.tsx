@@ -59,7 +59,7 @@ export default function ChoosePassword({ email, minLength, maxLength }: Props) {
                             name="password"
                             label="New password"
                             autoComplete="new-password"
-                            enterKeyHint="next"
+                            enterKeyHint={form.data.password_confirmation ? 'go' : 'next'}
                             passwordRules={passwordRules}
                             hint={`${minLength} to ${maxLength} characters.`}
                             hintAside={
