@@ -1,0 +1,51 @@
+commit 64e8cd9
+$ os user:create \ \ Carla.Diaz@Example.com\ \  Carla\ Díaz 
+Created `carla.diaz@example.com`. Hand them this link; it expires in 60 minutes:
+http://localhost:8000/password/4/f05b3dad5d86c99840fbbaef879fdd24cfd3c0e3199a58cb54430029cad5ff26?expires=1796216223&signature=…
+exit 0
+
+$ os user:create carla.diaz@example.com Carla 
+A user with `carla.diaz@example.com` already exists. Run `user:password-link carla.diaz@example.com` for a new link.
+exit 1
+
+$ os user:create \ CARLA.DIAZ@EXAMPLE.COM Carla 
+A user with `carla.diaz@example.com` already exists. Run `user:password-link carla.diaz@example.com` for a new link.
+exit 1
+
+$ os user:create not-an-email Nobody 
+The email field must be a valid email address.
+exit 1
+
+$ os user:create \ \ \  Blank 
+The email field is required.
+exit 1
+
+$ os user:password-link \ \ CARLA.diaz@example.com\  
+Hand `carla.diaz@example.com` this link; it expires in 60 minutes:
+http://localhost:8000/password/4/f05b3dad5d86c99840fbbaef879fdd24cfd3c0e3199a58cb54430029cad5ff26?expires=1796216223&signature=…
+exit 0
+
+$ os user:password-link bad\ address 
+The email field must be a valid email address.
+exit 1
+
+$ os user:delete bob@example.com --force 
+No user has `bob@example.com`.
+exit 1
+
+$ os user:delete ' Carla.Diaz@example.com '   (with a terminal, answering Enter)
+› Delete `carla.diaz@example.com` and everything they own?
+  ○ Yes / ● No
+› Delete `carla.diaz@example.com` and everything they own?
+  No
+
+■ Nothing was deleted.
+
+$ os user:delete \ Carla.Diaz@Example.com\  --force 
+Deleted `carla.diaz@example.com`.
+exit 0
+
+$ sqlite3 users
+1|[ana.morales@example.com]
+2|[bea.ruiz@example.com]
+3|[maria.fernanda.castillo-villanueva@correo-de-ejemplo-largo.example.com]

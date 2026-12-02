@@ -1,0 +1,27 @@
+## users before
+2|bea.ruiz@example.com
+3|maria.fernanda.castillo-villanueva@correo-de-ejemplo-largo.example.com
+4|ana.morales@example.com
+## E21 no terminal (stdin /dev/null), no --force
+$ os user:delete bea.ruiz@example.com
+Nothing was deleted.
+[exit 1]
+1
+## E21 with a terminal, pressing Enter (default no)
+  ○ Yes / ● No
+› Delete `bea.ruiz@example.com` and everything they own?
+  No
+
+■ Nothing was deleted.
+
+1
+## E22 delete Ana, Bea untouched
+2|bea.ruiz@example.com|$2y$12$0Y1tJ
+3
+$ os user:delete ana.morales@example.com --force
+Deleted `ana.morales@example.com`.
+[exit 0]
+2|bea.ruiz@example.com|$2y$12$0Y1tJ
+3
+2|bea.ruiz@example.com
+3|maria.fernanda.castillo-villanueva@correo-de-ejemplo-largo.example.com

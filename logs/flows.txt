@@ -1,0 +1,78 @@
+## E10, E5, E8, E18 — first password through a link
+PASS E10 guest on / lands on /login — http://localhost:8000/login
+PASS E5 Choose a password shown
+PASS E5 hint
+PASS E5 email read-only
+PASS E5 email autocomplete=username
+PASS E5 passwordrules on both
+PASS E8 empty — Enter a password.
+PASS E8 short — This password has only 11 characters.
+PASS E8 mismatch on Confirm
+PASS E8 focus moves to first error
+PASS editing New password clears mismatch error
+PASS E8 long — This password has 70 characters. The limit is 64.
+PASS E8 nothing changed
+PASS E5 lands on Home
+PASS E18 shows only own user
+PASS password changed
+## E9 — signed in opens links
+PASS E9 signed-in user opening another user link lands on / — http://localhost:8000/
+PASS E9 signed-in user opening own used link lands on / — http://localhost:8000/
+## E17
+PASS E17 signed in /login → / — http://localhost:8000/
+## E24
+PASS E24 signed-in unknown path 404
+## E14 — sign out
+cookies before sign out: remember_web, XSRF-TOKEN, os_session
+PASS E14 sent to /login
+PASS E14 back button does not show Home — http://localhost:8000/login
+PASS E14 session row deleted on server — 1 → 0
+PASS E14 copied session + remember cookies no longer work — http://localhost:8000/login
+## E6 — dead links (used / issued before password change / edited)
+PASS E6/E7 link issued before the password changed is dead
+PASS E6 body text
+PASS E6 edited signature → dead link
+PASS E6 edited expires → dead link
+PASS E6 edited user → dead link
+PASS E6 edited hash → dead link
+PASS E6 Go to sign in
+## E6 — POST of edited link changes nothing
+PASS E6 POST edited link renders DeadLink — auth/DeadLink
+PASS E6 POST edited link changes nothing
+## E12 — one message for every credential failure
+PASS E12 wrong password
+PASS E12 wrong password focus on Password
+PASS E12 unknown email
+PASS E12 unknown email focus on Password
+PASS E12 never set (Bea)
+PASS E12 never set (Bea) focus on Password
+PASS E12 message tied to both fields
+## E13 — throttle
+PASS E13 right password refused while throttled — Too many attempts. Try again in 9 seconds.
+PASS E13 Sign in inactive
+PASS E13 countdown counts down — Too many attempts. Try again in 9 seconds. → Too many attempts. Try again in 6 seconds.
+PASS E13 message gone at zero
+PASS E13 after wait right password works
+PASS E13 success clears the counter
+## E11 — any case, remember me
+PASS E11 email in any case signs in
+PASS E11 remember cookie ~400 days — 400 days
+PASS E11 session row deleted → still signed in through remember cookie
+## E16 — new password from a third browser signs out the others
+PASS E16 device 1 signed out
+PASS E16 device 2 signed out
+PASS E16 third browser signed in
+## E19 — delete while signed in
+user:delete --force: 0 
+PASS E19 next request lands on /login
+## E20 — recreate the same email
+PASS E20 old session + remember cookies do not open the new account
+PASS E20 old link is dead
+PASS E20 old password fails
+## E25 — lost response of a valid submit
+server answered 302 http://localhost:8000 but the browser never sees it
+PASS E25 cookie never arrived → dead link on retry
+PASS E25 the chosen password signs her in — http://localhost:8000/
+PASS E25 cookie arrived → retry lands on Home — http://localhost:8000/
+## E24 guest
+PASS E24 guest unknown path 404

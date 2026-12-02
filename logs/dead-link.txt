@@ -1,0 +1,34 @@
+## Healthy path keeps the Inertia visit and its view transition; modified clicks stay native
+PASS healthy tap: Inertia visit, no document navigation — document requests: none
+PASS healthy tap: view transition ran — 1
+PASS ctrl-click: opens /login in a new tab, original stays on the dead link — new tab /login
+## Finding 1 — sign in from another tab, then "Go to sign in" (1705309)
+PASS F1 tab returned 0 ms after mount: "Go to sign in" lands on Home — landed on home
+PASS F1 tab returned 3000 ms after mount: "Go to sign in" lands on Home — landed on home
+## Finding 2 — Login module download fails once (1705309)
+PASS F2 click after failure: speculative failure happened
+PASS F2 click after failure: tap reaches the sign-in form without a manual reload — on login form, url /login
+PASS F2 click after failure: the chosen password signs in
+   Login chunk requests: 2; page errors: none
+PASS F2 pending: Login chunk still in flight at tap — 1 chunk request(s) so far
+PASS F2 click while pending: tap reaches the sign-in form without a manual reload — on login form, url /login
+PASS F2 click while pending: the chosen password signs in
+   Login chunk requests: 2; page errors: none
+PASS F2 no click: speculative failure happened
+PASS F2 no click: a failed speculative import leaves the user on the dead-link screen — on dead link, url /password/3/c10710f067df1929775b2d3b39a1e9edfd3ce0aa1bc9d9fb9deac61f4c39f3a9?expires=1796219152&signature=bac7b9afccb7612c17be7af37ac42df2e5dcda25863b2df81a003d36267c4070
+## Finding 3 — tap after a long wait, 150 ms latency (1705309)
+TIME desktop 600 ms hover then click after 2 s: 177 ms click→form (activation 2073 ms after mount); /login GETs 1, all after the click: true; /build/assets/DeadLink-B7qs2TQm.js 158→316, /build/assets/Login-BPwcjfA5.js 366→520, /login 2443→2597
+PASS desktop 600 ms hover then click after 2 s: /login asked of the server only after the tap
+TIME desktop 600 ms hover then click after 47 s: 181 ms click→form (activation 47073 ms after mount); /login GETs 1, all after the click: true; /build/assets/DeadLink-B7qs2TQm.js 158→315, /build/assets/Login-BPwcjfA5.js 361→515, /login 47438→47593
+PASS desktop 600 ms hover then click after 47 s: /login asked of the server only after the tap
+TIME phone tap after 47 s: 178 ms click→form (activation 47062 ms after mount); /login GETs 1, all after the click: true; /build/assets/DeadLink-B7qs2TQm.js 160→316, /build/assets/Login-BPwcjfA5.js 366→520, /login 47432→47586
+PASS phone tap after 47 s: /login asked of the server only after the tap
+## Healthy network tap time, cold cache, 150 ms latency (1705309)
+TIME desktop click after downloads: 176 ms click→form (activation 1547 ms after mount); /login GETs 1, all after the click: true; /build/assets/DeadLink-B7qs2TQm.js 157→315, /build/assets/Login-BPwcjfA5.js 360→514, /login 1911→2065
+PASS desktop click after downloads: /login asked of the server only after the tap
+TIME desktop immediate click: 277 ms click→form (activation 53 ms after mount); /login GETs 1, all after the click: true; /build/assets/DeadLink-B7qs2TQm.js 159→316, /build/assets/Login-BPwcjfA5.js 367→521, /login 524→678
+PASS desktop immediate click: /login asked of the server only after the tap
+TIME phone tap after downloads: 180 ms click→form (activation 1554 ms after mount); /login GETs 1, all after the click: true; /build/assets/DeadLink-B7qs2TQm.js 161→318, /build/assets/Login-BPwcjfA5.js 364→518, /login 1922→2075
+PASS phone tap after downloads: /login asked of the server only after the tap
+TIME phone immediate tap: 262 ms click→form (activation 72 ms after mount); /login GETs 1, all after the click: true; /build/assets/DeadLink-B7qs2TQm.js 160→317, /build/assets/Login-BPwcjfA5.js 364→517, /login 520→673
+PASS phone immediate tap: /login asked of the server only after the tap

@@ -1,0 +1,36 @@
+$ os user:create Ana.Morales@Example.com Ana Morales
+Created `ana.morales@example.com`. Hand them this link; it expires in 60 minutes:
+http://localhost:8000/password/1/1f49a6674760b86dc586177c34095f961a4ad87fd0ab6352053ccdd3bcaa6a1c?expires=1796211847&signature=587f2cf4d842f74a87d42181f983c93630a93712259bbe97cff2ee8ae2be19a9
+[exit 0]
+
+$ os user:create ana.morales@example.com Ana Morales
+A user with `ana.morales@example.com` already exists. Run `user:password-link ana.morales@example.com` for a new link.
+[exit 1]
+
+$ os user:create ANA.MORALES@example.com Ana
+A user with `ana.morales@example.com` already exists. Run `user:password-link ana.morales@example.com` for a new link.
+[exit 1]
+
+$ os user:create bea.ruiz@example.com Bea Ruiz
+Created `bea.ruiz@example.com`. Hand them this link; it expires in 60 minutes:
+http://localhost:8000/password/2/81635f4504cf148db4cd066036317b6db0d7e35dbd44184780cd36f04d83ee21?expires=1796211847&signature=72071652bb6f7ef5f4889b7a5f9af69a37b8d1be86e32455dca7a069752811f6
+[exit 0]
+
+$ os user:password-link ANA.morales@EXAMPLE.com
+Hand `ana.morales@example.com` this link; it expires in 60 minutes:
+http://localhost:8000/password/1/1f49a6674760b86dc586177c34095f961a4ad87fd0ab6352053ccdd3bcaa6a1c?expires=1796211847&signature=587f2cf4d842f74a87d42181f983c93630a93712259bbe97cff2ee8ae2be19a9
+[exit 0]
+
+$ os user:password-link bob@example.com
+No user has `bob@example.com`.
+[exit 1]
+
+$ os user:delete bob@example.com --force
+No user has `bob@example.com`.
+[exit 1]
+
+$ os user:create maria.fernanda.castillo-villanueva@correo-de-ejemplo-largo.example.com María Fernanda Castillo-Villanueva
+Created `maria.fernanda.castillo-villanueva@correo-de-ejemplo-largo.example.com`. Hand them this link; it expires in 60 minutes:
+http://localhost:8000/password/3/b0cbf350d85582681f27043e57f0f7f88e0e61650a7f7152ea8f24323f2c6fd1?expires=1796211848&signature=2f4c968b92eed3b6ed18985341a135f31d9a5ef2b5279586dc62db8fed3de362
+[exit 0]
+

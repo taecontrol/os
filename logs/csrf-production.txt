@@ -1,0 +1,16 @@
+production mode: Ana signed in
+PASS E15 cross-site page posting to /logout → 419 — status 419, sec-fetch-site cross-site
+PASS E15 /logout with session cookie, no token, Sec-Fetch-Site cross-site → 419 — status 419
+PASS E15 cross-site page posting to /login → 419 — status 419, sec-fetch-site cross-site
+PASS E15 /login with session cookie, no token, Sec-Fetch-Site cross-site → 419 — status 419
+PASS E15 cross-site page posting to set-password → 419 — status 419, sec-fetch-site cross-site
+PASS E15 set-password with session cookie, no token, Sec-Fetch-Site cross-site → 419 — status 419
+PASS E15 Ana still signed in after forged /logout
+PASS E15 Ana password unchanged
+PASS E15 Bea password unchanged
+PASS E24 production: signed-in unknown path 404
+PASS production: sign out redirects to /login
+PASS E24 production: guest unknown path 404
+PASS E23 /up 200 without a session
+PASS E23 /api/version 200 without a session
+prod guest / → 302 http://localhost:8000/login

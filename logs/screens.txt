@@ -1,0 +1,219 @@
+PASS E26 phone-light/login targets ≥44px
+PASS E26 phone-light/login no overlap
+PASS E26 phone-light/login inputs 16px — 16,16
+PASS E26 phone-light/login no horizontal scroll
+PASS E26 phone-light/login-wrong targets ≥44px
+PASS E26 phone-light/login-wrong no overlap
+PASS E26 phone-light/login-wrong inputs 16px — 16,16
+PASS E26 phone-light/login-wrong no horizontal scroll
+PASS E26 phone-light/login-throttled targets ≥44px
+PASS E26 phone-light/login-throttled no overlap
+PASS E26 phone-light/login-throttled inputs 16px — 16,16
+PASS E26 phone-light/login-throttled no horizontal scroll
+PASS E26 phone-light/login-signing targets ≥44px
+PASS E26 phone-light/login-signing no overlap
+PASS E26 phone-light/login-signing inputs 16px — 16,16
+PASS E26 phone-light/login-signing no horizontal scroll
+PASS E26 phone-light/choose-password targets ≥44px
+PASS E26 phone-light/choose-password no overlap
+PASS E26 phone-light/choose-password inputs 16px — 16,16,16
+PASS E26 phone-light/choose-password no horizontal scroll
+PASS E26 phone-light/choose-password-errors targets ≥44px
+PASS E26 phone-light/choose-password-errors no overlap
+PASS E26 phone-light/choose-password-errors inputs 16px — 16,16,16
+PASS E26 phone-light/choose-password-errors no horizontal scroll
+PASS E26 phone-light/choose-password-long-email targets ≥44px
+PASS E26 phone-light/choose-password-long-email no overlap
+PASS E26 phone-light/choose-password-long-email inputs 16px — 16,16,16
+PASS E26 phone-light/choose-password-long-email no horizontal scroll
+PASS E26 phone-light/dead-link targets ≥44px
+PASS E26 phone-light/dead-link no overlap
+PASS E26 phone-light/dead-link inputs 16px
+PASS E26 phone-light/dead-link no horizontal scroll
+PASS E26 phone-light/home targets ≥44px
+PASS E26 phone-light/home no overlap
+PASS E26 phone-light/home inputs 16px
+PASS E26 phone-light/home no horizontal scroll
+PASS E26 phone-light/home-long-name targets ≥44px
+PASS E26 phone-light/home-long-name no overlap
+PASS E26 phone-light/home-long-name inputs 16px
+PASS E26 phone-light/home-long-name no horizontal scroll
+PASS E26 phone-dark/login targets ≥44px
+PASS E26 phone-dark/login no overlap
+PASS E26 phone-dark/login inputs 16px — 16,16
+PASS E26 phone-dark/login no horizontal scroll
+PASS E26 phone-dark/login-wrong targets ≥44px
+PASS E26 phone-dark/login-wrong no overlap
+PASS E26 phone-dark/login-wrong inputs 16px — 16,16
+PASS E26 phone-dark/login-wrong no horizontal scroll
+PASS E26 phone-dark/login-throttled targets ≥44px
+PASS E26 phone-dark/login-throttled no overlap
+PASS E26 phone-dark/login-throttled inputs 16px — 16,16
+PASS E26 phone-dark/login-throttled no horizontal scroll
+PASS E26 phone-dark/login-signing targets ≥44px
+PASS E26 phone-dark/login-signing no overlap
+PASS E26 phone-dark/login-signing inputs 16px — 16,16
+PASS E26 phone-dark/login-signing no horizontal scroll
+PASS E26 phone-dark/choose-password targets ≥44px
+PASS E26 phone-dark/choose-password no overlap
+PASS E26 phone-dark/choose-password inputs 16px — 16,16,16
+PASS E26 phone-dark/choose-password no horizontal scroll
+PASS E26 phone-dark/choose-password-errors targets ≥44px
+PASS E26 phone-dark/choose-password-errors no overlap
+PASS E26 phone-dark/choose-password-errors inputs 16px — 16,16,16
+PASS E26 phone-dark/choose-password-errors no horizontal scroll
+PASS E26 phone-dark/choose-password-long-email targets ≥44px
+PASS E26 phone-dark/choose-password-long-email no overlap
+PASS E26 phone-dark/choose-password-long-email inputs 16px — 16,16,16
+PASS E26 phone-dark/choose-password-long-email no horizontal scroll
+PASS E26 phone-dark/dead-link targets ≥44px
+PASS E26 phone-dark/dead-link no overlap
+PASS E26 phone-dark/dead-link inputs 16px
+PASS E26 phone-dark/dead-link no horizontal scroll
+PASS E26 phone-dark/home targets ≥44px
+PASS E26 phone-dark/home no overlap
+PASS E26 phone-dark/home inputs 16px
+PASS E26 phone-dark/home no horizontal scroll
+PASS E26 phone-dark/home-long-name targets ≥44px
+PASS E26 phone-dark/home-long-name no overlap
+PASS E26 phone-dark/home-long-name inputs 16px
+PASS E26 phone-dark/home-long-name no horizontal scroll
+PASS E26 desktop-1280x800/login targets ≥44px
+PASS E26 desktop-1280x800/login no overlap
+PASS E26 desktop-1280x800/login inputs 16px — 16,16
+PASS E26 desktop-1280x800/login no horizontal scroll
+PASS E26 desktop-1280x800/login-wrong targets ≥44px
+PASS E26 desktop-1280x800/login-wrong no overlap
+PASS E26 desktop-1280x800/login-wrong inputs 16px — 16,16
+PASS E26 desktop-1280x800/login-wrong no horizontal scroll
+PASS E26 desktop-1280x800/login-throttled targets ≥44px
+PASS E26 desktop-1280x800/login-throttled no overlap
+PASS E26 desktop-1280x800/login-throttled inputs 16px — 16,16
+PASS E26 desktop-1280x800/login-throttled no horizontal scroll
+PASS E26 desktop-1280x800/login-signing targets ≥44px
+PASS E26 desktop-1280x800/login-signing no overlap
+PASS E26 desktop-1280x800/login-signing inputs 16px — 16,16
+PASS E26 desktop-1280x800/login-signing no horizontal scroll
+PASS E26 desktop-1280x800/choose-password targets ≥44px
+PASS E26 desktop-1280x800/choose-password no overlap
+PASS E26 desktop-1280x800/choose-password inputs 16px — 16,16,16
+PASS E26 desktop-1280x800/choose-password no horizontal scroll
+PASS E26 desktop-1280x800/choose-password-errors targets ≥44px
+PASS E26 desktop-1280x800/choose-password-errors no overlap
+PASS E26 desktop-1280x800/choose-password-errors inputs 16px — 16,16,16
+PASS E26 desktop-1280x800/choose-password-errors no horizontal scroll
+PASS E26 desktop-1280x800/choose-password-long-email targets ≥44px
+PASS E26 desktop-1280x800/choose-password-long-email no overlap
+PASS E26 desktop-1280x800/choose-password-long-email inputs 16px — 16,16,16
+PASS E26 desktop-1280x800/choose-password-long-email no horizontal scroll
+PASS E26 desktop-1280x800/dead-link targets ≥44px
+PASS E26 desktop-1280x800/dead-link no overlap
+PASS E26 desktop-1280x800/dead-link inputs 16px
+PASS E26 desktop-1280x800/dead-link no horizontal scroll
+PASS E26 desktop-1280x800/home targets ≥44px
+PASS E26 desktop-1280x800/home no overlap
+PASS E26 desktop-1280x800/home inputs 16px
+PASS E26 desktop-1280x800/home no horizontal scroll
+PASS E26 desktop-1280x800/home-long-name targets ≥44px
+PASS E26 desktop-1280x800/home-long-name no overlap
+PASS E26 desktop-1280x800/home-long-name inputs 16px
+PASS E26 desktop-1280x800/home-long-name no horizontal scroll
+PASS E26 desktop-1280x800-dark/login targets ≥44px
+PASS E26 desktop-1280x800-dark/login no overlap
+PASS E26 desktop-1280x800-dark/login inputs 16px — 16,16
+PASS E26 desktop-1280x800-dark/login no horizontal scroll
+PASS E26 desktop-1280x800-dark/login-wrong targets ≥44px
+PASS E26 desktop-1280x800-dark/login-wrong no overlap
+PASS E26 desktop-1280x800-dark/login-wrong inputs 16px — 16,16
+PASS E26 desktop-1280x800-dark/login-wrong no horizontal scroll
+PASS E26 desktop-1280x800-dark/login-throttled targets ≥44px
+PASS E26 desktop-1280x800-dark/login-throttled no overlap
+PASS E26 desktop-1280x800-dark/login-throttled inputs 16px — 16,16
+PASS E26 desktop-1280x800-dark/login-throttled no horizontal scroll
+PASS E26 desktop-1280x800-dark/login-signing targets ≥44px
+PASS E26 desktop-1280x800-dark/login-signing no overlap
+PASS E26 desktop-1280x800-dark/login-signing inputs 16px — 16,16
+PASS E26 desktop-1280x800-dark/login-signing no horizontal scroll
+PASS E26 desktop-1280x800-dark/choose-password targets ≥44px
+PASS E26 desktop-1280x800-dark/choose-password no overlap
+PASS E26 desktop-1280x800-dark/choose-password inputs 16px — 16,16,16
+PASS E26 desktop-1280x800-dark/choose-password no horizontal scroll
+PASS E26 desktop-1280x800-dark/choose-password-errors targets ≥44px
+PASS E26 desktop-1280x800-dark/choose-password-errors no overlap
+PASS E26 desktop-1280x800-dark/choose-password-errors inputs 16px — 16,16,16
+PASS E26 desktop-1280x800-dark/choose-password-errors no horizontal scroll
+PASS E26 desktop-1280x800-dark/choose-password-long-email targets ≥44px
+PASS E26 desktop-1280x800-dark/choose-password-long-email no overlap
+PASS E26 desktop-1280x800-dark/choose-password-long-email inputs 16px — 16,16,16
+PASS E26 desktop-1280x800-dark/choose-password-long-email no horizontal scroll
+PASS E26 desktop-1280x800-dark/dead-link targets ≥44px
+PASS E26 desktop-1280x800-dark/dead-link no overlap
+PASS E26 desktop-1280x800-dark/dead-link inputs 16px
+PASS E26 desktop-1280x800-dark/dead-link no horizontal scroll
+PASS E26 desktop-1280x800-dark/home targets ≥44px
+PASS E26 desktop-1280x800-dark/home no overlap
+PASS E26 desktop-1280x800-dark/home inputs 16px
+PASS E26 desktop-1280x800-dark/home no horizontal scroll
+PASS E26 desktop-1280x800-dark/home-long-name targets ≥44px
+PASS E26 desktop-1280x800-dark/home-long-name no overlap
+PASS E26 desktop-1280x800-dark/home-long-name inputs 16px
+PASS E26 desktop-1280x800-dark/home-long-name no horizontal scroll
+PASS E26 desktop-200pct-zoom/login targets ≥44px
+PASS E26 desktop-200pct-zoom/login no overlap
+PASS E26 desktop-200pct-zoom/login inputs 16px — 16,16
+PASS E26 desktop-200pct-zoom/login no horizontal scroll
+PASS E26 desktop-200pct-zoom/login-wrong targets ≥44px
+PASS E26 desktop-200pct-zoom/login-wrong no overlap
+PASS E26 desktop-200pct-zoom/login-wrong inputs 16px — 16,16
+PASS E26 desktop-200pct-zoom/login-wrong no horizontal scroll
+PASS E26 desktop-200pct-zoom/login-throttled targets ≥44px
+PASS E26 desktop-200pct-zoom/login-throttled no overlap
+PASS E26 desktop-200pct-zoom/login-throttled inputs 16px — 16,16
+PASS E26 desktop-200pct-zoom/login-throttled no horizontal scroll
+PASS E26 desktop-200pct-zoom/login-signing targets ≥44px
+PASS E26 desktop-200pct-zoom/login-signing no overlap
+PASS E26 desktop-200pct-zoom/login-signing inputs 16px — 16,16
+PASS E26 desktop-200pct-zoom/login-signing no horizontal scroll
+PASS E26 desktop-200pct-zoom/choose-password targets ≥44px
+PASS E26 desktop-200pct-zoom/choose-password no overlap
+PASS E26 desktop-200pct-zoom/choose-password inputs 16px — 16,16,16
+PASS E26 desktop-200pct-zoom/choose-password no horizontal scroll
+PASS E26 desktop-200pct-zoom/choose-password-errors targets ≥44px
+PASS E26 desktop-200pct-zoom/choose-password-errors no overlap
+PASS E26 desktop-200pct-zoom/choose-password-errors inputs 16px — 16,16,16
+PASS E26 desktop-200pct-zoom/choose-password-errors no horizontal scroll
+PASS E26 desktop-200pct-zoom/choose-password-long-email targets ≥44px
+PASS E26 desktop-200pct-zoom/choose-password-long-email no overlap
+PASS E26 desktop-200pct-zoom/choose-password-long-email inputs 16px — 16,16,16
+PASS E26 desktop-200pct-zoom/choose-password-long-email no horizontal scroll
+PASS E26 desktop-200pct-zoom/dead-link targets ≥44px
+PASS E26 desktop-200pct-zoom/dead-link no overlap
+PASS E26 desktop-200pct-zoom/dead-link inputs 16px
+PASS E26 desktop-200pct-zoom/dead-link no horizontal scroll
+PASS E26 desktop-200pct-zoom/home targets ≥44px
+PASS E26 desktop-200pct-zoom/home no overlap
+PASS E26 desktop-200pct-zoom/home inputs 16px
+PASS E26 desktop-200pct-zoom/home no horizontal scroll
+PASS E26 desktop-200pct-zoom/home-long-name targets ≥44px
+PASS E26 desktop-200pct-zoom/home-long-name no overlap
+PASS E26 desktop-200pct-zoom/home-long-name inputs 16px
+PASS E26 desktop-200pct-zoom/home-long-name no horizontal scroll
+## keyboard: visible height cut to 464 px
+PASS E26 keyboard login Email: field and primary action visible with 47/34 px insets — {"field":true,"submit":true,"name":"Email","safeTop":47}
+PASS E26 keyboard login Password: field and primary action visible with 47/34 px insets — {"field":true,"submit":true,"name":"Password","safeTop":47}
+PASS E26 keyboard choose-password New password: field and primary action visible with 47/34 px insets — {"field":true,"submit":true,"name":"New password","safeTop":47}
+PASS E26 keyboard choose-password Confirm password: field and primary action visible with 47/34 px insets — {"field":true,"submit":true,"name":"Confirm password","safeTop":47}
+PASS E26 keyboard choose-password-long-email New password: field and primary action visible with 47/34 px insets — {"field":true,"submit":true,"name":"New password","safeTop":47}
+PASS E26 keyboard choose-password-long-email Confirm password: field and primary action visible with 47/34 px insets — {"field":true,"submit":true,"name":"Confirm password","safeTop":47}
+## focus: every control shows visible focus
+PASS E26 focus login → password
+PASS E26 focus login → Show password
+PASS E26 focus login → Sign in
+PASS E26 focus choose-password → email
+PASS E26 focus choose-password → password
+PASS E26 focus choose-password → Show passwords
+PASS E26 focus choose-password → password_confirmation
+PASS E26 focus dead-link → Go to sign in
+PASS E26 focus home → Sign out
+## reduced motion
+PASS reduce motion: no animations after an error appears — 0 running
