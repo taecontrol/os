@@ -162,10 +162,6 @@ function rereadWhenRestored(read: () => void) {
     };
 }
 
-export function useRereadWhenRestored() {
-    useEffect(() => rereadWhenRestored(() => reread(() => {})), []);
-}
-
 function readStartOf(props: object) {
     return rereadStartedAt.get(props) ?? pageVisitStartedAt;
 }
@@ -204,6 +200,11 @@ type RowsProps = {
 
 export function useFreshConnections() {
     const { props } = usePage<RowsProps>();
+    return useFreshScreen(untilNextEnd(props.connections, props.checkedAt));
+}
+
+export function useFreshScreen(untilNextChange?: number) {
+    const { props } = usePage();
     const [failedRefreshOf, setFailedRefreshOf] = useState<object | null>(null);
     useEffect(() => {
         let shown = true;
@@ -226,8 +227,8 @@ export function useFreshConnections() {
         const restored = (event: PageTransitionEvent) => {
             if (event.persisted) check();
         };
-        const nextEnd = untilNextEnd(props.connections, props.checkedAt);
-        if (nextEnd !== undefined) after(readStartOf(props) + nextEnd + settleDelay - performance.now());
+        if (untilNextChange !== undefined)
+            after(readStartOf(props) + untilNextChange + settleDelay - performance.now());
         const forget = rereadWhenRestored(check);
         document.addEventListener('visibilitychange', returned);
         window.addEventListener('pageshow', restored);
@@ -238,7 +239,7 @@ export function useFreshConnections() {
             document.removeEventListener('visibilitychange', returned);
             window.removeEventListener('pageshow', restored);
         };
-    }, [props]);
+    }, [props, untilNextChange]);
     return { refreshFailed: failedRefreshOf === props };
 }
 

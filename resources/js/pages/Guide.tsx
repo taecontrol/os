@@ -1,7 +1,7 @@
 import { Head, usePage } from '@inertiajs/react';
 import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger } from '@ui-sdk/react/accordion';
 import type { ClientKey } from '../components/clients';
-import { Address, useRereadWhenRestored, type ClientListing } from '../components/connections';
+import { Address, RefreshFailed, useFreshScreen, type ClientListing } from '../components/connections';
 import {
     BackButton,
     ChevronDownIcon,
@@ -95,7 +95,7 @@ function NotAllowed({ client }: { client: string }) {
 }
 
 export default function Guide({ mcpUrl, clients }: Props) {
-    useRereadWhenRestored();
+    const { refreshFailed } = useFreshScreen();
     const { url } = usePage();
     const fromConnections = new URLSearchParams(url.split('?')[1] ?? '').get('from') === 'connections';
     const allowed = clients.filter((client) => client.allowed);
@@ -117,6 +117,11 @@ export default function Guide({ mcpUrl, clients }: Props) {
                     Start in the app you want to connect. It opens OS so you can approve it, and the connection then
                     shows up on Home.
                 </p>
+                {refreshFailed ? (
+                    <div className="mt-4">
+                        <RefreshFailed />
+                    </div>
+                ) : null}
                 {allowed.length === 0 ? (
                     <div className="mt-4">
                         <Notice tone="quiet">
