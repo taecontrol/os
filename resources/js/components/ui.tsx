@@ -230,21 +230,41 @@ export function Notice({ children, tone = 'banner' }: { children: ReactNode; ton
     );
 }
 
+type CopyResult = 'copied' | 'failed';
+
+const copyResultShownFor: Record<CopyResult, number> = { copied: 1600, failed: 4000 };
+
+async function copyToClipboard(text: string): Promise<CopyResult> {
+    try {
+        await navigator.clipboard.writeText(text);
+        return 'copied';
+    } catch {
+        return 'failed';
+    }
+}
+
 export function CopyButton({ text, label = 'Copy', compact }: { text: string; label?: string; compact?: boolean }) {
-    const [copied, setCopied] = useState(false);
+    const [result, setResult] = useState<CopyResult | null>(null);
     return (
         <Button
             onClick={() => {
-                void navigator.clipboard?.writeText(text).catch(() => {});
-                setCopied(true);
-                window.setTimeout(() => setCopied(false), 1600);
+                void copyToClipboard(text).then((outcome) => {
+                    setResult(outcome);
+                    window.setTimeout(() => setResult(null), copyResultShownFor[outcome]);
+                });
             }}
-            aria-label={copied ? 'Copied' : `${label} ${text}`}
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-[15px] font-semibold text-neutral-900 ring-1 ring-black/[0.09] transition-colors duration-150 hover:bg-neutral-100 active:bg-neutral-200 dark:text-neutral-100 dark:ring-white/[0.1] dark:hover:bg-neutral-800 ${compact ? 'size-9' : 'h-9 min-w-[86px] px-3'} ${focusRing}`}
+            aria-label={
+                result === 'copied'
+                    ? 'Copied'
+                    : result === 'failed'
+                      ? 'Couldn’t copy. Select the text and copy it yourself.'
+                      : `${label} ${text}`
+            }
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-[15px] font-semibold text-neutral-900 ring-1 ring-black/[0.09] transition-colors duration-150 hover:bg-neutral-100 active:bg-neutral-200 dark:text-neutral-100 dark:ring-white/[0.1] dark:hover:bg-neutral-800 ${compact ? 'size-9' : 'h-9 min-w-[86px] px-3'} ${result === 'failed' ? caution : ''} ${focusRing}`}
         >
-            <Fade on={String(copied)} className="flex items-center gap-1.5">
-                {copied ? <CheckIcon /> : <CopyIcon />}
-                {compact ? null : copied ? 'Copied' : label}
+            <Fade on={result ?? 'ready'} className="flex items-center gap-1.5">
+                {result === 'copied' ? <CheckIcon /> : result === 'failed' ? <WarningIcon /> : <CopyIcon />}
+                {compact ? null : result === 'copied' ? 'Copied' : result === 'failed' ? 'Select to copy' : label}
             </Fade>
         </Button>
     );
