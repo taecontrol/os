@@ -24,12 +24,16 @@ export function listChange(update: () => void) {
         });
 }
 
-export function useSettled<T>(value: T, hold: boolean) {
+export function useSettled<T>(value: T, hold: boolean, arranged: (a: T, b: T) => boolean) {
     const [settled, setSettled] = useState(value);
     useEffect(() => {
         if (hold || settled === value) return;
+        if (arranged(settled, value)) {
+            setSettled(value);
+            return;
+        }
         listChange(() => setSettled(value));
-    }, [value, hold, settled]);
+    }, [value, hold, settled, arranged]);
     return settled;
 }
 

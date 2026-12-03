@@ -23,6 +23,8 @@ laravel dev
 
 Open `http://localhost:8000` in your browser. `laravel dev` starts the Rust web server, queue worker, and Vite+ asset server together.
 
+No agent can connect until you allow its app. To connect Claude Code or Codex to your local installation, set `ALLOWED_CLIENTS=claude-code,codex` in `.env`, then add `http://localhost:8000/mcp` as an MCP server in the app. Each user finds the steps under Connect an agent in OS.
+
 ## Manage users
 
 OS sends no email. Create each user from the console, then hand them the link the command prints. The link lets them choose a password and works for 60 minutes:

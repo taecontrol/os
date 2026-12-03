@@ -1,77 +1,105 @@
-import { Head, router } from '@inertiajs/react';
-import { Button } from '@ui-sdk/react/button';
-import type { ClientKey } from '../components/clients';
-import { Group, Screen } from '../components/sheet';
-import { ClientTile, StatusPill, muted, type Status } from '../components/ui';
-
-interface Connection {
-    id: number;
-    name: string;
-    client: string;
-    clientKey: ClientKey;
-    connectedAt: string;
-    endsAt: string;
-    revokedAt: string | null;
-    liveness: 'active' | 'blocked' | 'ended' | 'revoked';
-}
+import { Head } from '@inertiajs/react';
+import {
+    ConnectionRow,
+    FirstConnection,
+    GuideLink,
+    ListCard,
+    useConnectionSheet,
+    useFreshConnections,
+    useRows,
+    type ClientListing,
+    type Connection,
+} from '../components/connections';
+import { moveName } from '../components/list-motion';
+import { BackButton, GroupNote, LargeTitle, Page, SectionLabel, card, muted } from '../components/ui';
 
 interface Props {
     connections: Connection[];
     mcpUrl: string;
+    clients: ClientListing[];
 }
 
-const shortDate = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric' });
+function Count({ count }: { count: number }) {
+    return <span className={`text-[13px] tabular-nums ${muted}`}>{count}</span>;
+}
 
-const statusOf: Record<Connection['liveness'], Status> = {
-    active: 'active',
-    blocked: 'blocked',
-    ended: 'ended',
-    revoked: 'revoked',
-};
-
-export default function Connections({ connections, mcpUrl }: Props) {
+export default function Connections({ connections, mcpUrl, clients }: Props) {
+    useFreshConnections(connections);
+    const { open, holding, sheet } = useConnectionSheet(connections);
+    const rows = useRows(connections, holding);
+    const row = (connection: Connection) => (
+        <ConnectionRow
+            key={connection.id}
+            connection={connection}
+            twin={rows.twins.has(connection.id)}
+            onOpen={() => open(connection.id)}
+        />
+    );
     return (
         <>
             <Head title="Connections" />
-            <Screen name="connections">
-                <h1 tabIndex={-1} className="text-[34px] leading-[41px] font-bold tracking-[-0.02em] outline-none">
-                    Connections
-                </h1>
-                <p className={`mt-2 text-[14px] ${muted}`}>{mcpUrl}</p>
-                <Group className="mt-4 !grid-cols-1">
-                    {connections.map((connection) => (
-                        <div
-                            key={connection.id}
-                            data-connection={connection.id}
-                            className="flex items-center gap-3 px-4 py-3"
-                        >
-                            <ClientTile
-                                client={connection.clientKey}
-                                size={36}
-                                quiet={connection.liveness !== 'active'}
-                            />
-                            <div className="min-w-0 flex-1">
-                                <p className="text-[16px] leading-[22px] font-semibold [overflow-wrap:anywhere]">
-                                    {connection.name}
-                                </p>
-                                <p className={`text-[13px] leading-[18px] ${muted}`}>
-                                    {connection.client} · connected {shortDate.format(new Date(connection.connectedAt))}{' '}
-                                    · ends {shortDate.format(new Date(connection.endsAt))}
+            <Page
+                name="connections"
+                top={
+                    <div className="-mr-2 flex flex-wrap items-center justify-between">
+                        <BackButton label="OS" href="/" />
+                        {connections.length > 0 ? <GuideLink from="connections" /> : null}
+                    </div>
+                }
+            >
+                <LargeTitle>Connections</LargeTitle>
+                {connections.length === 0 ? (
+                    <div className="mt-5">
+                        <FirstConnection mcpUrl={mcpUrl} clients={clients} from="connections" />
+                    </div>
+                ) : (
+                    <>
+                        {rows.active.length > 0 ? (
+                            <>
+                                <SectionLabel move="label-active" aside={<Count count={rows.active.length} />}>
+                                    Active
+                                </SectionLabel>
+                                <ListCard move="card-active">{rows.active.map(row)}</ListCard>
+                            </>
+                        ) : (
+                            <div
+                                data-move=""
+                                style={moveName('card-active')}
+                                className={`mt-6 px-4 py-5 text-center ${card}`}
+                            >
+                                <p className="text-[16px] font-semibold">No active connections</p>
+                                <p className={`mt-1 text-[14px] leading-[19px] ${muted}`}>
+                                    No agent can reach your OS right now.
                                 </p>
                             </div>
-                            <StatusPill status={statusOf[connection.liveness]} />
-                            {connection.liveness === 'active' ? (
-                                <Button
-                                    onClick={() => router.post(`/connections/${connection.id}/revocation`)}
-                                    className="text-[15px] font-medium text-danger dark:text-danger-dark"
-                                >
-                                    Revoke
-                                </Button>
-                            ) : null}
-                        </div>
-                    ))}
-                </Group>
-            </Screen>
+                        )}
+                        {rows.blocked.length > 0 ? (
+                            <>
+                                <SectionLabel move="label-blocked" aside={<Count count={rows.blocked.length} />}>
+                                    Blocked
+                                </SectionLabel>
+                                <ListCard move="card-blocked">{rows.blocked.map(row)}</ListCard>
+                                <GroupNote move="note-blocked">
+                                    The person who runs this OS doesn’t allow these apps right now. OS refuses their
+                                    requests until that changes.
+                                </GroupNote>
+                            </>
+                        ) : null}
+                        {rows.ended.length > 0 ? (
+                            <>
+                                <SectionLabel move="label-ended" aside={<Count count={rows.ended.length} />}>
+                                    Ended
+                                </SectionLabel>
+                                <ListCard move="card-ended">{rows.ended.map(row)}</ListCard>
+                                <GroupNote move="note-ended">
+                                    Ended connections can’t be used again. To reconnect an app, start from that app.
+                                </GroupNote>
+                            </>
+                        ) : null}
+                    </>
+                )}
+                {sheet}
+            </Page>
         </>
     );
 }

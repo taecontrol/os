@@ -1,7 +1,9 @@
+import { Link } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { useState, type ReactNode } from 'react';
 import { clients, type ClientKey } from './clients';
 import { moveName } from './list-motion';
+import { screenChange } from './motion';
 
 export type Status = 'active' | 'blocked' | 'revoked' | 'ended';
 
@@ -115,10 +117,10 @@ export function GroupNote({ children, move }: { children: ReactNode; move?: stri
     );
 }
 
-export function BackButton({ label, onPress }: { label: string; onPress: () => void }) {
+export function BackButton({ label, href }: { label: string; href: string }) {
     return (
         <Button
-            onClick={onPress}
+            render={<Link href={href} viewTransition={screenChange('leave')} />}
             className={`-ml-2 flex h-11 items-center gap-0.5 rounded-lg pr-2 text-[17px] text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white ${focusRing}`}
         >
             <ChevronLeftIcon />

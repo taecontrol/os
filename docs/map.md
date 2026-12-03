@@ -6,9 +6,10 @@ Where each area lives and how the areas connect. Decisions are in `docs/adr/`, t
 
 OS is a single Laravel for Rust application configured in `src/app.rs` and launched from `src/main.rs`.
 
-- Routing: `src/routes/`, for web, API, and broadcast routes. Health checks answer at `/up`.
+- Routing: `src/routes/`, for web, API, machine, and broadcast routes. Health checks answer at `/up`.
 - HTTP layer: handlers in `src/http/handlers/`, middleware in `src/http/middleware/`.
 - Users and sign-in: `src/app.rs` registers the session guard and the password rule; the operator's user commands live in `src/console/`.
+- Agent access: connections, tokens, and the liveness rule in `src/agents.rs`; the OAuth authorization server in `src/oauth/`; the client catalog in `src/clients.rs`; `/mcp` served by rmcp in `src/mcp.rs`, behind the machine routes in `src/routes/machine.rs`.
 - Models and database: models in `src/models/`, connections in `src/config/`, and forward-only migrations in `database/migrations/`, compiled into the binary via `build.rs`.
 - Tests: `src/testing.rs` builds isolated test applications; feature tests live in `tests/`.
 
@@ -17,7 +18,7 @@ OS is a single Laravel for Rust application configured in `src/app.rs` and launc
 The installable PWA is built with Inertia v3, React 19, `@ui-sdk/react`, Tailwind CSS v4, and Vite+, and served by Laravel for Rust.
 
 - Root HTML template: `resources/views/app.html`. Client entry: `resources/js/app.tsx`. Styles: `resources/css/app.css`.
-- Pages in `resources/js/pages/`, with the sign-in screens under `auth/`. Shared components in `resources/js/components/`.
+- Pages in `resources/js/pages/`, with the sign-in screens under `auth/` and the consent screens under `oauth/`. Shared components in `resources/js/components/`.
 - Static PWA assets in `public/`.
 
 ## Tooling

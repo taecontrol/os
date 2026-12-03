@@ -11,6 +11,12 @@ pub enum Client {
     Codex,
 }
 
+#[derive(Serialize)]
+pub struct Listing {
+    key: &'static str,
+    name: &'static str,
+}
+
 pub enum Callback<'a> {
     Web(&'static str),
     ThisComputer(&'a str),
@@ -18,6 +24,16 @@ pub enum Callback<'a> {
 
 impl Client {
     const CATALOG: [Self; 3] = [Self::ClaudeAi, Self::ClaudeCode, Self::Codex];
+
+    pub fn catalog() -> Vec<Listing> {
+        Self::CATALOG
+            .into_iter()
+            .map(|client| Listing {
+                key: client.key(),
+                name: client.name(),
+            })
+            .collect()
+    }
 
     pub fn from_id(id: &str) -> Option<Self> {
         Self::CATALOG.into_iter().find(|client| client.id() == id)

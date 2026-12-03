@@ -101,7 +101,6 @@ export default function Consent(props: Props) {
     const [problem, setProblem] = useState<string>();
     const [busy, setBusy] = useState<Decision | null>(null);
     const form = useRef<HTMLFormElement>(null);
-    const decision = useRef<HTMLInputElement>(null);
     const onThisComputer = props.destination.kind === 'thisComputer';
     const inUse = props.namesInUse.find((used) => sameName(used, name));
 
@@ -130,7 +129,6 @@ export default function Consent(props: Props) {
                 return;
             }
         }
-        if (decision.current) decision.current.value = chosen;
         setBusy(chosen);
     }
 
@@ -153,7 +151,6 @@ export default function Consent(props: Props) {
                 >
                     <input type="hidden" name="_token" value={props.csrfToken} />
                     <input type="hidden" name="account" value={props.account} />
-                    <input ref={decision} type="hidden" name="decision" defaultValue="approve" />
                     <input type="hidden" name="lifetime" value={lifetime} />
                     {props.fields.map(([field, value]) => (
                         <input key={field} type="hidden" name={field} value={value} />
@@ -258,6 +255,7 @@ export default function Consent(props: Props) {
                         <div className="mx-auto grid max-w-[420px] grid-cols-2 gap-3 tight:grid-cols-1 roomy:max-w-none">
                             <Button
                                 type="submit"
+                                name="decision"
                                 value="deny"
                                 formNoValidate
                                 disabled={busy !== null}
@@ -268,6 +266,7 @@ export default function Consent(props: Props) {
                             </Button>
                             <Button
                                 type="submit"
+                                name="decision"
                                 value="approve"
                                 disabled={busy !== null}
                                 focusableWhenDisabled
