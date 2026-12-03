@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import {
     AlertDialog,
     AlertDialogBackdrop,
@@ -170,7 +170,13 @@ function untilNextEnd(connections: Connection[], checkedAt: string) {
         .at(0);
 }
 
-export function useFreshConnections(connections: Connection[], checkedAt: string) {
+type RowsProps = {
+    connections: Connection[];
+    checkedAt: string;
+};
+
+export function useFreshConnections() {
+    const { connections, checkedAt } = usePage<RowsProps>().props;
     useEffect(() => {
         let shown = true;
         let timer: number | undefined;

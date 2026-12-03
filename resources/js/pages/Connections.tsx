@@ -16,7 +16,6 @@ import { BackButton, GroupNote, LargeTitle, Page, SectionLabel, card, muted } fr
 interface Props {
     account: number;
     connections: Connection[];
-    checkedAt: string;
     mcpUrl: string;
     clients: ClientListing[];
 }
@@ -29,8 +28,8 @@ export default function Connections(props: Props) {
     return <ConnectionsScreen key={props.account} {...props} />;
 }
 
-function ConnectionsScreen({ connections, checkedAt, mcpUrl, clients }: Props) {
-    useFreshConnections(connections, checkedAt);
+function ConnectionsScreen({ connections, mcpUrl, clients }: Props) {
+    useFreshConnections();
     const { open, holding, sheet } = useConnectionSheet(connections);
     const rows = useRows(connections, holding);
     const row = (connection: Connection) => (

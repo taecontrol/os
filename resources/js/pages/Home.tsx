@@ -35,7 +35,6 @@ interface Props {
     name: string;
     email: string;
     connections: Connection[];
-    checkedAt: string;
     mcpUrl: string;
     clients: ClientListing[];
 }
@@ -64,8 +63,8 @@ export default function Home(props: Props) {
     return <HomeScreen key={props.account} {...props} />;
 }
 
-function HomeScreen({ name, email, connections, checkedAt, mcpUrl, clients }: Props) {
-    useFreshConnections(connections, checkedAt);
+function HomeScreen({ name, email, connections, mcpUrl, clients }: Props) {
+    useFreshConnections();
     const { open, holding, sheet } = useConnectionSheet(connections);
     const rows = useRows(connections, holding);
     const today = new Date();
