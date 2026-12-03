@@ -1,5 +1,7 @@
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::alphabet::URL_SAFE;
+use base64::engine::DecodePaddingMode;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, URL_SAFE_NO_PAD};
 use laravel::db::{self, values};
 use laravel::model::update;
 use ring::rand::SystemRandom;
@@ -15,6 +17,10 @@ const APPLE_PUSH_DOMAIN: &str = "push.apple.com";
 const PUBLIC_KEY_BYTES: usize = 65;
 const UNCOMPRESSED_POINT_TAG: u8 = 0x04;
 const AUTH_SECRET_BYTES: usize = 16;
+const BROWSER_KEY_ENCODING: GeneralPurpose = GeneralPurpose::new(
+    &URL_SAFE,
+    GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
 
 pub struct Subscription<'a> {
     pub endpoint: &'a str,
@@ -135,5 +141,5 @@ fn key_pair(encoded: &str) -> Option<EcdsaKeyPair> {
 }
 
 fn decoded(encoded: &str) -> Option<Vec<u8>> {
-    URL_SAFE_NO_PAD.decode(encoded).ok()
+    BROWSER_KEY_ENCODING.decode(encoded).ok()
 }
