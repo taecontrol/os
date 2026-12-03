@@ -373,12 +373,12 @@ export function ThisDevice({ pushKey }: { pushKey: string | null }) {
                         <BellIcon />
                     </span>
                     <div className="min-w-0 flex-[1_1_7rem] [overflow-wrap:anywhere]">
-                        <h3 className="text-[16px] leading-[21px] font-medium">Notifications</h3>
+                        <h3 className="text-[1rem] leading-[1.3125] font-medium">Notifications</h3>
                         <p
                             id="device-status"
                             role="status"
                             aria-atomic="true"
-                            className={`text-[13px] leading-[18px] ${muted}`}
+                            className={`text-[0.8125rem] leading-[1.385] ${muted}`}
                         >
                             {status}
                             {note ? <span className="sr-only">. {note}</span> : null}
@@ -395,7 +395,7 @@ export function ThisDevice({ pushKey }: { pushKey: string | null }) {
                             aria-describedby="device-status"
                             className={`group ml-auto grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md ${focusRing}`}
                         >
-                            <span className="flex h-7 w-[46px] items-center rounded-full bg-[#898989] p-[3px] transition-colors duration-200 group-aria-checked:bg-[#187848] dark:bg-[#636363] dark:group-aria-checked:bg-[#258c56]">
+                            <span className="flex h-[28px] w-[46px] items-center rounded-full bg-[#898989] p-[3px] transition-colors duration-200 group-aria-checked:bg-[#187848] dark:bg-[#636363] dark:group-aria-checked:bg-[#258c56]">
                                 <SwitchThumb className="size-[22px] rounded-full bg-white shadow-[0_1px_3px_#0003] transition-transform duration-200 group-aria-checked:translate-x-[18px]" />
                             </span>
                         </Switch>
@@ -409,7 +409,7 @@ export function ThisDevice({ pushKey }: { pushKey: string | null }) {
                         <Button
                             aria-label={`${retryLabel} on this ${device}`}
                             onClick={() => retry(state, pushKey)}
-                            className={`ml-auto min-h-11 rounded-lg bg-neutral-100 px-3 text-[15px] font-semibold hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 ${focusRing}`}
+                            className={`ml-auto min-h-11 rounded-lg bg-neutral-100 px-3 text-[0.9375rem] font-semibold hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 ${focusRing}`}
                         >
                             Retry
                         </Button>
@@ -418,7 +418,7 @@ export function ThisDevice({ pushKey }: { pushKey: string | null }) {
                 {note ? (
                     <p
                         aria-hidden="true"
-                        className={`ml-4 border-t border-neutral-200 py-2.5 pr-4 pb-3 text-[13px] leading-[18px] text-pretty dark:border-neutral-800 ${muted}`}
+                        className={`ml-4 border-t border-neutral-200 py-2.5 pr-4 pb-3 text-[0.8125rem] leading-[1.385] text-pretty dark:border-neutral-800 ${muted}`}
                     >
                         {note}
                     </p>
