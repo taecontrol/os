@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 pub struct Params(Vec<(String, String)>);
 
 impl Params {
@@ -18,5 +20,12 @@ impl Params {
             .iter()
             .filter(move |(key, _)| key == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    pub fn repeats_any_but(&self, repeatable: &str) -> bool {
+        let mut seen = HashSet::new();
+        self.0
+            .iter()
+            .any(|(key, _)| key != repeatable && !seen.insert(key.as_str()))
     }
 }

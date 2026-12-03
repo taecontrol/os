@@ -18,6 +18,7 @@ const CODE_LENGTH: usize = 43;
 const CODE_MINUTES: i64 = 5;
 const CHALLENGE_LENGTH: usize = 43;
 const VERIFIER_LENGTHS: std::ops::RangeInclusive<usize> = 43..=128;
+const RESOURCE: &str = "resource";
 
 #[derive(Clone, Debug)]
 pub struct AuthorizationRequest {
@@ -92,6 +93,9 @@ impl AuthorizationRequest {
         let state = params.single("state").map(str::to_owned);
         let refuse = |error: &str| Refusal::Redirect(callback_url(redirect_uri, &state, [("error", error)]));
 
+        if params.repeats_any_but(RESOURCE) {
+            return Err(refuse("invalid_request"));
+        }
         match params.single("response_type") {
             Some("code") => {}
             Some(_) => return Err(refuse("unsupported_response_type")),
@@ -135,7 +139,7 @@ impl AuthorizationRequest {
             ("redirect_uri", self.redirect_uri.clone()),
             ("code_challenge", self.code_challenge.clone()),
             ("code_challenge_method", "S256".to_owned()),
-            ("resource", resource()),
+            (RESOURCE, resource()),
         ];
         if let Some(state) = &self.state {
             fields.push(("state", state.clone()));
@@ -194,6 +198,9 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
     else {
         return Ok(Err(TokenError::InvalidClient));
     };
+    if params.repeats_any_but(RESOURCE) {
+        return Ok(Err(TokenError::InvalidRequest));
+    }
     match params.single("grant_type") {
         Some("authorization_code") => {}
         Some(_) => return Ok(Err(TokenError::UnsupportedGrantType)),
@@ -279,7 +286,7 @@ fn callback_url<'a>(
 
 fn names_this_resource(params: &Params) -> bool {
     let resource = resource();
-    let mut named = params.all("resource").peekable();
+    let mut named = params.all(RESOURCE).peekable();
 
     named.peek().is_some() && named.all(|value| value == resource)
 }
