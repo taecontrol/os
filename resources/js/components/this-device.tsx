@@ -275,7 +275,7 @@ export async function leaveThisDevice(): Promise<Departure> {
     let observed: PushSubscription | null | undefined;
     if (await within(running, deadline)) {
         observed = manager ? (await within(read(manager), deadline))?.value : undefined;
-    } else operation = null;
+    } else settle('unknown-after-check');
     const subscription = observed === undefined ? (inFlight?.known ?? null) : observed;
     return {
         endpoint: subscription?.endpoint,
