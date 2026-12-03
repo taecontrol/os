@@ -18,7 +18,7 @@ import {
 import { moveName } from '../components/list-motion';
 import { screenChange } from '../components/motion';
 import { Breakable } from '../components/sheet';
-import { ThisDevice, leaveThisDevice, stayOnThisDevice } from '../components/this-device';
+import { ThisDevice, leaveThisDevice } from '../components/this-device';
 import {
     ChevronRightIcon,
     LargeTitle,
@@ -71,8 +71,8 @@ function signOut() {
         if (!departure) return;
         router.post('/logout', departure.endpoint ? { endpoint: departure.endpoint } : {}, {
             viewTransition: screenChange('leave'),
-            onSuccess: departure.forget,
-            onFinish: stayOnThisDevice,
+            onSuccess: departure.signedOut,
+            onFinish: departure.finished,
         });
     });
 }

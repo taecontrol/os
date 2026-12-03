@@ -19,6 +19,7 @@ const cleanupAttempts = 2;
 const writeConfirmed = 204;
 const refusedBeforeWriting = new Set([419, 422]);
 const sessionEnded = 401;
+const loginPage = 'auth/Login';
 
 class SignedOut extends Error {}
 class Expired extends Error {}
@@ -50,6 +51,7 @@ const interrupted: Record<Busy, Settled> = {
 let current: CardState = 'checking';
 let operation: Operation | null = null;
 let leaving = false;
+let departure: Departure | null = null;
 let unsaved: PushSubscription | null = null;
 const listeners = new Set<() => void>();
 
@@ -179,6 +181,12 @@ async function heldFrom(response: Response | null) {
 }
 
 async function check(op: Operation): Promise<Settled> {
+    const unresolved = departure;
+    if (unresolved) {
+        const whereabouts = (await op.wait(within(reconcile(unresolved), Date.now() + requestTimeout)))?.value;
+        if (whereabouts === undefined) return 'unknown-after-check';
+        if (whereabouts === 'signed-out') return 'off';
+    }
     let settled: Settled;
     do {
         op.recheck = false;
@@ -264,9 +272,49 @@ async function turnOff(op: Operation): Promise<Settled> {
     return (await op.wait(dropped(manager, subscription))) ? 'off' : 'unknown-after-turn-off';
 }
 
-export interface Departure {
-    endpoint: string | undefined;
-    forget: () => void;
+class Departure {
+    constructor(
+        readonly endpoint: string | undefined,
+        private readonly subscription: PushSubscription | null,
+    ) {}
+
+    signedOut = () => {
+        if (departure !== this) return;
+        departure = null;
+        unsaved = null;
+        const manager = pushManager();
+        if (manager && this.subscription) void dropFromPhone(manager, this.subscription);
+    };
+
+    finished = () => {
+        if (departure !== this || !leaving) return;
+        leaving = false;
+        run('checking', check);
+    };
+
+    stayed() {
+        if (departure === this) departure = null;
+    }
+}
+
+function reconcile(unresolved: Departure): Promise<'signed-in' | 'signed-out' | undefined> {
+    return new Promise((resolve) => {
+        router.flushAll();
+        router.reload({
+            onSuccess: (page) => {
+                if (page.component === loginPage) {
+                    unresolved.signedOut();
+                    resolve('signed-out');
+                } else {
+                    unresolved.stayed();
+                    resolve('signed-in');
+                }
+            },
+            onNetworkError: () => false,
+            onHttpException: () => false,
+            onFinish: () => resolve(undefined),
+        });
+    });
 }
 
 export async function leaveThisDevice(): Promise<Departure | null> {
@@ -280,23 +328,14 @@ export async function leaveThisDevice(): Promise<Departure | null> {
         observed = manager ? (await within(read(manager), deadline))?.value : undefined;
     } else if (inFlight.live) settle('unknown-after-check');
     const subscription = observed === undefined ? (inFlight?.known ?? null) : observed;
-    return {
-        endpoint: subscription?.endpoint,
-        forget: () => {
-            unsaved = null;
-            if (manager && subscription) void dropFromPhone(manager, subscription);
-        },
-    };
+    departure = new Departure(subscription?.endpoint, subscription);
+    return departure;
 }
 
 async function dropFromPhone(manager: PushManager, subscription: PushSubscription) {
     for (let attempt = 0; attempt < cleanupAttempts; attempt += 1) {
         if ((await within(dropped(manager, subscription), Date.now() + requestTimeout))?.value) return;
     }
-}
-
-export function stayOnThisDevice() {
-    leaving = false;
 }
 
 const settledCopy: Record<Settled | Busy, [string, string]> = {
