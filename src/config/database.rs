@@ -1,5 +1,6 @@
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::config::{self, Env};
+use laravel::time::ToSpan;
 
 #[config::section]
 fn database(env: &Env) -> Database {
@@ -12,6 +13,9 @@ fn database(env: &Env) -> Database {
             ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc"),
         )
         .apply_env(env);
+    for connection in database.connections.values_mut() {
+        connection.acquire_timeout = 5.seconds().into();
+    }
 
     database
 }
