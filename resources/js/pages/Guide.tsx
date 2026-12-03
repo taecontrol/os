@@ -8,9 +8,11 @@ import {
     ClientTile,
     CodeLine,
     LargeTitle,
+    Notice,
     Page,
     SectionLabel,
     card,
+    caution,
     groupRowButton,
     insetDivider,
     muted,
@@ -52,9 +54,14 @@ function setupOf(client: ClientKey, mcpUrl: string): { lead: string; steps: Step
             return {
                 lead: 'In a terminal on your computer',
                 steps: [
-                    { text: 'Add OS as an MCP server.', code: `codex mcp add os --url ${mcpUrl}` },
-                    { text: 'Sign in to it.', code: 'codex mcp login os' },
-                    { text: 'Your browser opens OS and asks you to approve it.' },
+                    {
+                        text: 'Add OS as an MCP server. Codex opens your browser, and OS asks you to approve it.',
+                        code: `codex mcp add os --url ${mcpUrl}`,
+                    },
+                    {
+                        text: 'Only if Codex doesn’t say “Successfully logged in”, sign in to OS from Codex.',
+                        code: 'codex mcp login os',
+                    },
                 ],
             };
     }
@@ -78,9 +85,19 @@ function Steps({ steps }: { steps: Step[] }) {
     );
 }
 
+function NotAllowed({ client }: { client: string }) {
+    return (
+        <Notice tone="quiet">
+            The person who runs this OS doesn’t allow {client} right now, so OS refuses it. Ask them to allow {client}{' '}
+            before you set it up.
+        </Notice>
+    );
+}
+
 export default function Guide({ mcpUrl, clients }: Props) {
     const { url } = usePage();
     const fromConnections = new URLSearchParams(url.split('?')[1] ?? '').get('from') === 'connections';
+    const allowed = clients.filter((client) => client.allowed);
     return (
         <>
             <Head title="Connect an agent" />
@@ -99,11 +116,18 @@ export default function Guide({ mcpUrl, clients }: Props) {
                     Start in the app you want to connect. It opens OS so you can approve it, and the connection then
                     shows up on Home.
                 </p>
+                {allowed.length === 0 ? (
+                    <div className="mt-4">
+                        <Notice tone="quiet">
+                            No app can connect to this OS yet. The person who runs it chooses which apps can connect.
+                        </Notice>
+                    </div>
+                ) : null}
                 <SectionLabel>Your OS address</SectionLabel>
                 <Address url={mcpUrl} />
                 <SectionLabel>Steps for each app</SectionLabel>
                 <Accordion
-                    defaultValue={clients.slice(0, 1).map((client) => client.key)}
+                    defaultValue={allowed.slice(0, 1).map((client) => client.key)}
                     className={`overflow-hidden ${card}`}
                 >
                     {clients.map((client) => {
@@ -118,13 +142,15 @@ export default function Guide({ mcpUrl, clients }: Props) {
                                     <AccordionTrigger
                                         className={`${groupRowButton} flex items-center gap-3 px-4 py-3 tight:px-3`}
                                     >
-                                        <ClientTile client={client.key} size={32} />
+                                        <ClientTile client={client.key} size={32} quiet={!client.allowed} />
                                         <span className="min-w-0 flex-1">
                                             <span className="block text-[16px] leading-[21px] font-semibold">
                                                 {client.name}
                                             </span>
-                                            <span className={`block text-[13px] leading-[18px] ${muted}`}>
-                                                {setup.lead}
+                                            <span
+                                                className={`block text-[13px] leading-[18px] ${client.allowed ? muted : `font-medium ${caution}`}`}
+                                            >
+                                                {client.allowed ? setup.lead : 'Not allowed on this OS'}
                                             </span>
                                         </span>
                                         <ChevronDownIcon />
@@ -132,7 +158,11 @@ export default function Guide({ mcpUrl, clients }: Props) {
                                 </AccordionHeader>
                                 <AccordionPanel>
                                     <div className="px-4 pt-1 pb-4 tight:px-3">
-                                        <Steps steps={setup.steps} />
+                                        {client.allowed ? (
+                                            <Steps steps={setup.steps} />
+                                        ) : (
+                                            <NotAllowed client={client.name} />
+                                        )}
                                     </div>
                                 </AccordionPanel>
                             </AccordionItem>

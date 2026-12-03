@@ -52,6 +52,7 @@ export interface Connection {
 export interface ClientListing {
     key: ClientKey;
     name: string;
+    allowed: boolean;
 }
 
 const dayLength = 86_400_000;
@@ -513,19 +514,21 @@ export function FirstConnection({
     clients: ClientListing[];
     from: 'home' | 'connections';
 }) {
+    const allowed = clients.filter((client) => client.allowed).map((client) => client.name);
     return (
         <div data-move="" style={moveName('card-connections')} className={`p-4 ${card} rounded-[12px]`}>
             <div className="flex -space-x-1.5" aria-hidden="true">
                 {clients.map((client) => (
                     <span key={client.key} className="rounded-[9px] ring-2 ring-white dark:ring-neutral-900">
-                        <ClientTile client={client.key} size={30} />
+                        <ClientTile client={client.key} size={30} quiet={!client.allowed} />
                     </span>
                 ))}
             </div>
             <h2 className="mt-3 text-[17px] leading-[22px] font-semibold">Connect your first agent</h2>
             <p className={`mt-1 mb-3 text-[14px] leading-[19px] text-pretty ${muted}`}>
-                Add this address in {spokenList(clients.map((client) => client.name))}. The app then opens OS and asks
-                you to approve it.
+                {allowed.length > 0
+                    ? `Add this address in ${spokenList(allowed)}. The app then opens OS and asks you to approve it.`
+                    : 'No app can connect to this OS yet. The person who runs it chooses which apps can connect.'}
             </p>
             <Address url={mcpUrl} quiet />
             <Button

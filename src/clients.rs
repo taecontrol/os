@@ -15,6 +15,7 @@ pub enum Client {
 pub struct Listing {
     key: &'static str,
     name: &'static str,
+    allowed: bool,
 }
 
 pub enum Callback<'a> {
@@ -31,6 +32,7 @@ impl Client {
             .map(|client| Listing {
                 key: client.key(),
                 name: client.name(),
+                allowed: client.is_allowed(),
             })
             .collect()
     }
