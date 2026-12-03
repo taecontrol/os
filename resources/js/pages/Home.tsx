@@ -5,6 +5,7 @@ import {
     ConnectionRow,
     FirstConnection,
     ListCard,
+    RefreshFailed,
     countsOf,
     daysBetween,
     endedAt,
@@ -64,8 +65,8 @@ export default function Home(props: Props) {
 }
 
 function HomeScreen({ name, email, connections, mcpUrl, clients }: Props) {
-    useFreshConnections();
-    const { open, holding, sheet } = useConnectionSheet(connections);
+    const { refreshFailed } = useFreshConnections();
+    const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed);
     const rows = useRows(connections, holding);
     const today = new Date();
     const endedToday = rows.ended.filter((connection) => daysBetween(endedAt(connection), today) === 0);
@@ -87,6 +88,11 @@ function HomeScreen({ name, email, connections, mcpUrl, clients }: Props) {
                     </div>
                 </section>
                 <SectionLabel>Connections</SectionLabel>
+                {refreshFailed ? (
+                    <div className="mb-3">
+                        <RefreshFailed announce={!holding} />
+                    </div>
+                ) : null}
                 {connections.length === 0 ? (
                     <FirstConnection mcpUrl={mcpUrl} clients={clients} from="home" />
                 ) : (

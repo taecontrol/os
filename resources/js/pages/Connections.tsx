@@ -4,6 +4,7 @@ import {
     FirstConnection,
     GuideLink,
     ListCard,
+    RefreshFailed,
     useConnectionSheet,
     useFreshConnections,
     useRows,
@@ -29,8 +30,8 @@ export default function Connections(props: Props) {
 }
 
 function ConnectionsScreen({ connections, mcpUrl, clients }: Props) {
-    useFreshConnections();
-    const { open, holding, sheet } = useConnectionSheet(connections);
+    const { refreshFailed } = useFreshConnections();
+    const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed);
     const rows = useRows(connections, holding);
     const row = (connection: Connection) => (
         <ConnectionRow
@@ -53,6 +54,11 @@ function ConnectionsScreen({ connections, mcpUrl, clients }: Props) {
                 }
             >
                 <LargeTitle>Connections</LargeTitle>
+                {refreshFailed ? (
+                    <div className="mt-4">
+                        <RefreshFailed announce={!holding} />
+                    </div>
+                ) : null}
                 {connections.length === 0 ? (
                     <div className="mt-5">
                         <FirstConnection mcpUrl={mcpUrl} clients={clients} from="connections" />

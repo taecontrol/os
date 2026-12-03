@@ -214,10 +214,18 @@ export function StatusPill({ status }: { status: Status }) {
     );
 }
 
-export function Notice({ children, tone = 'banner' }: { children: ReactNode; tone?: 'banner' | 'quiet' }) {
+export function Notice({
+    children,
+    tone = 'banner',
+    announce = false,
+}: {
+    children: ReactNode;
+    tone?: 'banner' | 'quiet';
+    announce?: boolean;
+}) {
     return (
         <div
-            role="note"
+            role={announce ? 'alert' : 'note'}
             className={`flex gap-2.5 rounded-[10px] px-3.5 py-3 text-[14px] leading-[19px] ${
                 tone === 'banner'
                     ? 'bg-[oklch(0.96_0.05_85)] text-[oklch(0.38_0.08_70)] ring-1 ring-[oklch(0.85_0.1_85)] dark:bg-[oklch(0.27_0.05_80)] dark:text-[oklch(0.9_0.09_85)] dark:ring-[oklch(0.45_0.08_80)]'

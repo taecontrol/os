@@ -193,6 +193,7 @@ type RowsProps = {
 
 export function useFreshConnections() {
     const { props } = usePage<RowsProps>();
+    const [failedRefreshOf, setFailedRefreshOf] = useState<object | null>(null);
     useEffect(() => {
         let shown = true;
         let timer: number | undefined;
@@ -203,7 +204,9 @@ export function useFreshConnections() {
         const check = () => {
             window.clearTimeout(timer);
             reread(() => {
-                if (shown && document.visibilityState === 'visible') after(retryDelay);
+                if (!shown) return;
+                setFailedRefreshOf(props);
+                if (document.visibilityState === 'visible') after(retryDelay);
             });
         };
         const returned = () => {
@@ -225,6 +228,17 @@ export function useFreshConnections() {
             window.removeEventListener('pageshow', restored);
         };
     }, [props]);
+    return { refreshFailed: failedRefreshOf === props };
+}
+
+export function RefreshFailed({ announce = true }: { announce?: boolean }) {
+    return (
+        <div className="animate-note-in">
+            <Notice announce={announce}>
+                Couldn’t check for changes, so what you see may be out of date. OS keeps trying.
+            </Notice>
+        </div>
+    );
 }
 
 export function useRows(list: Connection[], hold: boolean) {
@@ -363,7 +377,15 @@ function RevokeAlert({
     );
 }
 
-function Detail({ connection, onRevoke }: { connection: Connection; onRevoke: () => void }) {
+function Detail({
+    connection,
+    refreshFailed,
+    onRevoke,
+}: {
+    connection: Connection;
+    refreshFailed: boolean;
+    onRevoke: () => void;
+}) {
     const [asking, setAsking] = useState(false);
     const done = useRef<HTMLButtonElement>(null);
     const now = new Date();
@@ -386,6 +408,11 @@ function Detail({ connection, onRevoke }: { connection: Connection; onRevoke: ()
                     </DialogDescription>
                 </div>
             </div>
+            {refreshFailed ? (
+                <div className="mt-4">
+                    <RefreshFailed />
+                </div>
+            ) : null}
             {connection.liveness === 'blocked' ? (
                 <div className="mt-4">
                     <Notice tone="quiet">
@@ -450,7 +477,7 @@ function revoke(id: number) {
     );
 }
 
-export function useConnectionSheet(list: Connection[]) {
+export function useConnectionSheet(list: Connection[], refreshFailed: boolean) {
     const [openId, setOpenId] = useState<number | null>(null);
     const [shownId, setShownId] = useState<number | null>(null);
     const [holding, setHolding] = useState(false);
@@ -475,7 +502,14 @@ export function useConnectionSheet(list: Connection[]) {
                     />
                 )}
                 <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
-                    {shown ? <Detail key={shown.id} connection={shown} onRevoke={() => revoke(shown.id)} /> : null}
+                    {shown ? (
+                        <Detail
+                            key={shown.id}
+                            connection={shown}
+                            refreshFailed={refreshFailed}
+                            onRevoke={() => revoke(shown.id)}
+                        />
+                    ) : null}
                 </div>
             </DialogContent>
         </Dialog>
