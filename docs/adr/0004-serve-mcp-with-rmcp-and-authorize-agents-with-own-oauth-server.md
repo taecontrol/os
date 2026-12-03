@@ -5,7 +5,7 @@ Status: Proposed
 
 ## Context
 
-Every capability OS offers reaches a user's agents through MCP over HTTP. The agents the owner uses are claude.ai, Claude Code, and Codex. All three discover an authorization server from the MCP server and run OAuth 2.1 with PKCE as public clients. claude.ai accepts a fixed bearer header only in beta and only when an organization administrator sets it. So OAuth is the one way all three can connect, and the owner chose it over OS-issued bearer tokens on 2026-12-02. An earlier prototype connected Claude Code and Codex but never claude.ai, for reasons nobody found.
+Every capability OS offers reaches a user's agents through MCP over HTTP. The agents the owner uses are claude.ai, Claude Code, and Codex. All three discover an authorization server from the MCP server and run OAuth 2.1 with PKCE as public clients. claude.ai also accepts a fixed request header, but on Team and Enterprise plans an Owner sets it and everyone in the organization shares that one credential, and changing it means removing the connector. OAuth gives each user their own connection, approved on a consent screen and revocable on its own, in all three agents, and the owner chose it over OS-issued bearer tokens on 2026-12-02. An earlier prototype connected Claude Code and Codex but never claude.ai, for reasons nobody found.
 
 Laravel for Rust `0.x` ships neither an MCP transport nor an OAuth authorization server. The MCP specification publishes a new revision every few months, and each revision changes transport and authorization details. [ADR-0002](0002-native-laravel-rust-user-auth.md) requires agent credentials to stay separate from user sessions, unlisted clients to be rejected, and every user-owned record to cascade on user deletion. An installation serves several users, and the operator decides which apps may connect.
 
@@ -38,7 +38,7 @@ The authorization endpoint is a user route, because consent needs the signed-in 
 ## Alternatives considered
 
 - **Hand-write the MCP transport.** Removes a dependency, but OS would own every MCP revision's transport changes.
-- **Issue bearer tokens first.** Smaller, but claude.ai could not use them without an organization administrator.
+- **Issue bearer tokens first.** Smaller, but a user would paste a long-lived secret into each agent, and on claude.ai Team and Enterprise plans one header credential is shared by the whole organization, so a connection would no longer belong to one user.
 - **Fetch client metadata documents at authorization time.** Would admit any client that publishes one. It adds an outbound dependency to every authorization, and the operator allowlist still has to name each client.
 - **Refresh tokens with rotation.** A retried refresh disconnects an unattended agent, or a grace window adds a chain of successor tokens. With a live connection check on every request, refreshing gives the user nothing.
 - **Self-contained signed tokens.** Avoid the lookup, but revocation would no longer take effect on the next request.
