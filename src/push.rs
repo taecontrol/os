@@ -97,7 +97,7 @@ pub async fn subscribe(user: &User, subscription: Subscription<'_>) -> laravel::
         }
 
         let now = laravel::now().timestamp();
-        db::table("push_subscriptions")
+        let inserted = db::table("push_subscriptions")
             .insert_or_ignore(values! {
                 user_id: user.id,
                 endpoint: subscription.endpoint,
@@ -107,6 +107,9 @@ pub async fn subscribe(user: &User, subscription: Subscription<'_>) -> laravel::
                 updated_at: now,
             })
             .await?;
+        if inserted > 0 {
+            return Ok(true);
+        }
         let owned = update!(owned(user.id, subscription.endpoint) {
             p256dh: subscription.p256dh,
             auth: subscription.auth,
