@@ -429,7 +429,7 @@ function Detail({ connection, onRevoke }: { connection: Connection; onRevoke: ()
             </DialogClose>
             <RevokeAlert
                 connection={connection}
-                open={asking}
+                open={asking && !ended}
                 onOpenChange={setAsking}
                 onRevoke={onRevoke}
                 onClosed={() => {
@@ -475,7 +475,7 @@ export function useConnectionSheet(list: Connection[]) {
                     />
                 )}
                 <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
-                    {shown ? <Detail connection={shown} onRevoke={() => revoke(shown.id)} /> : null}
+                    {shown ? <Detail key={shown.id} connection={shown} onRevoke={() => revoke(shown.id)} /> : null}
                 </div>
             </DialogContent>
         </Dialog>
