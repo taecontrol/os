@@ -7,7 +7,7 @@ Status: Accepted
 
 Agents will notify users on their phones (issue #34), so OS needs a push address for each phone a user wants reached. Users run OS as an iPhone Home Screen app. On the owner's iPhone (iOS 27.2, 2026-11-27), Declarative Web Push showed notifications with no service worker, even with the app closed, and a tap opened the URL the push carried inside the installed app. WebKit can drop an origin's subscriptions after pushes that show nothing, which a declarative payload rules out.
 
-An installation serves several users, and a phone can change hands. The Cloudflare prototype re-registered the phone every time the app opened. With several users, that silently undoes a removal: after a password reset for a lost phone, the next open puts the address back. A push address is a capability URL, and its `auth` key decrypts what is sent to it.
+An installation serves several users, and a phone can change hands. The Cloudflare prototype re-registered the phone every time the app opened. With several users, that silently undoes a removal: after a password reset for a lost phone, the next open puts the address back. A push address is a capability URL, and its `auth` secret is one of the inputs, with an ECDH shared secret, to the keys that encrypt each message sent to it.
 
 ## Decision
 
