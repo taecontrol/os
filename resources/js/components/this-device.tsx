@@ -26,6 +26,7 @@ class Expired extends Error {}
 class Operation {
     recheck = false;
     known: PushSubscription | null = null;
+    done: Promise<void> = Promise.resolve();
 
     constructor(readonly kind: Busy) {}
 
@@ -48,7 +49,6 @@ const interrupted: Record<Busy, Settled> = {
 
 let current: CardState = 'checking';
 let operation: Operation | null = null;
-let running: Promise<void> = Promise.resolve();
 let leaving = false;
 let unsaved: PushSubscription | null = null;
 const listeners = new Set<() => void>();
@@ -68,7 +68,7 @@ function run(next: Busy, work: (op: Operation) => Promise<Settled>) {
     const op = new Operation(next);
     operation = op;
     show(next);
-    running = started(() => work(op)).then(
+    op.done = started(() => work(op)).then(
         (settled) => {
             if (op.live) settle(permitted(settled));
         },
@@ -269,15 +269,16 @@ export interface Departure {
     forget: () => void;
 }
 
-export async function leaveThisDevice(): Promise<Departure> {
+export async function leaveThisDevice(): Promise<Departure | null> {
+    if (leaving) return null;
     leaving = true;
     const deadline = Date.now() + requestTimeout;
     const inFlight = operation;
     const manager = pushManager();
     let observed: PushSubscription | null | undefined;
-    if (await within(running, deadline)) {
+    if (!inFlight || (await within(inFlight.done, deadline))) {
         observed = manager ? (await within(read(manager), deadline))?.value : undefined;
-    } else settle('unknown-after-check');
+    } else if (inFlight.live) settle('unknown-after-check');
     const subscription = observed === undefined ? (inFlight?.known ?? null) : observed;
     return {
         endpoint: subscription?.endpoint,

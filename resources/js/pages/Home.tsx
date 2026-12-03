@@ -67,13 +67,14 @@ export default function Home(props: Props) {
 }
 
 function signOut() {
-    void leaveThisDevice().then(({ endpoint, forget }) =>
-        router.post('/logout', endpoint ? { endpoint } : {}, {
+    void leaveThisDevice().then((departure) => {
+        if (!departure) return;
+        router.post('/logout', departure.endpoint ? { endpoint: departure.endpoint } : {}, {
             viewTransition: screenChange('leave'),
-            onSuccess: forget,
+            onSuccess: departure.forget,
             onFinish: stayOnThisDevice,
-        }),
-    );
+        });
+    });
 }
 
 function HomeScreen({ name, email, connections, mcpUrl, clients, pushKey }: Props) {
