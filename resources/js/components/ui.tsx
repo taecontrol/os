@@ -260,7 +260,7 @@ export function CopyButton({ text, label = 'Copy', compact }: { text: string; la
                       ? 'Couldn’t copy. Select the text and copy it yourself.'
                       : `${label} ${text}`
             }
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-[15px] font-semibold text-neutral-900 ring-1 ring-black/[0.09] transition-colors duration-150 hover:bg-neutral-100 active:bg-neutral-200 dark:text-neutral-100 dark:ring-white/[0.1] dark:hover:bg-neutral-800 ${compact ? 'size-9' : 'h-9 min-w-[86px] px-3'} ${result === 'failed' ? caution : ''} ${focusRing}`}
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-lg text-[15px] font-semibold ring-1 ring-black/[0.09] transition-colors duration-150 hover:bg-neutral-100 active:bg-neutral-200 dark:ring-white/[0.1] dark:hover:bg-neutral-800 ${compact ? 'size-9' : 'h-9 min-w-[86px] px-3'} ${result === 'failed' ? caution : 'text-neutral-900 dark:text-neutral-100'} ${focusRing}`}
         >
             <Fade on={result ?? 'ready'} className="flex items-center gap-1.5">
                 {result === 'copied' ? <CheckIcon /> : result === 'failed' ? <WarningIcon /> : <CopyIcon />}
