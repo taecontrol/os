@@ -141,7 +141,7 @@ export function countsOf(list: Connection[]) {
     return { active, blocked, ended: list.length - active - blocked };
 }
 
-let checkShown: (() => void) | undefined;
+let rereadRestored: (() => void) | undefined;
 
 const navigationStartedAt = 0;
 let pageVisitStartedAt = navigationStartedAt;
@@ -152,8 +152,15 @@ router.on('start', (event) => {
 });
 
 router.on('navigate', (event) => {
-    if (event.detail.type === 'history' || event.detail.cached) checkShown?.();
+    if (event.detail.type === 'history' || event.detail.cached) rereadRestored?.();
 });
+
+function rereadWhenRestored(read: () => void) {
+    rereadRestored = read;
+    return () => {
+        if (rereadRestored === read) rereadRestored = undefined;
+    };
+}
 
 function readStartOf(props: object) {
     return rereadStartedAt.get(props) ?? pageVisitStartedAt;
@@ -217,13 +224,13 @@ export function useFreshConnections() {
         };
         const nextEnd = untilNextEnd(props.connections, props.checkedAt);
         if (nextEnd !== undefined) after(readStartOf(props) + nextEnd + settleDelay - performance.now());
-        checkShown = check;
+        const forget = rereadWhenRestored(check);
         document.addEventListener('visibilitychange', returned);
         window.addEventListener('pageshow', restored);
         return () => {
             shown = false;
             window.clearTimeout(timer);
-            if (checkShown === check) checkShown = undefined;
+            forget();
             document.removeEventListener('visibilitychange', returned);
             window.removeEventListener('pageshow', restored);
         };
