@@ -1,0 +1,177 @@
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::clients::Client;
+use crate::models::{AgentToken, Connection, Liveness};
+
+const TOKEN_PREFIX: &str = "os_at_";
+const TOKEN_LENGTH: usize = 43;
+
+#[derive(Clone, Debug)]
+pub struct Agent {
+    connection_id: i64,
+    user_id: i64,
+    client: Client,
+}
+
+pub enum Refusal {
+    Missing,
+    Invalid,
+    Unavailable(laravel::Error),
+}
+
+pub struct Approval {
+    pub client: Client,
+    pub name: String,
+    pub lifetime_days: i16,
+}
+
+pub struct Issued {
+    pub connection_id: i64,
+    pub token: String,
+    pub expires_at: Timestamp,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionRow {
+    id: i64,
+    name: String,
+    client: &'static str,
+    client_key: &'static str,
+    connected_at: Timestamp,
+    ends_at: Timestamp,
+    revoked_at: Option<Timestamp>,
+    liveness: Liveness,
+}
+
+impl ConnectionRow {
+    pub const fn liveness(&self) -> Liveness {
+        self.liveness
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Agent {
+    pub const fn connection_id(&self) -> i64 {
+        self.connection_id
+    }
+
+    pub const fn user_id(&self) -> i64 {
+        self.user_id
+    }
+
+    pub const fn client(&self) -> Client {
+        self.client
+    }
+}
+
+pub async fn authenticate(bearer: Option<&str>) -> Result<Agent, Refusal> {
+    let token = bearer.ok_or(Refusal::Missing)?;
+    let now = laravel::now().timestamp();
+
+    let connection = Connection::query()
+        .join(
+            "agent_tokens",
+            AgentToken::connection_id.eq(Connection::id) & AgentToken::user_id.eq(Connection::user_id),
+        )
+        .filter(AgentToken::hash.eq(fingerprint(token)))
+        .first()
+        .await
+        .map_err(Refusal::Unavailable)?
+        .ok_or(Refusal::Invalid)?;
+
+    if connection.liveness(now) != Liveness::Active {
+        return Err(Refusal::Invalid);
+    }
+
+    Ok(Agent {
+        connection_id: connection.id,
+        user_id: connection.user_id,
+        client: connection.client,
+    })
+}
+
+pub async fn connect(owner_id: i64, approval: Approval) -> laravel::Result<Issued> {
+    let expires_at = laravel::now()
+        .plus(i64::from(approval.lifetime_days).days())
+        .timestamp();
+    let token = format!("{TOKEN_PREFIX}{}", laravel::str::random(TOKEN_LENGTH));
+
+    let connection = create!(Connection {
+        user_id: owner_id,
+        client: approval.client,
+        name: approval.name,
+        expires_at: expires_at,
+    })
+    .await?;
+    create!(AgentToken {
+        user_id: owner_id,
+        connection_id: connection.id,
+        hash: fingerprint(&token),
+    })
+    .await?;
+
+    Ok(Issued {
+        connection_id: connection.id,
+        token,
+        expires_at,
+    })
+}
+
+pub async fn discard(issued: Issued) -> laravel::Result<()> {
+    Connection::query()
+        .filter(Connection::id.eq(issued.connection_id))
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+pub async fn revoke(owner_id: i64, connection_id: i64) -> laravel::Result<bool> {
+    let now = laravel::now().timestamp();
+    let owned = Connection::query().filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id));
+
+    update!(owned.clone().filter(Connection::revoked_at.is_null() & Connection::expires_at.gt(now)) {
+        revoked_at: now,
+    })
+    .await?;
+
+    owned.exists().await
+}
+
+pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<ConnectionRow>> {
+    let connections = Connection::query()
+        .filter(Connection::user_id.eq(owner_id))
+        .order_by(Connection::created_at.desc())
+        .order_by(Connection::id.desc())
+        .get()
+        .await?;
+
+    Ok(connections
+        .into_iter()
+        .map(|connection| ConnectionRow {
+            id: connection.id,
+            client: connection.client.name(),
+            client_key: connection.client.key(),
+            connected_at: connection.created_at,
+            ends_at: connection.expires_at,
+            revoked_at: connection.revoked_at,
+            liveness: connection.liveness(now),
+            name: connection.name,
+        })
+        .collect())
+}
+
+pub fn fingerprint(secret: &str) -> String {
+    Sha256::digest(secret)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}

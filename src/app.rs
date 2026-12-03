@@ -3,7 +3,7 @@ use laravel::validation::PasswordRule;
 use laravel::{Application, inertia, model};
 
 use crate::http::handlers::passwords;
-use crate::http::middleware::HandleInertiaRequests;
+use crate::http::middleware::{HandleInertiaRequests, guard_mcp_origin};
 use crate::models::User;
 use crate::routes;
 
@@ -21,10 +21,12 @@ pub fn configure() -> ApplicationBuilder {
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
+                .routes(routes::machine::routes)
                 .channels(routes::channels::routes)
                 .health("/up");
         })
         .with_middleware(|middleware, _| {
+            middleware.append(guard_mcp_origin);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });

@@ -23,6 +23,8 @@ laravel dev
 
 Open `http://localhost:8000` in your browser. `laravel dev` starts the Rust web server, queue worker, and Vite+ asset server together.
 
+No agent can connect until you allow its app. To connect Claude Code or Codex to your local installation, set `ALLOWED_CLIENTS=claude-code,codex` in `.env`, then add `http://localhost:8000/mcp` as an MCP server in the app. Each user finds the steps under Connect an agent in OS.
+
 ## Manage users
 
 OS sends no email. Create each user from the console, then hand them the link the command prints. The link lets them choose a password and works for 60 minutes:
@@ -75,8 +77,9 @@ Laravel Cloud sets `APP_KEY`, `DATABASE_URL`, and the listening host and port au
 
 ```sh
 APP_URL=https://your-installation.example.com
+ALLOWED_CLIENTS=claude-ai,claude-code,codex
 SESSION_DRIVER=database
 CACHE_STORE=database
 ```
 
-`APP_URL` makes set-password links point at your installation. Database sessions make signing out end the session on the server, and the database cache shares the login throttle across instances and restarts.
+`APP_URL` makes set-password links point at your installation, and agents connect to `<APP_URL>/mcp`, so it must be the exact public URL they reach. `ALLOWED_CLIENTS` lists the agent clients this installation accepts, from `claude-ai`, `claude-code`, and `codex`; left empty, no agent can connect. Database sessions make signing out end the session on the server, and the database cache shares the login throttle across instances and restarts.

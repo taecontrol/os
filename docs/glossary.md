@@ -14,7 +14,15 @@
 
 **Machine route**: a non-browser route for agents and OAuth clients, such as `/mcp` or OAuth token endpoints. Agents authenticate with their own credentials and cannot use user session cookies.
 
-**Connection**: a user-approved identity an agent uses to act in OS. It has a name, an expiry, a revocation state, and grants.
+**Connection**: a user-approved identity an agent uses to act in OS. It has a name, a client, an end the user chose at consent (7, 30, or 90 days), a revocation state, and grants. A connection is active while it is not revoked, its end has not passed, and its client is allowed; blocked while its client is not allowed; and ended once it is revoked or expired. An ended connection never works again.
+
+**Agent**: the verified identity of a request on a machine route: one active connection of one user. An agent is never a user and cannot use a user's session.
+
+**Client catalog**: the MCP clients OS knows (claude.ai, Claude Code, and Codex), each pinned in code with its client ID and the callbacks it may return to.
+
+**Allowed clients**: the catalog clients the operator lets connect to an installation, set in `ALLOWED_CLIENTS`. The default is none. Removing a client blocks its existing connections until it is allowed again.
+
+**Consent page**: the page where a signed-in user approves or denies a client's request to connect, and names the connection and chooses how long it lasts.
 
 **Grant**: the user's choice of `allow`, `ask`, or `deny` for one connection, capability, and scope. Without a grant, the gate denies the attempt.
 

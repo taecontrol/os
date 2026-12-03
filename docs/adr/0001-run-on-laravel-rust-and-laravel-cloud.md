@@ -5,7 +5,7 @@ Status: Accepted
 
 ## Context
 
-OS is a public, single-owner application that gives one owner's AI agents tools to act on areas the owner cares about, such as memory, secrets, and Google accounts, while keeping the owner in control from a mobile-first PWA. Anyone must be able to install OS for themselves without multi-tenancy and without installation-specific values in code.
+OS is a public application that gives its users' AI agents tools to act on areas each user cares about, such as memory, secrets, and Google accounts, while keeping each user in control from a mobile-first PWA. An installation serves several users ([ADR-0002](0002-native-laravel-rust-user-auth.md)). Anyone must be able to install OS for themselves without installation-specific values in code.
 
 An earlier four-day prototype ran on Cloudflare Workers with TypeScript and Effect (preserved at the git tag `archive/cloudflare-ts`). On 2026-12-01, with no external users, no modules built, and no real data migrated from Nook or google-accounts-mcp, the owner chose to reset OS onto Laravel for Rust (`0.x` beta) and Laravel Cloud to evaluate the full Laravel Rust and Laravel Cloud stack from the ground up.
 
