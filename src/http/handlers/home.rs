@@ -1,14 +1,15 @@
 use laravel::auth::Authenticated;
+use laravel::container::Inject;
 use laravel::inertia::{self, Page, props};
 
 use crate::agents;
 use crate::clients::Client;
 use crate::models::User;
 use crate::oauth;
-use crate::push;
+use crate::push::PushKey;
 
 #[laravel::auth::page(home)]
-pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+pub async fn show(Authenticated(user): Authenticated<User>, push_key: Inject<PushKey>) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
 
     Ok(inertia::render(
@@ -21,7 +22,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             checkedAt => now,
             mcpUrl => oauth::resource(),
             clients => Client::catalog(),
-            pushKey => push::public_key(),
+            pushKey => push_key.public(),
         },
     ))
 }

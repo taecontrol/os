@@ -2,6 +2,8 @@ use base64::Engine;
 use base64::alphabet::URL_SAFE;
 use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, URL_SAFE_NO_PAD};
+use laravel::config::Section;
+use laravel::container::singleton;
 use laravel::db::{self, values};
 use laravel::model::update;
 use ring::agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral};
@@ -34,10 +36,25 @@ pub fn new_private_key() -> laravel::Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(document.as_ref()))
 }
 
-pub fn public_key() -> Option<String> {
-    let config = laravel::config();
-    let configured = config.section::<Push>().private_key.as_deref().map(str::trim);
-    let Some(encoded) = configured.filter(|encoded| !encoded.is_empty()) else {
+pub struct PushKey {
+    public: Option<String>,
+}
+
+impl PushKey {
+    pub fn public(&self) -> Option<&str> {
+        self.public.as_deref()
+    }
+}
+
+#[singleton]
+async fn push_key(push: Section<Push>) -> laravel::Result<PushKey> {
+    Ok(PushKey {
+        public: public_key(push.private_key.as_deref()),
+    })
+}
+
+fn public_key(configured: Option<&str>) -> Option<String> {
+    let Some(encoded) = configured.map(str::trim).filter(|encoded| !encoded.is_empty()) else {
         tracing::warn!("Notifications are not set up: {KEY_SETTING} is not set.");
         return None;
     };
