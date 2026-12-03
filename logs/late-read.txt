@@ -1,0 +1,172 @@
+# After the fix (b557f13)
+## Prefetched visit: hover All connections on Home, open it; its background reread is held while Review laptop is revoked
+  +0.12s -> GET /connections [prefetch]
+  +0.12s <- 200 /connections
+  +0.12s ok GET /connections body complete
+  +0.64s -- hovered All connections for 600 ms; clicking
+  +0.67s -- [17:00:46.092 UTC] Connections shown from the prefetch cache
+  +0.73s -- held: 17:00:46.119 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 903 body bytes; sending headers and 451 bytes, holding the rest
+  +0.73s -> GET /connections [inertia]
+  +0.73s <- 200 /connections
+  +1.81s -- [17:00:47.234 UTC] confirming Revoke
+  +1.83s -> POST /connections/49/revocation [inertia]
+  +1.84s <- 302 /connections/49/revocation
+  +1.84s ok POST /connections/49/revocation body complete
+  +1.84s -> GET /connections [redirect]
+  +1.85s <- 200 /connections
+  +1.85s ok GET /connections body complete
+  +1.85s xx GET /connections failed: net::ERR_ABORTED
+  +2.29s -- [17:00:47.701 UTC] detail before release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+  +5.32s -- [17:00:50.731 UTC] detail 3 s after release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+ +14.35s -- [17:00:59.765 UTC] detail 12 s after release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+ +14.35s -- database: [('Work desktop', 0), ('Review laptop', 1)]
+ +14.35s -- POST requests from the page: 1
+  proxy timeline:
+    17:00:45.426 UTC proxy: armed reload
+    17:00:46.114 UTC proxy: holding the response to GET /connections (reload)
+    17:00:46.119 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 903 body bytes; sending headers and 451 bytes, holding the rest
+    17:00:47.269 UTC proxy: browser closed the held GET /connections before its release
+    17:00:47.730 UTC proxy: release reload
+    17:00:47.731 UTC proxy: release came for GET /connections; nothing left to deliver
+
+## Foreground read in flight: the page returns to the foreground, its reread is held, and Review laptop is revoked
+  +0.88s -- [17:01:02.786 UTC] page returns to the foreground
+  +0.89s -> GET /connections [inertia]
+  +0.94s -- held: 17:01:02.792 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 903 body bytes; sending headers and 451 bytes, holding the rest
+  +0.94s -- [17:01:02.842 UTC] confirming Revoke
+  +0.94s <- 200 /connections
+  +0.96s -> POST /connections/51/revocation [inertia]
+  +0.97s <- 302 /connections/51/revocation
+  +0.97s ok POST /connections/51/revocation body complete
+  +0.97s -> GET /connections [redirect]
+  +0.98s <- 200 /connections
+  +0.98s ok GET /connections body complete
+  +0.98s xx GET /connections failed: net::ERR_ABORTED
+  +1.42s -- [17:01:03.316 UTC] detail before release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+  +4.47s -- [17:01:06.370 UTC] detail 3 s after release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+ +13.52s -- [17:01:15.421 UTC] detail 12 s after release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+ +13.52s -- database: [('Work desktop', 0), ('Review laptop', 1)]
+ +13.52s -- POST requests from the page: 1
+  proxy timeline:
+    17:01:02.785 UTC proxy: armed reload
+    17:01:02.789 UTC proxy: holding the response to GET /connections (reload)
+    17:01:02.792 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 903 body bytes; sending headers and 451 bytes, holding the rest
+    17:01:02.883 UTC proxy: browser closed the held GET /connections before its release
+    17:01:03.369 UTC proxy: release reload
+    17:01:03.369 UTC proxy: release came for GET /connections; nothing left to deliver
+
+## Read started during the revocation: the POST is held before OS sees it, a foreground reread reads the rows and its response is held, then the POST goes through
+  +0.88s -- [17:01:18.201 UTC] confirming Revoke; the POST is held at the proxy
+  +0.89s -> POST /connections/53/revocation [inertia]
+  +0.90s -- [17:01:18.213 UTC] page returns to the foreground
+  +0.90s -> GET /connections [inertia]
+  +0.95s -- held: 17:01:18.219 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 903 body bytes; sending headers and 451 bytes, holding the rest
+  +0.95s <- 200 /connections
+  +0.96s <- 302 /connections/53/revocation
+  +0.96s ok POST /connections/53/revocation body complete
+  +0.96s -> GET /connections [redirect]
+  +0.96s <- 200 /connections
+  +0.96s ok GET /connections body complete
+  +0.96s xx GET /connections failed: net::ERR_ABORTED
+  +1.41s -- [17:01:18.721 UTC] detail before release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+  +4.46s -- [17:01:21.770 UTC] detail 3 s after release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+ +13.51s -- [17:01:30.825 UTC] detail 12 s after release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+ +13.51s -- database: [('Work desktop', 0), ('Review laptop', 1)]
+ +13.51s -- POST requests from the page: 1
+  proxy timeline:
+    17:01:18.201 UTC proxy: armed post
+    17:01:18.212 UTC proxy: holding the request POST /connections/53/revocation (post)
+    17:01:18.213 UTC proxy: armed reload
+    17:01:18.215 UTC proxy: holding the response to GET /connections (reload)
+    17:01:18.219 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 903 body bytes; sending headers and 451 bytes, holding the rest
+    17:01:18.267 UTC proxy: release post
+    17:01:18.267 UTC proxy: forwarding POST /connections/53/revocation
+    17:01:18.281 UTC proxy: browser closed the held GET /connections before its release
+    17:01:18.768 UTC proxy: release reload
+    17:01:18.768 UTC proxy: release came for GET /connections; nothing left to deliver
+
+
+# Before the fix (0afa6df)
+## Prefetched visit: hover All connections on Home, open it; its background reread is held while Review laptop is revoked
+  +0.11s -> GET /connections [prefetch]
+  +0.11s <- 200 /connections
+  +0.11s ok GET /connections body complete
+  +0.63s -- hovered All connections for 600 ms; clicking
+  +0.67s -- [16:46:41.827 UTC] Connections shown from the prefetch cache
+  +0.72s -- held: 16:46:41.852 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 900 body bytes; sending headers and 450 bytes, holding the rest
+  +0.72s -> GET /connections [inertia]
+  +0.72s <- 200 /connections
+  +1.81s -- [16:46:42.967 UTC] confirming Revoke
+  +1.82s -> POST /connections/3/revocation [inertia]
+  +1.83s <- 302 /connections/3/revocation
+  +1.83s ok POST /connections/3/revocation body complete
+  +1.83s -> GET /connections [redirect]
+  +1.84s <- 200 /connections
+  +1.84s ok GET /connections body complete
+  +2.28s -- [16:46:43.434 UTC] detail before release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+  +2.32s ok GET /connections body complete
+  +5.32s -- [16:46:46.480 UTC] detail 3 s after release: Active | Cx Review laptop Codex Active Connected Dec 3, 2026 today Ends Dec 10, 2026 in 7 days Revoke connection Done
+ +14.36s -- [16:46:55.516 UTC] detail 12 s after release: Active | Cx Review laptop Codex Active Connected Dec 3, 2026 today Ends Dec 10, 2026 in 7 days Revoke connection Done
+ +14.36s -- database: [('Work desktop', 0), ('Review laptop', 1)]
+ +14.36s -- POST requests from the page: 1
+  proxy timeline:
+    16:46:41.167 UTC proxy: armed reload
+    16:46:41.848 UTC proxy: holding the response to GET /connections (reload)
+    16:46:41.852 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 900 body bytes; sending headers and 450 bytes, holding the rest
+    16:46:43.479 UTC proxy: release reload
+    16:46:43.479 UTC proxy: released the rest of GET /connections
+
+## Foreground read in flight: the page returns to the foreground, its reread is held, and Review laptop is revoked
+  +0.89s -- [16:46:58.506 UTC] page returns to the foreground
+  +0.89s -> GET /connections [inertia]
+  +0.94s -- held: 16:46:58.513 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 901 body bytes; sending headers and 450 bytes, holding the rest
+  +0.94s -- [16:46:58.561 UTC] confirming Revoke
+  +0.94s <- 200 /connections
+  +0.96s -> POST /connections/5/revocation [inertia]
+  +0.97s <- 302 /connections/5/revocation
+  +0.97s ok POST /connections/5/revocation body complete
+  +0.97s -> GET /connections [redirect]
+  +0.98s <- 200 /connections
+  +0.98s ok GET /connections body complete
+  +1.42s -- [16:46:59.036 UTC] detail before release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+  +1.47s ok GET /connections body complete
+  +4.47s -- [16:47:02.086 UTC] detail 3 s after release: Active | Cx Review laptop Codex Active Connected Dec 3, 2026 today Ends Dec 10, 2026 in 7 days Revoke connection Done
+ +13.52s -- [16:47:11.135 UTC] detail 12 s after release: Active | Cx Review laptop Codex Active Connected Dec 3, 2026 today Ends Dec 10, 2026 in 7 days Revoke connection Done
+ +13.52s -- database: [('Work desktop', 0), ('Review laptop', 1)]
+ +13.52s -- POST requests from the page: 1
+  proxy timeline:
+    16:46:58.505 UTC proxy: armed reload
+    16:46:58.508 UTC proxy: holding the response to GET /connections (reload)
+    16:46:58.513 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 901 body bytes; sending headers and 450 bytes, holding the rest
+    16:46:59.085 UTC proxy: release reload
+    16:46:59.085 UTC proxy: released the rest of GET /connections
+
+## Read started during the revocation: the POST is held before OS sees it, a foreground reread reads the rows and its response is held, then the POST goes through
+  +0.88s -- [16:47:13.903 UTC] confirming Revoke; the POST is held at the proxy
+  +0.92s -> POST /connections/7/revocation [inertia]
+  +0.93s -- [16:47:13.949 UTC] page returns to the foreground
+  +0.93s -> GET /connections [inertia]
+  +0.98s -- held: 16:47:13.955 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 899 body bytes; sending headers and 449 bytes, holding the rest
+  +0.98s <- 200 /connections
+  +0.99s <- 302 /connections/7/revocation
+  +0.99s ok POST /connections/7/revocation body complete
+  +0.99s -> GET /connections [redirect]
+  +0.99s <- 200 /connections
+  +0.99s ok GET /connections body complete
+  +1.44s -- [16:47:14.458 UTC] detail before release: Revoked | Cx Review laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+  +1.48s ok GET /connections body complete
+  +4.48s -- [16:47:17.503 UTC] detail 3 s after release: Active | Cx Review laptop Codex Active Connected Dec 3, 2026 today Ends Dec 10, 2026 in 7 days Revoke connection Done
+ +13.54s -- [16:47:26.557 UTC] detail 12 s after release: Active | Cx Review laptop Codex Active Connected Dec 3, 2026 today Ends Dec 10, 2026 in 7 days Revoke connection Done
+ +13.54s -- database: [('Work desktop', 0), ('Review laptop', 1)]
+ +13.54s -- POST requests from the page: 1
+  proxy timeline:
+    16:47:13.902 UTC proxy: armed post
+    16:47:13.947 UTC proxy: holding the request POST /connections/7/revocation (post)
+    16:47:13.949 UTC proxy: armed reload
+    16:47:13.951 UTC proxy: holding the response to GET /connections (reload)
+    16:47:13.955 UTC proxy: server answered GET /connections: HTTP/1.1 200 OK, 899 body bytes; sending headers and 449 bytes, holding the rest
+    16:47:14.004 UTC proxy: release post
+    16:47:14.004 UTC proxy: forwarding POST /connections/7/revocation
+    16:47:14.500 UTC proxy: release reload
+    16:47:14.500 UTC proxy: released the rest of GET /connections
+

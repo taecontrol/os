@@ -1,0 +1,120 @@
+## A. Revoke on Home, then browser Back to Connections
+  +0.00s -> GET /login [document]
+  +0.01s <- 200 /login
+  +0.14s -> POST /login [inertia]
+  +0.56s <- 302 /login
+  +0.56s -> GET / [redirect]
+  +0.57s <- 200 /
+  +0.62s -> GET /connections [document]
+  +0.62s <- 200 /connections
+  +0.71s -- Connections: OS Connect an agent Connections ACTIVE 1 Cx Work laptop Codex · Ends in 7 days
+  +0.79s -> GET / [prefetch]
+  +0.80s <- 200 /
+  +0.82s -> GET / [inertia]
+  +0.83s <- 200 /
+  +2.04s -> POST /connections/54/revocation [inertia]
+  +2.05s <- 302 /connections/54/revocation
+  +2.05s -> GET / [redirect]
+  +2.06s <- 200 /
+  +2.07s -- Home sheet after revoke: Cx Work laptop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+  +2.76s -- browser Back
+  +2.76s -> GET /connections [inertia]
+  +2.77s <- 200 /connections
+  +2.79s -- Connections after Back: OS Connect an agent Connections No active connections No agent can reach your OS right now. ENDED 1 Cx Work laptop Codex · Revoked today Ended connections can’t be used again. To reconnect an app, start from that app.
+  +3.29s -- Connections settled: OS Connect an agent Connections No active connections No agent can reach your OS right now. ENDED 1 Cx Work laptop Codex · Revoked today Ended connections can’t be used again. To reconnect an app, start from that app.
+
+## B. Home, All connections, revoke there, then browser Back to Home
+  +0.00s -> GET /login [document]
+  +0.01s <- 200 /login
+  +0.14s -> POST /login [inertia]
+  +0.56s <- 302 /login
+  +0.56s -> GET / [redirect]
+  +0.56s <- 200 /
+  +0.64s -- Home: OS AR Ana Ruiz ana@example.com CONNECTIONS Cx Home desktop Codex · Ends in 30 days All connections 1 active Connect an agent Sign out
+  +0.99s -> GET /connections [prefetch]
+  +1.00s <- 200 /connections
+  +1.05s -> GET /connections [inertia]
+  +1.06s <- 200 /connections
+  +2.32s -> POST /connections/55/revocation [inertia]
+  +2.33s <- 302 /connections/55/revocation
+  +2.33s -> GET /connections [redirect]
+  +2.34s <- 200 /connections
+  +2.35s -- Connections sheet after revoke: Cx Home desktop Codex Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Codex. Done
+  +2.99s -- browser Back
+  +3.00s -> GET / [inertia]
+  +3.00s <- 200 /
+  +3.02s -- Home after Back: OS AR Ana Ruiz ana@example.com CONNECTIONS Cx Home desktop Codex · Revoked today All connections None active · 1 ended Connect an agent Sign out
+  +3.52s -- Home settled: OS AR Ana Ruiz ana@example.com CONNECTIONS No active connections No agent can reach your OS right now. Cx Home desktop Codex · Revoked today All connections None active · 1 ended Connect an agent Sign out
+
+## C. Open the guide, let a connection expire there, then browser Back to Home and to Connections
+  +0.00s -> GET /login [document]
+  +0.01s <- 200 /login
+  +0.14s -> POST /login [inertia]
+  +0.56s <- 302 /login
+  +0.56s -> GET / [redirect]
+  +0.56s <- 200 /
+  +0.64s -- home before: OS AR Ana Ruiz ana@example.com CONNECTIONS Cx Expiring laptop Codex · Ends today All connections 1 active Connect an agent Sign out
+  +0.99s -> GET /connections [prefetch]
+  +1.00s <- 200 /connections
+  +1.02s -> GET /connect [prefetch]
+  +1.03s <- 200 /connect
+  +1.03s -- on the guide; waiting for the end to pass
+  +1.06s -> GET /connect [inertia]
+  +1.06s <- 200 /connect
+ +18.05s -- browser Back
+ +18.05s -> GET / [inertia]
+ +18.06s <- 200 /
+ +18.07s -- home after Back: OS AR Ana Ruiz ana@example.com CONNECTIONS Cx Expiring laptop Codex · Expired today All connections None active · 1 ended Connect an agent Sign out
+ +18.43s -> GET /connections [prefetch]
+ +18.43s <- 200 /connections
+
+  +0.00s -> GET /login [document]
+  +0.01s <- 200 /login
+  +0.14s -> POST /login [inertia]
+  +0.56s <- 302 /login
+  +0.56s -> GET / [redirect]
+  +0.56s <- 200 /
+  +0.62s -> GET /connections [document]
+  +0.62s <- 200 /connections
+  +0.70s -- connections before: OS Connect an agent Connections ACTIVE 1 Cx Expiring laptop Codex · Ends today
+  +0.74s -> GET /connect?from=connections [prefetch]
+  +0.75s <- 200 /connect
+  +0.75s -- on the guide; waiting for the end to pass
+  +0.77s -> GET /connect?from=connections [inertia]
+  +0.78s <- 200 /connect
+ +17.76s -- browser Back
+ +17.77s -> GET /connections [inertia]
+ +17.77s <- 200 /connections
+ +17.78s -- connections after Back: OS Connect an agent Connections No active connections No agent can reach your OS right now. ENDED 1 Cx Expiring laptop Codex · Expired today Ended connections can’t be used again. To reconnect an app, start from that app.
+ +18.14s -> GET /connect?from=connections [prefetch]
+ +18.15s <- 200 /connect
+
+## D. Account switch in another tab while Ana's Home has a connection's detail open
+  +0.00s -> GET /login [document]
+  +0.01s <- 200 /login
+  +0.13s -> POST /login [inertia]
+  +0.55s <- 302 /login
+  +0.55s -> GET / [redirect]
+  +0.56s <- 200 /
+  +0.98s -> GET /connections [prefetch]
+  +0.99s <- 200 /connections
+  +1.03s -- tab 1 (home) with Ana's detail open: OS AR Ana Ruiz ana@example.com CONNECTIONS Cx Ana's laptop Codex · Ends in 30 days All connections 1 active Connect an agent Sign out Cx Ana's laptop Codex Active Connected Dec 3, 2026 today Ends Jan 2, 2027 in 30 days Revoke connection Done | sheet: Cx Ana's laptop Codex Active Connected Dec 3, 2026 today Ends Jan 2, 2027 in 30 days Revoke connection Done
+  +1.76s -- tab 2 signed out and signed in as Bea: BR Bea Ruiz bea@example.com
+  +1.78s -> GET / [inertia]
+  +1.78s <- 200 /
+  +2.50s -- tab 1 after returning to the foreground: OS BR Bea Ruiz bea@example.com CONNECTIONS Cx Bea's tablet Codex · Ends in 90 days CC Bea's workstation Claude Code · Ends in 7 days All connections 2 active Connect an agent Sign out | sheet: <no dialog>
+
+  +0.00s -> GET /login [document]
+  +0.01s <- 200 /login
+  +0.14s -> POST /login [inertia]
+  +0.55s <- 302 /login
+  +0.55s -> GET / [redirect]
+  +0.56s <- 200 /
+  +0.61s -> GET /connections [document]
+  +0.62s <- 200 /connections
+  +0.75s -- tab 1 (connections) with Ana's detail open: OS Connect an agent Connections ACTIVE 1 Cx Ana's laptop Codex · Ends in 30 days Cx Ana's laptop Codex Active Connected Dec 3, 2026 today Ends Jan 2, 2027 in 30 days Revoke connection Done | sheet: Cx Ana's laptop Codex Active Connected Dec 3, 2026 today Ends Jan 2, 2027 in 30 days Revoke connection Done
+  +1.49s -- tab 2 signed out and signed in as Bea: BR Bea Ruiz bea@example.com
+  +1.51s -> GET /connections [inertia]
+  +1.51s <- 200 /connections
+  +2.22s -- tab 1 after returning to the foreground: OS Connect an agent Connections ACTIVE 2 Cx Bea's tablet Codex · Ends in 90 days CC Bea's workstation Claude Code · Ends in 7 days | sheet: <no dialog>
+

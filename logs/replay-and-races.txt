@@ -1,0 +1,16 @@
+## E11 repeat on PostgreSQL (uniq -c of 15 runs)
+     15 5/5 checks passed
+
+## E11 race on SQLite: two valid exchanges of one code at once
+15x statuses=[200, 400] winner_token_after=401 rows=1 unrevoked=0
+
+## E25 race on SQLite: user:delete --force while the user's code is exchanged
+2x token issued, then 401; rows left (connections, tokens, codes)=(0, 0, 0); delete exit=0
+10x invalid_grant; rows left (connections, tokens, codes)=(0, 0, 0); delete exit=0
+
+## E11 race on PostgreSQL: two valid exchanges of one code at once
+15x statuses=[200, 400] winner_token_after=401 rows=1 unrevoked=0
+
+## E25 race on PostgreSQL: user:delete --force while the user's code is exchanged
+4x token issued, then 401; rows left (connections, tokens, codes)=(0, 0, 0); delete exit=0
+20x invalid_grant; rows left (connections, tokens, codes)=(0, 0, 0); delete exit=0

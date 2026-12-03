@@ -1,0 +1,75 @@
+# Expiry while the page stays open (b557f13)
+## device clock 60 s ahead: connection ends 25 s after the page opens, detail sheet open
+ -25.00s -> GET /connections [document]
+ -24.99s <- 200 /connections
+ -24.91s -- device clock reads 2026-12-03T16:54:33.732Z (server end at 16:53:58Z); times are relative to the server end
+ -24.84s -- sheet: Active, Revoke button shown
+  +1.00s -> GET /connections [inertia]
+  +1.00s <- 200 /connections
+  +3.01s -- 3 s after the end, sheet: Expired, no Revoke button
+  +4.53s -- list: OS Connect an agent Connections No active connections No agent can reach your OS right now. ENDED 1 Cx Skewed laptop Codex · Expired today Ended connections can’t be used again. To reconnect an app, start from that app.
+  +4.56s -- /mcp with its token: n/a (fixture end); server liveness: True
+
+## device clock 60 s behind: connection ends 25 s after the page opens, detail sheet open
+ -25.00s -> GET /connections [document]
+ -24.99s <- 200 /connections
+ -24.91s -- device clock reads 2026-12-03T16:53:03.973Z (server end at 16:54:28Z); times are relative to the server end
+ -24.85s -- sheet: Active, Revoke button shown
+  +1.00s -> GET /connections [inertia]
+  +1.00s <- 200 /connections
+  +3.01s -- 3 s after the end, sheet: Expired, no Revoke button
+  +4.54s -- list: OS Connect an agent Connections No active connections No agent can reach your OS right now. ENDED 1 Cx Skewed laptop Codex · Expired today Ended connections can’t be used again. To reconnect an app, start from that app.
+  +4.58s -- /mcp with its token: n/a (fixture end); server liveness: True
+
+## Service recovery: the server is down when the deadline check runs, detail sheet stays open
+ -12.00s -> GET /connections [document]
+ -11.99s <- 200 /connections
+ -11.86s -- sheet: Active, Revoke button shown
+  -1.97s -- server stopped
+  +1.00s -> GET /connections [inertia]
+  +1.00s xx GET /connections failed: net::ERR_CONNECTION_REFUSED
+  +3.01s -- 3 s after the end, server down, sheet: Active, Revoke button shown
+  +3.31s -- server serving again
+  +6.00s -> GET /connections [inertia]
+  +6.01s <- 200 /connections
+  +6.02s -- sheet: Expired, no Revoke button
+
+## Long lifetimes: a 90-day connection schedules no early check
+  +0.00s -> GET /connections [document]
+  +0.01s <- 200 /connections
+ +10.08s -- reads of /connections in the 10 s after load: 0
+
+
+## Delayed first document: the server answers 2 s before the end; the response is held 4 s and arrives 2 s after it
+  -2.00s -> GET /connections [document]
+  -1.98s -- server answered the document; holding it until 2 s after the end
+  +2.01s <- 200 /connections
+  +2.07s -> GET /connections [inertia]
+  +2.07s <- 200 /connections
+  +2.08s -- page shown, row: Cx Slow link laptop Codex · Expired today
+  +2.09s -- row: Cx Slow link laptop Codex · Expired today
+   first outbound check 0.06 s after the held document arrived; Expired shown 2.09 s after the end
+
+## Delayed foreground read: the page returns to the foreground 12 s before the end; the server answers active and the response is held until 1 s after the end
+ -20.00s -> GET /connections [document]
+ -19.99s <- 200 /connections
+ -19.96s -- page shown, row: Cx Review laptop Codex · Ends today
+ -11.99s -- page returns to the foreground
+ -11.99s -> GET /connections [inertia]
+ -11.98s -- server answered the foreground read; holding it until 1 s after the end
+  +1.00s <- 200 /connections
+  +1.01s -> GET /connections [inertia]
+  +1.01s <- 200 /connections
+  +1.34s -- held response applied, row: Cx Review laptop Codex · Expired today
+  +1.34s -- row: Cx Review laptop Codex · Expired today
+   first outbound check 0.01 s after the held response arrived; Expired shown 1.34 s after the end
+
+
+# Server side: token after the end
+connection 67 (7 days) moved to end at 13:36:34 UTC; /mcp now -> 200
+13:36:16 before: Cx Codex on the CI runner Codex · Ends today
+13:36:42 after: Cx Codex on the CI runner Codex · Expired today
+full page navigations while waiting: 1
+server reads while waiting:
+13:36:35 GET /connections inertia=true partial=connections
+after the end: /mcp -> 401 Bearer resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp", error="invalid_token"

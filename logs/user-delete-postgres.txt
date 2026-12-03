@@ -1,0 +1,38 @@
+PASS E25 setup: Ana owns connections, tokens, and a pending code  [{'connections': 2, 'agent_tokens': 2, 'authorization_codes': 3}]
+PASS E25 setup: Ana's and Bea's agents reach /mcp
+PASS E25 user:delete exits 0  [Deleted `ana@example.com`.
+]
+PASS E25 Ana's connections, tokens, and codes are gone  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 Ana's agents get 401 invalid_token  [401 401]
+PASS E25 Ana's pending code gets invalid_grant  [400 {"error":"invalid_grant"}]
+PASS E25 Bea's agent still reaches /mcp
+PASS E25 Bea's connections are untouched  [2 -> 2]
+PASS E25 a new Ana sees no connections  [old id 3, new id 28]
+PASS E25 old tokens still get 401 for the new Ana
+CLI lookup-and-exit about 42 ms
+PASS E25 race 0 (exchange 0 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 1 (exchange 10 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 2 (exchange 21 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 3 (exchange 31 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 4 (exchange 42 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 5 (exchange 52 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 6 (exchange 0 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 7 (exchange 10 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 8 (exchange 21 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 9 (exchange 31 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 10 (exchange 42 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 11 (exchange 52 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 12 (exchange 0 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 13 (exchange 10 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 14 (exchange 21 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 15 (exchange 31 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 16 (exchange 42 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 17 (exchange 52 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 18 (exchange 0 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 19 (exchange 10 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 20 (exchange 21 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 21 (exchange 31 ms after delete starts): token issued, then removed, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 22 (exchange 42 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+PASS E25 race 23 (exchange 52 ms after delete starts): invalid_grant, nothing left  [{'connections': 0, 'agent_tokens': 0, 'authorization_codes': 0}]
+race outcomes: {'token issued, then removed': 15, 'invalid_grant': 9}
+34/34 passed

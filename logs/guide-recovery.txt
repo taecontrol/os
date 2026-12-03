@@ -1,0 +1,55 @@
+# After the fix (b557f13)
+## Guide from Connections with only Codex allowed; Back; OS stops; Forward; OS returns with no apps allowed
+  up on 8130 (ALLOWED_CLIENTS=codex, APP_URL=http://localhost:8130)
+  +0.02s -> GET /connect?from=connections [prefetch]
+  +0.03s <- 200 /connect
+  +0.05s -> GET /connect?from=connections [inertia]
+  +0.06s <- 200 /connect
+  +0.62s -- guide: commands shown: ['codex mcp add os', 'codex mcp login os']; Codex row: In a terminal on your computer
+  +0.66s -> GET /connections [inertia]
+  +0.66s <- 200 /connections
+  +1.50s -- Back on Connections; stopped 8130
+  +1.51s -> GET /connect?from=connections [inertia]
+  +1.51s xx GET /connect failed: net::ERR_CONNECTION_REFUSED
+  +2.51s -- Forward while OS is down: commands shown: ['codex mcp add os', 'codex mcp login os']; notice “Couldn’t check for changes, so what you see may be out of date. OS keeps trying.” shown; Codex row: In a terminal on your computer
+  +2.61s -> GET /connections [prefetch]
+  +2.61s xx GET /connections failed: net::ERR_CONNECTION_REFUSED
+  +6.51s -> GET /connect?from=connections [inertia]
+  +6.51s xx GET /connect failed: net::ERR_CONNECTION_REFUSED
+  +9.57s -- 8 s after Forward, OS still down: commands shown: ['codex mcp add os', 'codex mcp login os']; notice “Couldn’t check for changes, so what you see may be out of date. OS keeps trying.” shown; Codex row: In a terminal on your computer
+  +9.84s -- up on 8130 (ALLOWED_CLIENTS=, APP_URL=http://localhost:8130)
+ +11.52s -> GET /connect?from=connections [inertia]
+ +11.52s <- 200 /connect
+ +15.84s -- 6 s after OS returned: commands shown: none; “No app can connect to this OS yet” shown; Codex row: Not allowed on this OS
+ +15.87s -- page returns to the foreground
+ +15.87s -> GET /connect?from=connections [inertia]
+ +15.87s <- 200 /connect
+ +17.38s -- after the foreground event: commands shown: none; “No app can connect to this OS yet” shown; Codex row: Not allowed on this OS
+ +17.38s -> GET /connect?from=connections [document]
+ +17.38s <- 200 /connect
+ +17.91s -- ordinary reload: commands shown: none; “No app can connect to this OS yet” shown; Codex row: Not allowed on this OS
+  up on 8130 (ALLOWED_CLIENTS=claude-ai,claude-code,codex, APP_URL=http://localhost:8130)
+
+# Before the fix (0afa6df)
+## Guide from Connections with only Codex allowed; Back; OS stops; Forward; OS returns with no apps allowed
+  up on 8130 (ALLOWED_CLIENTS=codex, APP_URL=http://localhost:8130)
+  +0.02s -> GET /connect?from=connections [prefetch]
+  +0.04s <- 200 /connect
+  +0.06s -> GET /connect?from=connections [inertia]
+  +0.06s <- 200 /connect
+  +0.63s -- guide: commands shown: ['codex mcp add os', 'codex mcp login os']; Codex row: In a terminal on your computer
+  +0.66s -> GET /connections [inertia]
+  +0.67s <- 200 /connections
+  +1.51s -- Back on Connections; stopped 8130
+  +1.52s -> GET /connect?from=connections [inertia]
+  +1.52s xx GET /connect failed: net::ERR_CONNECTION_REFUSED
+  +2.52s -- Forward while OS is down: commands shown: ['codex mcp add os', 'codex mcp login os']; Codex row: In a terminal on your computer
+  +9.55s -- 8 s after Forward, OS still down: commands shown: ['codex mcp add os', 'codex mcp login os']; Codex row: In a terminal on your computer
+  +9.81s -- up on 8130 (ALLOWED_CLIENTS=, APP_URL=http://localhost:8130)
+ +15.82s -- 6 s after OS returned: commands shown: ['codex mcp add os', 'codex mcp login os']; Codex row: In a terminal on your computer
+ +15.84s -- page returns to the foreground
+ +17.34s -- after the foreground event: commands shown: ['codex mcp add os', 'codex mcp login os']; Codex row: In a terminal on your computer
+ +17.35s -> GET /connect?from=connections [document]
+ +17.35s <- 200 /connect
+ +17.88s -- ordinary reload: commands shown: none; “No app can connect to this OS yet” shown; Codex row: Not allowed on this OS
+  up on 8130 (ALLOWED_CLIENTS=claude-ai,claude-code,codex, APP_URL=http://localhost:8130)

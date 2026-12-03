@@ -1,0 +1,24 @@
+## claude mcp list for two real Claude Code configs, before the revoke
+laptop1: os: http://localhost:8000/mcp (HTTP) - ✔ Connected
+laptop2: os: http://localhost:8000/mcp (HTTP) - ✔ Connected
+
+## Screen
+list: OS Connect an agent Connections ACTIVE 2 CC Claude Code Connected Dec 3 · Ends in 90 days CC Claude Code Connected Dec 3 · Ends in 90 days
+sheet for connection 63: CC Claude Code Claude Code Active Connected Dec 3, 2026 today Ends Mar 3, 2027 in 90 days Revoke connection Done
+confirm: Revoke “Claude Code”? Claude Code’s next request to OS will fail. To use it again, connect again from Claude Code. Cancel Revoke
+sheet after revoke: CC Claude Code Claude Code Revoked Connected Dec 3, 2026 today Revoked Dec 3, 2026 today This connection can’t be used again. To reconnect, start from Claude Code. Done
+list after: OS Connect an agent Connections ACTIVE 1 CC Claude Code Ends in 90 days ENDED 1 CC Claude Code Revoked today Ended connections can’t be used again. To reconnect an app, start from that app.
+POSTs: /login, /connections/63/revocation
+REVOKED_ID=63
+
+## claude mcp list after the revoke
+laptop1: os: http://localhost:8000/mcp (HTTP) - ✔ Connected
+laptop2: os: http://localhost:8000/mcp (HTTP) - ! Needs authentication
+
+## Logging proxy after the revoke (method, path, status, user agent, JSON-RPC method)
+10:34:21 POST /mcp 200 ua='claude-code/2.1.335 (t3-code, agent-sdk/' rpc=server/discover 
+10:34:21 POST /mcp 200 ua='claude-code/2.1.335 (t3-code, agent-sdk/' rpc=tools/list tools=0
+10:34:21 POST /mcp 401 ua='claude-code/2.1.335 (t3-code, agent-sdk/' rpc=server/discover 
+10:34:21 GET /.well-known/oauth-protected-resource/mcp 200 ua='claude-code/2.1.335 (t3-code, agent-sdk/'
+10:34:21 POST /mcp 401 ua='claude-code/2.1.335 (t3-code, agent-sdk/' rpc=server/discover 
+10:34:21 GET /.well-known/oauth-protected-resource/mcp 200 ua='claude-code/2.1.335 (t3-code, agent-sdk/'

@@ -1,0 +1,46 @@
+## Before lowering the pool wait (30 s default)
+closed port, tools/list: 503 in 30011 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+closed port, tools/call: 503 in 30008 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+closed port, no token: 401 in 5 ms; WWW-Authenticate='Bearer resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp"'; body='This request needs an active OS connection.'
+database up, tools/list: 200 in 7 ms; WWW-Authenticate=None; body='{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'
+--- docker stop os31-pg
+database stopped, tools/list: 503 in 8 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+database stopped, tools/call: 503 in 30008 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+database stopped, no token: 401 in 6 ms; WWW-Authenticate='Bearer resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp"'; body='This request needs an active OS connection.'
+
+## After: 5 s pool wait
+## Server pointed at a closed PostgreSQL port (127.0.0.1:55499)
+closed port, tools/list: 503 in 5007 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+closed port, tools/call: 503 in 5005 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+closed port, no token: 401 in 2 ms; WWW-Authenticate='Bearer resource_metadata="http://localhost:8102/.well-known/oauth-protected-resource/mcp"'; body='This request needs an active OS connection.'
+
+## Running server on PostgreSQL (port 8101), database paused, resumed, stopped, and started
+database up, tools/list: 200 in 5 ms; WWW-Authenticate=None; body='{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'
+--- docker pause os31-fix-pg
+database paused, tools/list: no response after 20002 ms
+database paused, tools/call: 503 in 5006 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+database paused, no token: 401 in 2 ms; WWW-Authenticate='Bearer resource_metadata="http://localhost:8101/.well-known/oauth-protected-resource/mcp"'; body='This request needs an active OS connection.'
+--- docker unpause os31-fix-pg
+database resumed, tools/list: 200 in 4 ms; WWW-Authenticate=None; body='{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'
+--- docker stop os31-fix-pg
+database stopped, tools/list: 503 in 3 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+database stopped, tools/call: 503 in 5006 ms; WWW-Authenticate=None; body='OS could not check this connection. Try again.'
+--- docker start os31-fix-pg
+database started again, tools/list: 200 in 10 ms; WWW-Authenticate=None; body='{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'
+database started again, second tools/list: 200 in 3 ms; WWW-Authenticate=None; body='{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}'
+
+Effective acquire_timeout per connection, read by calling the `database` config section from a temporary test (not committed)
+with no database variables, with DB_CONNECTION=postgres and a DATABASE_URL, and with DB_CONNECTION=sqlite and a DATABASE_URL.
+
+On 42e1ddc and later (6e41a89 shown):
+[] default="postgres" postgres: acquire_timeout=5s
+[] default="postgres" sqlite: acquire_timeout=5s
+[DB_CONNECTION=postgres, DATABASE_URL=postgres://…] default="postgres" postgres: acquire_timeout=5s
+[DB_CONNECTION=postgres, DATABASE_URL=postgres://…] default="postgres" sqlite: acquire_timeout=5s
+[DB_CONNECTION=sqlite, DATABASE_URL=sqlite:///tmp/elsewhere.sqlite?mode=rwc] default="sqlite" postgres: acquire_timeout=5s
+[DB_CONNECTION=sqlite, DATABASE_URL=sqlite:///tmp/elsewhere.sqlite?mode=rwc] default="sqlite" sqlite: acquire_timeout=5s
+test result: ok. 1 passed
+
+On b33f03b (before the change):
+[] default="postgres" postgres: acquire_timeout=30s
+test result: FAILED

@@ -1,0 +1,54 @@
+PASS E7 unknown client: status=400 component=oauth/Refused location=None
+PASS E7 claude.ai with foreign redirect: status=400 component=oauth/Refused location=None
+PASS E7 loopback client with wrong path: status=400
+PASS E7 loopback client with non-loopback host: status=400
+PASS E7 nothing created: rows before=(0, 0, 0) after=(0, 0, 0)
+PASS E9 no code_challenge: status=302 -> http://localhost:53120/callback [('error', 'invalid_request'), ('state', 'st-1'), ('iss', 'http://localhost:8000')]
+PASS E9 method plain: status=302 -> http://localhost:53120/callback [('error', 'invalid_request'), ('state', 'st-1'), ('iss', 'http://localhost:8000')]
+PASS E9 repeated code_challenge: status=302 -> http://localhost:53120/callback [('error', 'invalid_request'), ('state', 'st-1'), ('iss', 'http://localhost:8000')]
+PASS E9 no response_type: status=302 -> http://localhost:53120/callback [('error', 'invalid_request'), ('state', 'st-1'), ('iss', 'http://localhost:8000')]
+PASS E9 state sent twice, no challenge: status=302 -> http://localhost:53120/callback [('error', 'invalid_request'), ('iss', 'http://localhost:8000')]
+PASS E9 response_type=token: status=302 -> http://localhost:53120/callback [('error', 'unsupported_response_type'), ('state', 'st-1'), ('iss', 'http://localhost:8000')]
+PASS E9 repeated client_id: status=400 component=oauth/Refused
+PASS E9 repeated redirect_uri: status=400 component=oauth/Refused
+PASS E9a authorize resource missing: status=302 -> http://localhost:53120/callback [('error', 'invalid_target'), ('state', 'st-1'), ('iss', 'http://localhost:8000')]
+PASS E9a authorize resource wrong: status=302 -> http://localhost:53120/callback [('error', 'invalid_target'), ('state', 'st-1'), ('iss', 'http://localhost:8000')]
+PASS E9a authorize resource repeated, one wrong: status=302 -> http://localhost:53120/callback [('error', 'invalid_target'), ('state', 'st-1'), ('iss', 'http://localhost:8000')]
+PASS E9a authorize resource repeated, both right: status=200 component=oauth/Consent
+PASS E9a local refusal comes first: unknown client + no resource: status=400 location=None
+PASS E9a authorize created nothing: rows before=(0, 0, 0) after=(0, 0, 0)
+PASS E9a exchange resource missing: status=400 body={"error":"invalid_target"}
+PASS E9a exchange resource repeated, one wrong: status=400 body={"error":"invalid_target"}
+PASS E9a exchange created nothing: rows before=(0, 0, 1) after=(0, 0, 1)
+PASS E10 wrong verifier: status=400 body={"error":"invalid_grant"}
+PASS E10 another allowed client: status=400 body={"error":"invalid_grant"}
+PASS E10 unknown client: status=400 body={"error":"invalid_client"}
+PASS E10 nothing changed: rows before=(0, 0, 2) after=(0, 0, 2)
+PASS E10 the code still works once with the right verifier: status=200 body={"access_token":"os_at_<redacted>","token_type":"Bearer","expires_in":7776000}
+PASS E10 redeemed code, wrong verifier: status=400 body={"error":"invalid_grant"}
+PASS E10 the redeemed code's connection stays active: status=200 body={"jsonrpc":"2.0","id":1,"result":{"tools":[]}}
+PASS E11 replay answers invalid_grant: first=200 replay=400 body={"error":"invalid_grant"}
+PASS E11 the first token now gets 401: status=401 www-authenticate=Bearer resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp", error="invalid_token"
+PASS E11 the connection stays revoked after the error: connection 2 revoked=t
+PASS E11 two exchanges at once: one wins, one invalid_grant: statuses=[200, 400] loser={"error":"invalid_grant"}
+PASS E11 the race's connection is revoked and its token gets 401: token status=401; connections named Race (newest first)=[('4', 't')]; connections added=1
+PASS E12 expired code: status=400 body={"error":"invalid_grant"} rows before=(3, 3, 5) after=(3, 3, 5)
+PASS E14 no token: status=401 www-authenticate=Bearer resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp"
+PASS E14a POST, valid token, foreign Origin: status=403
+PASS E14a POST, no token, foreign Origin: status=403
+PASS E14a GET, foreign Origin: status=403
+PASS E14a DELETE, valid token, foreign Origin: status=403
+PASS E14a POST, valid token, same host other port: status=403
+PASS E14a GET without foreign Origin: status=405 allow=POST
+PASS E14a own Origin with valid token: status=200
+PASS E19 tools/call any name: status=200 body={"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool: send_notification"}}
+PASS E17 session cookie on /mcp: status=401 cookies sent=3
+PASS E17 bearer token on /connections: status=302 location=http://localhost:8000/login
+PASS E15 revoked token: revoke=302 then /mcp=401 Bearer resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp", error="invalid_token"
+PASS E15 unknown token answers the same: /mcp=401 Bearer resource_metadata="http://localhost:8000/.well-known/oauth-protected-resource/mcp", error="invalid_token"
+PASS E21 double revocation: two at once=302,302; again later=302; revoked_at stays True
+PASS E22 Bea revoking Ana's connection: bea revoke=404; ana's agent /mcp=200
+PASS E22 Bea's screen lists only hers: bea sees 0 connections: []
+PASS E26 cross-site revocation: revoke=419; agent still /mcp=200
+PASS E26 cross-site consent post: status=419 location=None rows unchanged=True
+53/53 checks passed
