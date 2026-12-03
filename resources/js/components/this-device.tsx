@@ -12,6 +12,7 @@ type Settled = 'off' | 'on' | 'blocked' | 'turn-on-failed' | `unknown-after-${Un
 type CardState = Busy | Settled;
 type Unsupported = 'not-set-up' | 'safari' | 'old-ios' | 'unavailable';
 type Answer = 'confirmed' | 'refused' | 'unanswered';
+type TurnOnFrom = 'off' | 'turn-on-failed' | 'unknown-after-turn-on';
 
 const requestTimeout = 10_000;
 const cleanupAttempts = 2;
@@ -224,7 +225,8 @@ async function freshSubscription(op: Operation, manager: PushManager, pushKey: s
     return op.wait(manager.subscribe(options).catch(() => null));
 }
 
-function turnOn(pushKey: string, retry: boolean) {
+function turnOn(pushKey: string, from: TurnOnFrom) {
+    const notSaved: Settled = from === 'unknown-after-turn-on' ? from : 'turn-on-failed';
     return (op: Operation): Promise<Settled> => {
         const prompt = Notification.permission === 'default' ? Notification.requestPermission() : null;
         return (async () => {
@@ -232,10 +234,10 @@ function turnOn(pushKey: string, retry: boolean) {
             if (permission === 'denied') return 'blocked';
             if (permission !== 'granted') return 'off';
             const manager = pushManager();
-            if (!manager) return 'turn-on-failed';
-            if (!retry || unsaved === null) {
+            if (!manager) return notSaved;
+            if (from === 'off' || unsaved === null) {
                 unsaved = await freshSubscription(op, manager, pushKey);
-                if (unsaved === null) return 'turn-on-failed';
+                if (unsaved === null) return notSaved;
             }
             op.known = unsaved;
             const { endpoint, keys } = unsaved.toJSON();
@@ -246,7 +248,7 @@ function turnOn(pushKey: string, retry: boolean) {
                 unsaved = null;
                 return 'on';
             }
-            return answer === 'refused' ? 'turn-on-failed' : 'unknown-after-turn-on';
+            return answer === 'refused' ? notSaved : 'unknown-after-turn-on';
         })();
     };
 }
@@ -329,7 +331,7 @@ const retryLabels: Partial<Record<CardState, string>> = {
 function retry(state: CardState, pushKey: string) {
     if (state === 'unknown-after-turn-off') run('turning-off', turnOff);
     else if (state === 'unknown-after-check') run('checking', check);
-    else run('turning-on', turnOn(pushKey, true));
+    else if (state === 'turn-on-failed' || state === 'unknown-after-turn-on') run('turning-on', turnOn(pushKey, state));
 }
 
 function useThisDevice(pushKey: string | null) {
@@ -387,7 +389,7 @@ export function ThisDevice({ pushKey }: { pushKey: string | null }) {
                             checked={state === 'on'}
                             onCheckedChange={() => {
                                 if (state === 'on') run('turning-off', turnOff);
-                                else if (pushKey !== null) run('turning-on', turnOn(pushKey, false));
+                                else if (pushKey !== null) run('turning-on', turnOn(pushKey, 'off'));
                             }}
                             aria-label={`Notifications on this ${device}`}
                             aria-describedby="device-status"
