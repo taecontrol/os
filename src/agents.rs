@@ -76,12 +76,12 @@ pub async fn authenticate(bearer: Option<&str>) -> Result<Agent, Refusal> {
     let token = bearer.ok_or(Refusal::Missing)?;
     let now = laravel::now().timestamp();
 
-    let found = AgentToken::first_where(AgentToken::hash.eq(fingerprint(token)))
-        .await
-        .map_err(Refusal::Unavailable)?
-        .ok_or(Refusal::Invalid)?;
     let connection = Connection::query()
-        .filter(Connection::id.eq(found.connection_id) & Connection::user_id.eq(found.user_id))
+        .join(
+            "agent_tokens",
+            AgentToken::connection_id.eq(Connection::id) & AgentToken::user_id.eq(Connection::user_id),
+        )
+        .filter(AgentToken::hash.eq(fingerprint(token)))
         .first()
         .await
         .map_err(Refusal::Unavailable)?
