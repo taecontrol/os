@@ -40,12 +40,20 @@ function run(next: Busy, operation: () => Promise<Settled>) {
     if (busy || leaving) return;
     busy = true;
     show(next);
-    running = operation()
+    running = started(operation)
         .catch((): Settled => interrupted[next])
         .then((settled) => {
             busy = false;
             show(settled);
         });
+}
+
+function started(operation: () => Promise<Settled>) {
+    try {
+        return operation();
+    } catch (error) {
+        return Promise.reject(error);
+    }
 }
 
 function pushManager() {

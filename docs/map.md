@@ -10,6 +10,7 @@ OS is a single Laravel for Rust application configured in `src/app.rs` and launc
 - HTTP layer: handlers in `src/http/handlers/`, middleware in `src/http/middleware/`.
 - Users and sign-in: `src/app.rs` registers the session guard and the password rule; the operator's user commands live in `src/console/`.
 - Agent access: connections and tokens in `src/agents.rs`; the liveness rule on the connection model in `src/models/connection.rs`; the OAuth authorization server in `src/oauth/`; the client catalog in `src/clients.rs`; `/mcp` served by rmcp in `src/mcp.rs`, behind the machine routes in `src/routes/machine.rs`.
+- Push notifications: push subscriptions and the push key in `src/push.rs`, the operator's `push:key` command in `src/console/`, and each phone's notifications card in `resources/js/components/this-device.tsx`.
 - Models and database: models in `src/models/`, connections in `src/config/`, and forward-only migrations in `database/migrations/`, compiled into the binary via `build.rs`.
 - Tests: `src/testing.rs` builds isolated test applications; feature tests live in `tests/`.
 
