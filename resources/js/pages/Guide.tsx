@@ -88,9 +88,9 @@ export default function Guide({ mcpUrl, clients }: Props) {
                 name="guide"
                 top={
                     fromConnections ? (
-                        <BackButton label="Connections" href="/connections" />
+                        <BackButton label="Connections" href="/connections" screen="Connections" />
                     ) : (
-                        <BackButton label="OS" href="/" />
+                        <BackButton label="OS" href="/" screen="Home" />
                     )
                 }
             >

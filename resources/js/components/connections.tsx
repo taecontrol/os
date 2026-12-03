@@ -1,4 +1,4 @@
-import { Link, router } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 import {
     AlertDialog,
     AlertDialogBackdrop,
@@ -19,7 +19,6 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { sameName, type ClientKey } from './clients';
 import { moveName, useMedia, useSettled } from './list-motion';
-import { screenChange } from './motion';
 import {
     ChevronRightIcon,
     ClientTile,
@@ -27,6 +26,7 @@ import {
     Fade,
     Notice,
     PlusIcon,
+    ScreenLink,
     StatusPill,
     card,
     caution,
@@ -143,10 +143,11 @@ export function countsOf(list: Connection[]) {
 let checkShown: (() => void) | undefined;
 
 router.on('navigate', (event) => {
-    if (event.detail.type === 'history') checkShown?.();
+    if (event.detail.type === 'history' || event.detail.cached) checkShown?.();
 });
 
 function reread(onFailure: () => void) {
+    router.flushAll();
     router.reload({
         onNetworkError: () => {
             onFailure();
@@ -419,7 +420,11 @@ function Detail({ connection, onRevoke }: { connection: Connection; onRevoke: ()
 }
 
 function revoke(id: number) {
-    router.post(`/connections/${id}/revocation`, {}, { preserveScroll: true, preserveState: true });
+    router.post(
+        `/connections/${id}/revocation`,
+        {},
+        { preserveScroll: true, preserveState: true, onSuccess: () => router.flushAll() },
+    );
 }
 
 export function useConnectionSheet(list: Connection[]) {
@@ -464,9 +469,10 @@ export function GuideLink({ from }: { from: 'home' | 'connections' }) {
     return (
         <Button
             render={
-                <Link
+                <ScreenLink
                     href={from === 'home' ? '/connect' : '/connect?from=connections'}
-                    viewTransition={screenChange('enter')}
+                    screen="Guide"
+                    change="enter"
                 />
             }
             aria-label="Connect an agent"
@@ -524,9 +530,10 @@ export function FirstConnection({
             <Address url={mcpUrl} quiet />
             <Button
                 render={
-                    <Link
+                    <ScreenLink
                         href={from === 'home' ? '/connect' : '/connect?from=connections'}
-                        viewTransition={screenChange('enter')}
+                        screen="Guide"
+                        change="enter"
                     />
                 }
                 className={`mt-2 -mb-1 flex min-h-11 w-full items-center justify-center gap-1 rounded-lg text-[15px] font-semibold text-neutral-900 hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800 ${focusRing}`}

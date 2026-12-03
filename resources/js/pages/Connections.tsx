@@ -48,7 +48,7 @@ function ConnectionsScreen({ connections, checkedAt, mcpUrl, clients }: Props) {
                 name="connections"
                 top={
                     <div className="-mr-2 flex flex-wrap items-center justify-between">
-                        <BackButton label="OS" href="/" />
+                        <BackButton label="OS" href="/" screen="Home" />
                         {connections.length > 0 ? <GuideLink from="connections" /> : null}
                     </div>
                 }

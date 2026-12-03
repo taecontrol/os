@@ -1,4 +1,4 @@
-import { Head, Link, router } from '@inertiajs/react';
+import { Head, router } from '@inertiajs/react';
 import { Avatar, AvatarFallback } from '@ui-sdk/react/avatar';
 import { Button } from '@ui-sdk/react/button';
 import {
@@ -22,6 +22,7 @@ import {
     LargeTitle,
     Page,
     PlusIcon,
+    ScreenLink,
     SectionLabel,
     card,
     groupRowButton,
@@ -109,7 +110,7 @@ function HomeScreen({ name, email, connections, checkedAt, mcpUrl, clients }: Pr
                                 />
                             ))}
                             <Button
-                                render={<Link href="/connections" viewTransition={screenChange('enter')} />}
+                                render={<ScreenLink href="/connections" screen="Connections" change="enter" />}
                                 data-move=""
                                 style={moveName('row-all')}
                                 className={`${groupRowButton} ${insetDivider} flex min-h-12 flex-wrap items-center gap-x-3 px-4 py-2 not-first:before:left-4 tight:px-3`}
@@ -125,7 +126,7 @@ function HomeScreen({ name, email, connections, checkedAt, mcpUrl, clients }: Pr
                         </ListCard>
                         <div data-move="" style={moveName('card-guide')} className={`mt-3 overflow-hidden ${card}`}>
                             <Button
-                                render={<Link href="/connect" viewTransition={screenChange('enter')} />}
+                                render={<ScreenLink href="/connect" screen="Guide" change="enter" />}
                                 className={`${groupRowButton} flex min-h-12 items-center gap-3 px-4 py-2 tight:px-3`}
                             >
                                 <span className="grid size-7 shrink-0 place-items-center rounded-[7px] bg-neutral-200/80 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200">
