@@ -18,7 +18,7 @@ import {
 import { moveName } from '../components/list-motion';
 import { screenChange } from '../components/motion';
 import { Breakable } from '../components/sheet';
-import { ThisDevice, forgetThisDevice, leaveThisDevice, stayOnThisDevice } from '../components/this-device';
+import { ThisDevice, leaveThisDevice, stayOnThisDevice } from '../components/this-device';
 import {
     ChevronRightIcon,
     LargeTitle,
@@ -67,10 +67,10 @@ export default function Home(props: Props) {
 }
 
 function signOut() {
-    void leaveThisDevice().then((endpoint) =>
+    void leaveThisDevice().then(({ endpoint, forget }) =>
         router.post('/logout', endpoint ? { endpoint } : {}, {
             viewTransition: screenChange('leave'),
-            onSuccess: forgetThisDevice,
+            onSuccess: forget,
             onFinish: stayOnThisDevice,
         }),
     );

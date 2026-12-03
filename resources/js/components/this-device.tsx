@@ -19,6 +19,24 @@ const refusedBeforeWriting = new Set([419, 422]);
 const sessionEnded = 401;
 
 class SignedOut extends Error {}
+class Expired extends Error {}
+
+class Operation {
+    recheck = false;
+    known: PushSubscription | null = null;
+
+    constructor(readonly kind: Busy) {}
+
+    get live() {
+        return operation === this;
+    }
+
+    async wait<T>(promise: Promise<T>): Promise<T> {
+        const value = await promise;
+        if (!this.live) throw new Expired();
+        return value;
+    }
+}
 
 const interrupted: Record<Busy, Settled> = {
     checking: 'unknown-after-check',
@@ -27,8 +45,8 @@ const interrupted: Record<Busy, Settled> = {
 };
 
 let current: CardState = 'checking';
+let operation: Operation | null = null;
 let running: Promise<void> = Promise.resolve();
-let busy = false;
 let leaving = false;
 let unsaved: PushSubscription | null = null;
 const listeners = new Set<() => void>();
@@ -43,21 +61,34 @@ function show(next: CardState) {
     for (const listener of listeners) listener();
 }
 
-function run(next: Busy, operation: () => Promise<Settled>) {
-    if (busy || leaving) return;
-    busy = true;
+function run(next: Busy, work: (op: Operation) => Promise<Settled>) {
+    if (operation || leaving) return;
+    const op = new Operation(next);
+    operation = op;
     show(next);
-    running = started(operation).then(
+    running = started(() => work(op)).then(
         (settled) => {
-            busy = false;
-            show(settled);
+            if (op.live) settle(permitted(settled));
         },
         (error: unknown) => {
-            busy = false;
-            if (error instanceof SignedOut) leaveForLogin();
-            else show(interrupted[next]);
+            if (!op.live) return;
+            if (error instanceof SignedOut) {
+                operation = null;
+                leaveForLogin();
+            } else settle(interrupted[next]);
         },
     );
+}
+
+function settle(next: Settled) {
+    operation = null;
+    show(next);
+}
+
+function permitted(settled: Settled): Settled {
+    if (settled !== 'on' && settled !== 'off') return settled;
+    if (Notification.permission === 'denied') return 'blocked';
+    return Notification.permission === 'granted' ? settled : 'off';
 }
 
 function leaveForLogin() {
@@ -66,12 +97,20 @@ function leaveForLogin() {
     router.visit('/login', { replace: true, viewTransition: screenChange('leave') });
 }
 
-function started(operation: () => Promise<Settled>) {
+function started(work: () => Promise<Settled>) {
     try {
-        return operation();
+        return work();
     } catch (error) {
         return Promise.reject(error);
     }
+}
+
+function within<T>(promise: Promise<T>, deadline: number): Promise<{ value: T } | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), Math.max(0, deadline - Date.now()));
+    });
+    return Promise.race([promise.then((value) => ({ value })), expired]).finally(() => clearTimeout(timer));
 }
 
 function pushManager() {
@@ -137,12 +176,25 @@ async function heldFrom(response: Response | null) {
     return typeof answer.held === 'boolean' ? answer.held : undefined;
 }
 
-async function check(): Promise<Settled> {
-    const permission = Notification.permission;
-    if (permission === 'denied') return 'blocked';
-    const subscription = await pushManager()?.getSubscription();
-    if (permission !== 'granted' || !subscription) return 'off';
-    const held = await heldFrom(await ask('POST', '/push-subscriptions/check', { endpoint: subscription.endpoint }));
+async function check(op: Operation): Promise<Settled> {
+    let settled: Settled;
+    do {
+        op.recheck = false;
+        settled = await checkOnce(op);
+    } while (op.recheck);
+    return settled;
+}
+
+async function checkOnce(op: Operation): Promise<Settled> {
+    if (Notification.permission === 'denied') return 'blocked';
+    const manager = pushManager();
+    if (!manager) return 'off';
+    const subscription = await op.wait(manager.getSubscription());
+    op.known = subscription;
+    if (Notification.permission !== 'granted' || !subscription) return 'off';
+    const held = await op.wait(
+        ask('POST', '/push-subscriptions/check', { endpoint: subscription.endpoint }).then(heldFrom),
+    );
     if (held === undefined) return 'unknown-after-check';
     return held ? 'on' : 'off';
 }
@@ -152,68 +204,83 @@ function serverKey(pushKey: string) {
     return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
 }
 
-async function freshSubscription(manager: PushManager, pushKey: string) {
-    const left = await manager.getSubscription();
-    if (left) await left.unsubscribe();
-    return manager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey(pushKey) });
-}
-
-function turnOn(pushKey: string, retry: boolean): Promise<Settled> {
-    const prompt = Notification.permission === 'default' ? Notification.requestPermission() : null;
-    return (async () => {
-        const permission = prompt ? await prompt : Notification.permission;
-        if (permission === 'denied') return 'blocked';
-        if (permission !== 'granted') return 'off';
-        const manager = pushManager();
-        if (!manager) return 'turn-on-failed';
-        if (!retry || unsaved === null) {
-            try {
-                unsaved = await freshSubscription(manager, pushKey);
-            } catch {
-                unsaved = null;
-                return 'turn-on-failed';
-            }
-        }
-        const { endpoint, keys } = unsaved.toJSON();
-        const answer = await send('POST', '/push-subscriptions', {
-            endpoint,
-            p256dh: keys?.p256dh,
-            auth: keys?.auth,
-        });
-        if (answer === 'confirmed') {
-            unsaved = null;
-            return 'on';
-        }
-        return answer === 'refused' ? 'turn-on-failed' : 'unknown-after-turn-on';
-    })();
-}
-
-async function turnOff(): Promise<Settled> {
-    const subscription = await pushManager()?.getSubscription();
-    if (subscription) {
-        const answer = await send('DELETE', '/push-subscriptions', { endpoint: subscription.endpoint });
-        if (answer !== 'confirmed') return 'unknown-after-turn-off';
-        await subscription.unsubscribe().catch(() => false);
+async function freshSubscription(op: Operation, manager: PushManager, pushKey: string) {
+    try {
+        const left = await op.wait(manager.getSubscription());
+        op.known = left;
+        if (left) await op.wait(left.unsubscribe());
+        return await op.wait(manager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey(pushKey) }));
+    } catch (error) {
+        if (error instanceof Expired) throw error;
+        return null;
     }
+}
+
+function turnOn(pushKey: string, retry: boolean) {
+    return (op: Operation): Promise<Settled> => {
+        const prompt = Notification.permission === 'default' ? Notification.requestPermission() : null;
+        return (async () => {
+            const permission = prompt ? await op.wait(prompt) : Notification.permission;
+            if (permission === 'denied') return 'blocked';
+            if (permission !== 'granted') return 'off';
+            const manager = pushManager();
+            if (!manager) return 'turn-on-failed';
+            if (!retry || unsaved === null) {
+                unsaved = await freshSubscription(op, manager, pushKey);
+                if (unsaved === null) return 'turn-on-failed';
+            }
+            op.known = unsaved;
+            const { endpoint, keys } = unsaved.toJSON();
+            const answer = await op.wait(
+                send('POST', '/push-subscriptions', { endpoint, p256dh: keys?.p256dh, auth: keys?.auth }),
+            );
+            if (answer === 'confirmed') {
+                unsaved = null;
+                return 'on';
+            }
+            return answer === 'refused' ? 'turn-on-failed' : 'unknown-after-turn-on';
+        })();
+    };
+}
+
+async function turnOff(op: Operation): Promise<Settled> {
+    const manager = pushManager();
+    if (!manager) return 'off';
+    const subscription = await op.wait(manager.getSubscription());
+    op.known = subscription;
+    if (!subscription) return 'off';
+    const answer = await op.wait(send('DELETE', '/push-subscriptions', { endpoint: subscription.endpoint }));
+    if (answer !== 'confirmed') return 'unknown-after-turn-off';
+    await op.wait(subscription.unsubscribe().catch(() => false));
     return 'off';
 }
 
-export async function leaveThisDevice(): Promise<string | undefined> {
-    leaving = true;
-    await running;
-    try {
-        return (await pushManager()?.getSubscription())?.endpoint;
-    } catch {
-        return undefined;
-    }
+export interface Departure {
+    endpoint: string | undefined;
+    forget: () => void;
 }
 
-export function forgetThisDevice() {
-    unsaved = null;
-    void pushManager()
-        ?.getSubscription()
-        .then((subscription) => subscription?.unsubscribe())
-        .catch(() => false);
+export async function leaveThisDevice(): Promise<Departure> {
+    leaving = true;
+    const deadline = Date.now() + requestTimeout;
+    const inFlight = operation;
+    let subscription: PushSubscription | null = null;
+    if (await within(running, deadline)) {
+        const read = pushManager()
+            ?.getSubscription()
+            .catch(() => null);
+        subscription = (read && (await within(read, deadline))?.value) ?? null;
+    } else {
+        operation = null;
+        subscription = inFlight?.known ?? null;
+    }
+    return {
+        endpoint: subscription?.endpoint,
+        forget: () => {
+            unsaved = null;
+            void subscription?.unsubscribe().catch(() => false);
+        },
+    };
 }
 
 export function stayOnThisDevice() {
@@ -253,7 +320,7 @@ const retryLabels: Partial<Record<CardState, string>> = {
 function retry(state: CardState, pushKey: string) {
     if (state === 'unknown-after-turn-off') run('turning-off', turnOff);
     else if (state === 'unknown-after-check') run('checking', check);
-    else run('turning-on', () => turnOn(pushKey, true));
+    else run('turning-on', turnOn(pushKey, true));
 }
 
 function useThisDevice(pushKey: string | null) {
@@ -264,7 +331,9 @@ function useThisDevice(pushKey: string | null) {
         leaving = false;
         run('checking', check);
         const returned = () => {
-            if (document.visibilityState === 'visible') run('checking', check);
+            if (document.visibilityState !== 'visible') return;
+            if (operation?.kind === 'checking') operation.recheck = true;
+            else run('checking', check);
         };
         document.addEventListener('visibilitychange', returned);
         return () => document.removeEventListener('visibilitychange', returned);
@@ -309,7 +378,7 @@ export function ThisDevice({ pushKey }: { pushKey: string | null }) {
                             checked={state === 'on'}
                             onCheckedChange={() => {
                                 if (state === 'on') run('turning-off', turnOff);
-                                else if (pushKey !== null) run('turning-on', () => turnOn(pushKey, false));
+                                else if (pushKey !== null) run('turning-on', turnOn(pushKey, false));
                             }}
                             aria-label={`Notifications on this ${device}`}
                             aria-describedby="device-status"
