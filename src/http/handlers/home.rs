@@ -11,6 +11,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
     Ok(inertia::render(
         "Home",
         props! {
+            account => user.id,
             name => &user.name,
             email => &user.email,
             connections => agents::connections(user.id).await?,

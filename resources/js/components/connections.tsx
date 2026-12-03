@@ -138,8 +138,14 @@ export function countsOf(list: Connection[]) {
     return { active, blocked, ended: list.length - active - blocked };
 }
 
+let rereadShown: (() => void) | undefined;
+
+router.on('navigate', (event) => {
+    if (event.detail.type === 'history') rereadShown?.();
+});
+
 function reread() {
-    router.reload({ only: ['connections'] });
+    router.reload();
 }
 
 export function useFreshConnections(connections: Connection[]) {
@@ -150,9 +156,11 @@ export function useFreshConnections(connections: Connection[]) {
         const restored = (event: PageTransitionEvent) => {
             if (event.persisted) reread();
         };
+        rereadShown = reread;
         document.addEventListener('visibilitychange', returned);
         window.addEventListener('pageshow', restored);
         return () => {
+            if (rereadShown === reread) rereadShown = undefined;
             document.removeEventListener('visibilitychange', returned);
             window.removeEventListener('pageshow', restored);
         };
@@ -389,11 +397,7 @@ function Detail({ connection, onRevoke }: { connection: Connection; onRevoke: ()
 }
 
 function revoke(id: number) {
-    router.post(
-        `/connections/${id}/revocation`,
-        {},
-        { preserveScroll: true, preserveState: true, only: ['connections'] },
-    );
+    router.post(`/connections/${id}/revocation`, {}, { preserveScroll: true, preserveState: true });
 }
 
 export function useConnectionSheet(list: Connection[]) {

@@ -14,6 +14,7 @@ import { moveName } from '../components/list-motion';
 import { BackButton, GroupNote, LargeTitle, Page, SectionLabel, card, muted } from '../components/ui';
 
 interface Props {
+    account: number;
     connections: Connection[];
     mcpUrl: string;
     clients: ClientListing[];
@@ -23,7 +24,11 @@ function Count({ count }: { count: number }) {
     return <span className={`text-[13px] tabular-nums ${muted}`}>{count}</span>;
 }
 
-export default function Connections({ connections, mcpUrl, clients }: Props) {
+export default function Connections(props: Props) {
+    return <ConnectionsScreen key={props.account} {...props} />;
+}
+
+function ConnectionsScreen({ connections, mcpUrl, clients }: Props) {
     useFreshConnections(connections);
     const { open, holding, sheet } = useConnectionSheet(connections);
     const rows = useRows(connections, holding);

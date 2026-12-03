@@ -10,6 +10,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     Ok(inertia::render(
         "Connections",
         props! {
+            account => user.id,
             connections => agents::connections(user.id).await?,
             mcpUrl => oauth::resource(),
             clients => Client::catalog(),

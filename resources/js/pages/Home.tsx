@@ -30,6 +30,7 @@ import {
 } from '../components/ui';
 
 interface Props {
+    account: number;
     name: string;
     email: string;
     connections: Connection[];
@@ -57,7 +58,11 @@ function summaryOf(connections: Connection[]) {
         .join(' · ');
 }
 
-export default function Home({ name, email, connections, mcpUrl, clients }: Props) {
+export default function Home(props: Props) {
+    return <HomeScreen key={props.account} {...props} />;
+}
+
+function HomeScreen({ name, email, connections, mcpUrl, clients }: Props) {
     useFreshConnections(connections);
     const { open, holding, sheet } = useConnectionSheet(connections);
     const rows = useRows(connections, holding);
