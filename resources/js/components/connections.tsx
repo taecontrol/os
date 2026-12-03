@@ -480,11 +480,16 @@ function Detail({
     );
 }
 
+function discardReadsOlderThanShown() {
+    router.flushAll();
+    router.cancelAll({ sync: false, prefetch: false });
+}
+
 function revoke(id: number) {
     router.post(
         `/connections/${id}/revocation`,
         {},
-        { preserveScroll: true, preserveState: true, onSuccess: () => router.flushAll() },
+        { preserveScroll: true, preserveState: true, onSuccess: discardReadsOlderThanShown },
     );
 }
 
