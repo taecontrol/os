@@ -1,9 +1,12 @@
 mod support;
 
-use app::models::User;
+use app::models::{Connection, User};
 use laravel::model::create;
 use laravel::testing::prelude::*;
-use support::{NEW_PASSWORD, PASSWORD, account, choose, printed_link, remember_cookie, session_cookie, sign_in};
+use support::{
+    NEW_PASSWORD, PASSWORD, VERIFIER, account, authorize, choose, connect, exchange, listed, mcp, printed_link,
+    refused_with, remember_cookie, session_cookie, sign_in, with_agents,
+};
 
 #[laravel::test]
 async fn the_console_stores_and_finds_the_canonical_address(app: Application) {
@@ -30,9 +33,9 @@ async fn the_console_stores_and_finds_the_canonical_address(app: Application) {
     app.assert_database_count("users", 1).await;
 }
 
-#[laravel::test]
+#[laravel::test(app = with_agents)]
 async fn deleting_and_recreating_an_email_keeps_the_accounts_apart(app: Application) -> laravel::Result<()> {
-    create!(User {
+    let ana = create!(User {
         name: "Ana",
         email: "ana@example.com",
         password: PASSWORD
@@ -47,6 +50,19 @@ async fn deleting_and_recreating_an_email_keeps_the_accounts_apart(app: Applicat
     let old_ana = sign_in(&app, "ana@example.com", PASSWORD).await;
     let bea = sign_in(&app, "bea@example.com", PASSWORD).await;
     let old_link = printed_link(&app, &["user:password-link", "ana@example.com"]).await;
+    let ana_token = connect(&app, &old_ana).await;
+    let pending = authorize(&app, &old_ana).await;
+    let bea_token = connect(&app, &bea).await;
+    let ana_connection = Connection::first_where(Connection::user_id.eq(ana.id)).await?;
+    let ana_connection = ana_connection.map_or(0, |row| row.id);
+    let bea_rows = listed(&app, &bea).await;
+    assert!(
+        bea_rows.len() == 1 && bea_rows[0]["id"] != ana_connection,
+        "Bea lists only hers"
+    );
+    let revocation = format!("/connections/{ana_connection}/revocation");
+    app.post(revocation).with_cookies_from(&bea).await.assert_not_found();
+    assert_eq!(mcp(&app, &ana_token).await, StatusCode::OK);
 
     app.command_args(["user:delete", " ANA@Example.com "])
         .await
@@ -63,6 +79,13 @@ async fn deleting_and_recreating_an_email_keeps_the_accounts_apart(app: Applicat
     let bea_home = account(app.get("/").with_cookies_from(&bea)).await;
     assert_eq!(bea_home.as_deref(), Some("bea@example.com"));
     sign_in(&app, "bea@example.com", PASSWORD).await.assert_authenticated();
+    for table in ["connections", "agent_tokens", "authorization_codes"] {
+        app.assert_database_missing(table, json!({ "user_id": ana.id })).await;
+    }
+    assert_eq!(mcp(&app, &ana_token).await, StatusCode::UNAUTHORIZED);
+    let late = exchange(&app, &pending, VERIFIER, &[]).await;
+    assert!(refused_with(&late, "invalid_grant"));
+    assert_eq!(mcp(&app, &bea_token).await, StatusCode::OK);
 
     app.command_args(["user:delete", "ana@example.com", "--force"])
         .await
@@ -87,6 +110,7 @@ async fn deleting_and_recreating_an_email_keeps_the_accounts_apart(app: Applicat
     let new_ana = sign_in(&app, "ana@example.com", NEW_PASSWORD).await;
     let new_home = account(app.get("/").with_cookies_from(&new_ana)).await;
     assert_eq!(new_home.as_deref(), Some("ana@example.com"));
+    assert!(listed(&app, &new_ana).await.is_empty());
 
     Ok(())
 }

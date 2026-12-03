@@ -1,22 +1,15 @@
 mod support;
 
-use app::models::User;
-use laravel::model::create;
+use app::clients::Client;
 use laravel::testing::prelude::*;
-use support::{NEW_PASSWORD, PASSWORD, account, choose, printed_link, remember_cookie, session_cookie, sign_in};
+use support::{
+    NEW_PASSWORD, PASSWORD, account, approval, authorization, choose, connection, discover, mcp, printed_link,
+    remember_cookie, session_cookie, sign_in, user, with_agents,
+};
 
-async fn user(email: &str) -> laravel::Result<User> {
-    create!(User {
-        name: "Synthetic",
-        email: email,
-        password: PASSWORD
-    })
-    .await
-}
-
-#[laravel::test]
-async fn the_three_forms_refuse_cross_site_requests(app: Application) -> laravel::Result<()> {
-    user("ana@example.com").await?;
+#[laravel::test(app = with_agents)]
+async fn the_forms_refuse_cross_site_requests(app: Application) -> laravel::Result<()> {
+    let ana = user("ana@example.com").await?;
     let signed_in = sign_in(&app, "ana@example.com", PASSWORD).await;
     let link = printed_link(&app, &["user:password-link", "ana@example.com"]).await;
 
@@ -39,6 +32,21 @@ async fn the_three_forms_refuse_cross_site_requests(app: Application) -> laravel
         .assert_status(419);
     sign_in(&app, "ana@example.com", PASSWORD).await.assert_authenticated();
     app.get(&link).await.assert_inertia().component("auth/ChoosePassword");
+
+    let consent = app.get(authorization(&discover(&app).await, &[]));
+    let (action, form) = approval(&consent.with_cookies_from(&signed_in).await);
+    let forged = app.post(&action).header("sec-fetch-site", "cross-site");
+    let forged = forged.with_cookies_from(&signed_in).form(form).await;
+    assert!(forged.status() == 419, "a cross-site consent post is refused");
+    app.assert_database_empty("authorization_codes").await;
+
+    let live = connection(&ana, Client::Codex, 7).await?;
+    app.post(format!("/connections/{}/revocation", live.connection_id))
+        .header("sec-fetch-site", "cross-site")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_status(419);
+    assert_eq!(mcp(&app, &live.token).await, StatusCode::OK);
 
     Ok(())
 }

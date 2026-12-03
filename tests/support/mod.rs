@@ -1,10 +1,35 @@
 #![allow(dead_code)]
 
+use app::agents::{self, Approval, Issued};
+use app::clients::Client;
+use app::models::User;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use laravel::model::create;
 use laravel::testing::prelude::*;
 use laravel::testing::{TestRequest, TestResponse};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 pub const PASSWORD: &str = "violet kayak under the pier";
 pub const NEW_PASSWORD: &str = "seven lanterns drift north";
+pub const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+pub const VERIFIER: &str = "synthetic-verifier-for-protocol-tests-0123456789";
+
+pub fn with_agents() -> Application {
+    app::testing::configure()
+        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
+        .create()
+}
+
+pub async fn user(email: &str) -> laravel::Result<User> {
+    create!(User {
+        name: "Synthetic",
+        email: email,
+        password: PASSWORD
+    })
+    .await
+}
 
 pub async fn printed_link(app: &Application, arguments: &[&str]) -> String {
     let command = app.command_args(arguments).await;
@@ -46,4 +71,146 @@ pub async fn account(request: TestRequest) -> Option<String> {
     let page = response.assert_inertia();
     page.component("Home");
     page.prop("email").and_then(|email| email.as_str()).map(str::to_owned)
+}
+
+pub struct Endpoints {
+    pub issuer: String,
+    pub resource: String,
+    pub authorize: String,
+    pub token: String,
+}
+
+pub async fn discover(app: &Application) -> Endpoints {
+    let challenge = app.post("/mcp").await;
+    let header = challenge.assert_unauthorized().header("www-authenticate");
+    let protected = app
+        .get(header.and_then(|header| header.split('"').nth(1)).unwrap_or_default())
+        .await
+        .json();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let issuer = text(&protected["authorization_servers"][0]);
+    let server = app
+        .get(format!("{issuer}/.well-known/oauth-authorization-server"))
+        .await
+        .json();
+    Endpoints {
+        resource: text(&protected["resource"]),
+        authorize: text(&server["authorization_endpoint"]),
+        token: text(&server["token_endpoint"]),
+        issuer,
+    }
+}
+
+fn encode(fields: &[(&str, &str)], extra: &[(&str, &str)]) -> String {
+    let mut encoded = form_urlencoded::Serializer::new(String::new());
+    encoded.extend_pairs(fields).extend_pairs(extra).finish()
+}
+
+pub fn authorization(endpoints: &Endpoints, extra: &[(&str, &str)]) -> String {
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER));
+    let fields = [
+        ("response_type", "code"),
+        ("client_id", Client::ClaudeAi.id()),
+        ("redirect_uri", CALLBACK),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+        ("resource", &endpoints.resource),
+    ];
+    format!("{}?{}", endpoints.authorize, encode(&fields, extra))
+}
+
+pub fn approval(consent: &TestResponse) -> (String, Vec<(String, String)>) {
+    let page = consent.assert_inertia();
+    let prop = |path: &str| page.prop(path).cloned().unwrap_or_default();
+    let mut form: Vec<(String, String)> = serde_json::from_value(prop("fields")).unwrap_or_default();
+    for (field, value) in [
+        ("account", prop("account").to_string()),
+        ("name", "Synthetic agent".to_owned()),
+        ("lifetime", "7".to_owned()),
+        ("decision", "approve".to_owned()),
+    ] {
+        form.push((field.to_owned(), value));
+    }
+    (prop("action").as_str().unwrap_or_default().to_owned(), form)
+}
+
+pub fn callback(response: &TestResponse) -> Vec<(String, String)> {
+    let location = response
+        .header("location")
+        .and_then(|location| location.strip_prefix(CALLBACK));
+    let query = location.and_then(|rest| rest.strip_prefix('?')).unwrap_or_default();
+    let mut fields: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+    fields.sort();
+    fields
+}
+
+pub async fn authorize(app: &Application, signed_in: &TestResponse) -> String {
+    let consent = app
+        .get(authorization(&discover(app).await, &[]))
+        .with_cookies_from(signed_in)
+        .await;
+    let (action, form) = approval(&consent);
+    let approved = app.post(action).with_cookies_from(signed_in).form(form).await;
+    let code = callback(&approved)
+        .into_iter()
+        .find_map(|(field, value)| (field == "code").then_some(value));
+    code.expect("approving the consent page redirects to the callback with a code")
+}
+
+pub async fn exchange(app: &Application, code: &str, verifier: &str, extra: &[(&str, &str)]) -> TestResponse {
+    let endpoints = discover(app).await;
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("client_id", Client::ClaudeAi.id()),
+        ("redirect_uri", CALLBACK),
+        ("code", code),
+        ("code_verifier", verifier),
+        ("resource", &endpoints.resource),
+    ];
+    let request = app
+        .post(&endpoints.token)
+        .header("content-type", "application/x-www-form-urlencoded");
+    request.body(encode(&fields, extra)).await
+}
+
+pub fn refused_with(response: &TestResponse, error: &str) -> bool {
+    response.status() == StatusCode::BAD_REQUEST && response.json()["error"] == error
+}
+
+pub fn access_token(response: &TestResponse) -> String {
+    assert!(response.status() == StatusCode::OK, "the token endpoint issues a token");
+    response.json()["access_token"].as_str().unwrap_or_default().to_owned()
+}
+
+pub async fn connect(app: &Application, signed_in: &TestResponse) -> String {
+    let code = authorize(app, signed_in).await;
+    access_token(&exchange(app, &code, VERIFIER, &[]).await)
+}
+
+pub async fn connection(owner: &User, client: Client, lifetime_days: i16) -> laravel::Result<Issued> {
+    let name = "Synthetic agent".to_owned();
+    agents::connect(
+        owner.id,
+        Approval {
+            client,
+            name,
+            lifetime_days,
+        },
+    )
+    .await
+}
+
+pub async fn listed(app: &Application, signed_in: &TestResponse) -> Vec<Value> {
+    let page = app.get("/connections").with_cookies_from(signed_in).await;
+    let rows = page.assert_inertia().prop("connections").cloned();
+    rows.and_then(|rows| rows.as_array().cloned()).unwrap_or_default()
+}
+
+pub async fn mcp(app: &Application, token: &str) -> StatusCode {
+    let request = app.post("/mcp").token(token).header("content-type", "application/json");
+    let request = request.header("accept", "application/json, text/event-stream");
+    request
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .await
+        .status()
 }
