@@ -1,7 +1,9 @@
+import { router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
 import { useEffect, useSyncExternalStore } from 'react';
 import { moveName } from './list-motion';
+import { screenChange } from './motion';
 import { SectionLabel, Spinner, card, focusRing, muted } from './ui';
 
 type Busy = 'checking' | 'turning-on' | 'turning-off';
@@ -12,6 +14,11 @@ type Unsupported = 'not-set-up' | 'safari' | 'old-ios' | 'unavailable';
 type Answer = 'confirmed' | 'refused' | 'unanswered';
 
 const requestTimeout = 10_000;
+const writeConfirmed = 204;
+const refusedBeforeWriting = new Set([419, 422]);
+const sessionEnded = 401;
+
+class SignedOut extends Error {}
 
 const interrupted: Record<Busy, Settled> = {
     checking: 'unknown-after-check',
@@ -40,12 +47,23 @@ function run(next: Busy, operation: () => Promise<Settled>) {
     if (busy || leaving) return;
     busy = true;
     show(next);
-    running = started(operation)
-        .catch((): Settled => interrupted[next])
-        .then((settled) => {
+    running = started(operation).then(
+        (settled) => {
             busy = false;
             show(settled);
-        });
+        },
+        (error: unknown) => {
+            busy = false;
+            if (error instanceof SignedOut) leaveForLogin();
+            else show(interrupted[next]);
+        },
+    );
+}
+
+function leaveForLogin() {
+    unsaved = null;
+    if (leaving) return;
+    router.visit('/login', { replace: true, viewTransition: screenChange('leave') });
 }
 
 function started(operation: () => Promise<Settled>) {
@@ -81,6 +99,12 @@ function xsrfToken() {
 }
 
 async function ask(method: 'POST' | 'DELETE', url: string, body: object): Promise<Response | null> {
+    const response = await reach(method, url, body);
+    if (response?.status === sessionEnded) throw new SignedOut();
+    return response;
+}
+
+async function reach(method: 'POST' | 'DELETE', url: string, body: object): Promise<Response | null> {
     try {
         return await fetch(url, {
             method,
@@ -101,8 +125,16 @@ async function ask(method: 'POST' | 'DELETE', url: string, body: object): Promis
 
 async function send(method: 'POST' | 'DELETE', url: string, body: object): Promise<Answer> {
     const response = await ask(method, url, body);
-    if (response === null) return 'unanswered';
-    return response.ok ? 'confirmed' : 'refused';
+    if (response?.status === writeConfirmed) return 'confirmed';
+    if (response && refusedBeforeWriting.has(response.status)) return 'refused';
+    return 'unanswered';
+}
+
+async function heldFrom(response: Response | null) {
+    if (response?.status !== 200) return undefined;
+    const answer: unknown = await response.json().catch(() => undefined);
+    if (typeof answer !== 'object' || answer === null || !('held' in answer)) return undefined;
+    return typeof answer.held === 'boolean' ? answer.held : undefined;
 }
 
 async function check(): Promise<Settled> {
@@ -110,9 +142,8 @@ async function check(): Promise<Settled> {
     if (permission === 'denied') return 'blocked';
     const subscription = await pushManager()?.getSubscription();
     if (permission !== 'granted' || !subscription) return 'off';
-    const response = await ask('POST', '/push-subscriptions/check', { endpoint: subscription.endpoint });
-    if (!response?.ok) return 'unknown-after-check';
-    const { held } = (await response.json()) as { held: boolean };
+    const held = await heldFrom(await ask('POST', '/push-subscriptions/check', { endpoint: subscription.endpoint }));
+    if (held === undefined) return 'unknown-after-check';
     return held ? 'on' : 'off';
 }
 
