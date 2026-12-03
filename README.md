@@ -75,8 +75,9 @@ Laravel Cloud sets `APP_KEY`, `DATABASE_URL`, and the listening host and port au
 
 ```sh
 APP_URL=https://your-installation.example.com
+ALLOWED_CLIENTS=claude-ai,claude-code,codex
 SESSION_DRIVER=database
 CACHE_STORE=database
 ```
 
-`APP_URL` makes set-password links point at your installation. Database sessions make signing out end the session on the server, and the database cache shares the login throttle across instances and restarts.
+`APP_URL` makes set-password links point at your installation, and agents connect to `<APP_URL>/mcp`, so it must be the exact public URL they reach. `ALLOWED_CLIENTS` lists the agent clients this installation accepts, from `claude-ai`, `claude-code`, and `codex`; left empty, no agent can connect. Database sessions make signing out end the session on the server, and the database cache shares the login throttle across instances and restarts.

@@ -1,7 +1,7 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
-use crate::http::handlers::{home, passwords, sessions};
+use crate::http::handlers::{authorizations, connection_revocations, connections, home, passwords, sessions};
 
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
@@ -14,6 +14,10 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.get("/", home::show);
         route.post("/logout", sessions::destroy);
+        route.get("/oauth/authorize", authorizations::create);
+        route.post("/oauth/authorize", authorizations::store);
+        route.get("/connections", connections::index);
+        route.post("/connections/{connection}/revocation", connection_revocations::store);
     });
 
     route.fallback(async || laravel::abort(404));
