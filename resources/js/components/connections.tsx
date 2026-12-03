@@ -212,7 +212,6 @@ export function useRows(list: Connection[], hold: boolean) {
     return {
         active: fresh(open.filter((connection) => connection.liveness === 'active')),
         blocked: fresh(open.filter((connection) => connection.liveness === 'blocked')),
-        open: fresh(open),
         ended: fresh(arranged.filter(isEnded).sort(endedNewest)),
         twins: sharedNames(list),
     };

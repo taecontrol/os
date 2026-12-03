@@ -69,7 +69,7 @@ function HomeScreen({ name, email, connections, checkedAt, mcpUrl, clients }: Pr
     const rows = useRows(connections, holding);
     const today = new Date();
     const endedToday = rows.ended.filter((connection) => daysBetween(endedAt(connection), today) === 0);
-    const shown = [...rows.open.slice(0, homeRowLimit), ...endedToday];
+    const shown = [...rows.active.slice(0, homeRowLimit), ...endedToday];
     return (
         <>
             <Head title="OS" />
@@ -92,7 +92,7 @@ function HomeScreen({ name, email, connections, checkedAt, mcpUrl, clients }: Pr
                 ) : (
                     <>
                         <ListCard move="card-connections">
-                            {rows.open.length === 0 ? (
+                            {rows.active.length === 0 ? (
                                 <div className="px-4 py-3">
                                     <p className="text-[16px] leading-[21px] font-medium">No active connections</p>
                                     <p className={`text-[13px] leading-[18px] ${muted}`}>
