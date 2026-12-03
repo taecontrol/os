@@ -272,13 +272,11 @@ export async function leaveThisDevice(): Promise<Departure> {
     const deadline = Date.now() + requestTimeout;
     const inFlight = operation;
     const manager = pushManager();
-    let subscription: PushSubscription | null = null;
+    let observed: PushSubscription | null | undefined;
     if (await within(running, deadline)) {
-        subscription = (manager && (await within(read(manager), deadline))?.value) ?? null;
-    } else {
-        operation = null;
-        subscription = inFlight?.known ?? null;
-    }
+        observed = manager ? (await within(read(manager), deadline))?.value : undefined;
+    } else operation = null;
+    const subscription = observed === undefined ? (inFlight?.known ?? null) : observed;
     return {
         endpoint: subscription?.endpoint,
         forget: () => {
