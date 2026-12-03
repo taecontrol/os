@@ -1,7 +1,7 @@
 import { Head, usePage } from '@inertiajs/react';
 import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger } from '@ui-sdk/react/accordion';
 import type { ClientKey } from '../components/clients';
-import { Address, type ClientListing } from '../components/connections';
+import { Address, useRereadWhenRestored, type ClientListing } from '../components/connections';
 import {
     BackButton,
     ChevronDownIcon,
@@ -95,6 +95,7 @@ function NotAllowed({ client }: { client: string }) {
 }
 
 export default function Guide({ mcpUrl, clients }: Props) {
+    useRereadWhenRestored();
     const { url } = usePage();
     const fromConnections = new URLSearchParams(url.split('?')[1] ?? '').get('from') === 'connections';
     const allowed = clients.filter((client) => client.allowed);

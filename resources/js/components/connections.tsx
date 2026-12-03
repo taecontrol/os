@@ -162,6 +162,10 @@ function rereadWhenRestored(read: () => void) {
     };
 }
 
+export function useRereadWhenRestored() {
+    useEffect(() => rereadWhenRestored(() => reread(() => {})), []);
+}
+
 function readStartOf(props: object) {
     return rereadStartedAt.get(props) ?? pageVisitStartedAt;
 }
