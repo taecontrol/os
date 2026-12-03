@@ -7,6 +7,7 @@ pub mod http;
 pub mod mcp;
 pub mod models;
 pub mod oauth;
+pub mod push;
 pub mod routes;
 pub mod testing;
 

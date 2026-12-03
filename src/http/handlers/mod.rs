@@ -5,5 +5,7 @@ pub mod discovery;
 pub mod guide;
 pub mod home;
 pub mod passwords;
+pub mod push_subscription_checks;
+pub mod push_subscriptions;
 pub mod sessions;
 pub mod tokens;

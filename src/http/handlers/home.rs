@@ -5,6 +5,7 @@ use crate::agents;
 use crate::clients::Client;
 use crate::models::User;
 use crate::oauth;
+use crate::push;
 
 #[laravel::auth::page(home)]
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -20,6 +21,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             checkedAt => now,
             mcpUrl => oauth::resource(),
             clients => Client::catalog(),
+            pushKey => push::public_key(),
         },
     ))
 }
