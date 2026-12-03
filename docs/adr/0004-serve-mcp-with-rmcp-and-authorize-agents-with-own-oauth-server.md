@@ -1,7 +1,7 @@
 # ADR-0004: Serve MCP with rmcp behind Laravel and authorize agents with OS's own OAuth 2.1 server
 
 Date: 2026-12-03
-Status: Proposed
+Status: Accepted
 
 ## Context
 
