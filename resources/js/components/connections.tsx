@@ -143,13 +143,29 @@ export function countsOf(list: Connection[]) {
 
 let checkShown: (() => void) | undefined;
 
+const navigationStartedAt = 0;
+let pageVisitStartedAt = navigationStartedAt;
+const rereadStartedAt = new WeakMap<object, number>();
+
+router.on('start', (event) => {
+    if (!event.detail.visit.async) pageVisitStartedAt = performance.now();
+});
+
 router.on('navigate', (event) => {
     if (event.detail.type === 'history' || event.detail.cached) checkShown?.();
 });
 
+function readStartOf(props: object) {
+    return rereadStartedAt.get(props) ?? pageVisitStartedAt;
+}
+
 function reread(onFailure: () => void) {
+    const startedAt = performance.now();
     router.flushAll();
     router.reload({
+        onBeforeUpdate: (page) => {
+            rereadStartedAt.set(page.props, startedAt);
+        },
         onNetworkError: () => {
             onFailure();
             return false;
@@ -176,7 +192,7 @@ type RowsProps = {
 };
 
 export function useFreshConnections() {
-    const { connections, checkedAt } = usePage<RowsProps>().props;
+    const { props } = usePage<RowsProps>();
     useEffect(() => {
         let shown = true;
         let timer: number | undefined;
@@ -196,8 +212,8 @@ export function useFreshConnections() {
         const restored = (event: PageTransitionEvent) => {
             if (event.persisted) check();
         };
-        const nextEnd = untilNextEnd(connections, checkedAt);
-        if (nextEnd !== undefined) after(nextEnd + settleDelay);
+        const nextEnd = untilNextEnd(props.connections, props.checkedAt);
+        if (nextEnd !== undefined) after(readStartOf(props) + nextEnd + settleDelay - performance.now());
         checkShown = check;
         document.addEventListener('visibilitychange', returned);
         window.addEventListener('pageshow', restored);
@@ -208,7 +224,7 @@ export function useFreshConnections() {
             document.removeEventListener('visibilitychange', returned);
             window.removeEventListener('pageshow', restored);
         };
-    }, [connections, checkedAt]);
+    }, [props]);
 }
 
 export function useRows(list: Connection[], hold: boolean) {
