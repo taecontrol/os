@@ -4,6 +4,7 @@ use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, URL_SAFE_NO_PAD};
 use laravel::db::{self, values};
 use laravel::model::update;
+use ring::agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use url::{Host, Url};
@@ -14,8 +15,6 @@ use crate::models::{PushSubscription, User};
 pub const KEY_SETTING: &str = "VAPID_PRIVATE_KEY";
 const MAX_ENDPOINT_LENGTH: usize = 1024;
 const APPLE_PUSH_DOMAIN: &str = "push.apple.com";
-const PUBLIC_KEY_BYTES: usize = 65;
-const UNCOMPRESSED_POINT_TAG: u8 = 0x04;
 const AUTH_SECRET_BYTES: usize = 16;
 const BROWSER_KEY_ENCODING: GeneralPurpose = GeneralPurpose::new(
     &URL_SAFE,
@@ -71,7 +70,14 @@ pub fn is_apple_endpoint(endpoint: &str) -> bool {
 }
 
 pub fn is_public_key(encoded: &str) -> bool {
-    decoded(encoded).is_some_and(|bytes| bytes.len() == PUBLIC_KEY_BYTES && bytes[0] == UNCOMPRESSED_POINT_TAG)
+    decoded(encoded).is_some_and(|bytes| is_uncompressed_p256_point(&bytes))
+}
+
+fn is_uncompressed_p256_point(bytes: &[u8]) -> bool {
+    let Ok(ephemeral) = EphemeralPrivateKey::generate(&ECDH_P256, &SystemRandom::new()) else {
+        return false;
+    };
+    agree_ephemeral(ephemeral, &UnparsedPublicKey::new(&ECDH_P256, bytes), |_| ()).is_ok()
 }
 
 pub fn is_auth_secret(encoded: &str) -> bool {
