@@ -14,6 +14,7 @@ type Unsupported = 'not-set-up' | 'safari' | 'old-ios' | 'unavailable';
 type Answer = 'confirmed' | 'refused' | 'unanswered';
 
 const requestTimeout = 10_000;
+const cleanupAttempts = 2;
 const writeConfirmed = 204;
 const refusedBeforeWriting = new Set([419, 422]);
 const sessionEnded = 401;
@@ -204,16 +205,23 @@ function serverKey(pushKey: string) {
     return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
 }
 
+function read(manager: PushManager): Promise<PushSubscription | null | undefined> {
+    return manager.getSubscription().catch(() => undefined);
+}
+
+async function dropped(manager: PushManager, subscription: PushSubscription) {
+    if (await subscription.unsubscribe().catch(() => false)) return true;
+    const left = await read(manager);
+    return left === null || (left !== undefined && left.endpoint !== subscription.endpoint);
+}
+
 async function freshSubscription(op: Operation, manager: PushManager, pushKey: string) {
-    try {
-        const left = await op.wait(manager.getSubscription());
-        op.known = left;
-        if (left) await op.wait(left.unsubscribe());
-        return await op.wait(manager.subscribe({ userVisibleOnly: true, applicationServerKey: serverKey(pushKey) }));
-    } catch (error) {
-        if (error instanceof Expired) throw error;
-        return null;
-    }
+    const left = await op.wait(read(manager));
+    if (left === undefined) return null;
+    op.known = left;
+    if (left && !(await op.wait(dropped(manager, left)))) return null;
+    const options = { userVisibleOnly: true, applicationServerKey: serverKey(pushKey) };
+    return op.wait(manager.subscribe(options).catch(() => null));
 }
 
 function turnOn(pushKey: string, retry: boolean) {
@@ -251,8 +259,7 @@ async function turnOff(op: Operation): Promise<Settled> {
     if (!subscription) return 'off';
     const answer = await op.wait(send('DELETE', '/push-subscriptions', { endpoint: subscription.endpoint }));
     if (answer !== 'confirmed') return 'unknown-after-turn-off';
-    await op.wait(subscription.unsubscribe().catch(() => false));
-    return 'off';
+    return (await op.wait(dropped(manager, subscription))) ? 'off' : 'unknown-after-turn-off';
 }
 
 export interface Departure {
@@ -264,12 +271,10 @@ export async function leaveThisDevice(): Promise<Departure> {
     leaving = true;
     const deadline = Date.now() + requestTimeout;
     const inFlight = operation;
+    const manager = pushManager();
     let subscription: PushSubscription | null = null;
     if (await within(running, deadline)) {
-        const read = pushManager()
-            ?.getSubscription()
-            .catch(() => null);
-        subscription = (read && (await within(read, deadline))?.value) ?? null;
+        subscription = (manager && (await within(read(manager), deadline))?.value) ?? null;
     } else {
         operation = null;
         subscription = inFlight?.known ?? null;
@@ -278,9 +283,15 @@ export async function leaveThisDevice(): Promise<Departure> {
         endpoint: subscription?.endpoint,
         forget: () => {
             unsaved = null;
-            void subscription?.unsubscribe().catch(() => false);
+            if (manager && subscription) void dropFromPhone(manager, subscription);
         },
     };
+}
+
+async function dropFromPhone(manager: PushManager, subscription: PushSubscription) {
+    for (let attempt = 0; attempt < cleanupAttempts; attempt += 1) {
+        if ((await within(dropped(manager, subscription), Date.now() + requestTimeout))?.value) return;
+    }
 }
 
 export function stayOnThisDevice() {
