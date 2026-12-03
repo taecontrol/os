@@ -222,11 +222,13 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
     else {
         return Ok(Err(TokenError::InvalidGrant));
     };
-    if found.client != client
-        || found.redirect_uri != redirect_uri
-        || found.code_challenge != challenge_of(verifier)
-        || found.expires_at <= now
-    {
+    if found.client != client || found.redirect_uri != redirect_uri || found.code_challenge != challenge_of(verifier) {
+        return Ok(Err(TokenError::InvalidGrant));
+    }
+    if found.connection_id.is_some() {
+        return refuse_replay(&found).await;
+    }
+    if found.expires_at <= now {
         return Ok(Err(TokenError::InvalidGrant));
     }
 
@@ -253,13 +255,7 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
         }
 
         agents::discard(issued).await?;
-        let replayed = AuthorizationCode::find(found.id)
-            .await?
-            .and_then(|code| code.connection_id);
-        if let Some(connection_id) = replayed {
-            agents::revoke(found.user_id, connection_id).await?;
-        }
-        Ok(Err(TokenError::InvalidGrant))
+        refuse_replay(&found).await
     })
     .await;
 
@@ -267,6 +263,17 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
         Err(error) if db::is_foreign_key_violation(&error) => Ok(Err(TokenError::InvalidGrant)),
         outcome => outcome,
     }
+}
+
+async fn refuse_replay(code: &AuthorizationCode) -> laravel::Result<Result<Issued, TokenError>> {
+    let redeemed = AuthorizationCode::find(code.id)
+        .await?
+        .and_then(|code| code.connection_id);
+    if let Some(connection_id) = redeemed {
+        agents::revoke(code.user_id, connection_id).await?;
+    }
+
+    Ok(Err(TokenError::InvalidGrant))
 }
 
 fn callback_url<'a>(
