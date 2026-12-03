@@ -79,7 +79,7 @@ async fn consent(user: &User, authorization: &AuthorizationRequest) -> laravel::
         Callback::Web(host) => Destination::Web(host),
         Callback::ThisComputer(authority) => Destination::ThisComputer(authority),
     };
-    let names_in_use: Vec<String> = agents::connections(user.id)
+    let names_in_use: Vec<String> = agents::connections(user.id, laravel::now().timestamp())
         .await?
         .into_iter()
         .filter(|row| row.liveness() == Liveness::Active)

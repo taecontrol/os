@@ -56,6 +56,8 @@ export interface ClientListing {
 
 const dayLength = 86_400_000;
 const longestTimer = 2_147_483_647;
+const settleDelay = 1000;
+const retryDelay = 5000;
 const soonDays = 3;
 
 const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
@@ -138,46 +140,67 @@ export function countsOf(list: Connection[]) {
     return { active, blocked, ended: list.length - active - blocked };
 }
 
-let rereadShown: (() => void) | undefined;
+let checkShown: (() => void) | undefined;
 
 router.on('navigate', (event) => {
-    if (event.detail.type === 'history') rereadShown?.();
+    if (event.detail.type === 'history') checkShown?.();
 });
 
-function reread() {
-    router.reload();
+function reread(onFailure: () => void) {
+    router.reload({
+        onNetworkError: () => {
+            onFailure();
+            return false;
+        },
+        onHttpException: () => {
+            onFailure();
+            return false;
+        },
+    });
 }
 
-export function useFreshConnections(connections: Connection[]) {
+function untilNextEnd(connections: Connection[], checkedAt: string) {
+    const checked = Date.parse(checkedAt);
+    return connections
+        .filter((connection) => !isEnded(connection))
+        .map((connection) => Date.parse(connection.endsAt) - checked)
+        .sort((a, b) => a - b)
+        .at(0);
+}
+
+export function useFreshConnections(connections: Connection[], checkedAt: string) {
     useEffect(() => {
+        let shown = true;
+        let timer: number | undefined;
+        const after = (delay: number) => {
+            window.clearTimeout(timer);
+            timer = window.setTimeout(check, Math.min(delay, longestTimer));
+        };
+        const check = () => {
+            window.clearTimeout(timer);
+            reread(() => {
+                if (shown && document.visibilityState === 'visible') after(retryDelay);
+            });
+        };
         const returned = () => {
-            if (document.visibilityState === 'visible') reread();
+            if (document.visibilityState === 'visible') check();
         };
         const restored = (event: PageTransitionEvent) => {
-            if (event.persisted) reread();
+            if (event.persisted) check();
         };
-        rereadShown = reread;
+        const nextEnd = untilNextEnd(connections, checkedAt);
+        if (nextEnd !== undefined) after(nextEnd + settleDelay);
+        checkShown = check;
         document.addEventListener('visibilitychange', returned);
         window.addEventListener('pageshow', restored);
         return () => {
-            if (rereadShown === reread) rereadShown = undefined;
+            shown = false;
+            window.clearTimeout(timer);
+            if (checkShown === check) checkShown = undefined;
             document.removeEventListener('visibilitychange', returned);
             window.removeEventListener('pageshow', restored);
         };
-    }, []);
-
-    useEffect(() => {
-        const now = Date.now();
-        const nextEnd = connections
-            .filter((connection) => !isEnded(connection))
-            .map((connection) => Date.parse(connection.endsAt))
-            .filter((end) => end > now)
-            .sort((a, b) => a - b)
-            .at(0);
-        if (nextEnd === undefined) return;
-        const timer = window.setTimeout(reread, Math.min(nextEnd - now + 1000, longestTimer));
-        return () => window.clearTimeout(timer);
-    }, [connections]);
+    }, [connections, checkedAt]);
 }
 
 export function useRows(list: Connection[], hold: boolean) {

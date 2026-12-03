@@ -146,8 +146,7 @@ pub async fn revoke(owner_id: i64, connection_id: i64) -> laravel::Result<bool> 
     owned.exists().await
 }
 
-pub async fn connections(owner_id: i64) -> laravel::Result<Vec<ConnectionRow>> {
-    let now = laravel::now().timestamp();
+pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<ConnectionRow>> {
     let connections = Connection::query()
         .filter(Connection::user_id.eq(owner_id))
         .order_by(Connection::created_at.desc())
