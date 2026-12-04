@@ -180,6 +180,15 @@ export class Phone {
         return ((await this.card.getByRole('status').textContent()) ?? '').split('.')[0];
     }
 
+    async landing() {
+        const landed = await this.page.waitForFunction((labels) => {
+            if (document.querySelector('main[data-screen=login]')) return 'login';
+            const shown = document.querySelector('section[aria-label^="This "] [role=status]')?.textContent ?? '';
+            return shown !== '' && !labels.some((label) => shown.startsWith(label)) && 'home';
+        }, busy);
+        return landed.jsonValue();
+    }
+
     async answered(path: string, action: () => Promise<void>) {
         const response = this.page.waitForResponse((response) => new URL(response.url()).pathname === path);
         await action();

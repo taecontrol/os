@@ -114,7 +114,7 @@ void test('coming back to Home shows what OS and the phone hold now', async () =
     await Promise.all([sent.gate, reread]);
     await installation.changePassword(browser, 'bea@example.com');
     sessionEnded.release();
-    await phone.page.waitForSelector('main[data-screen=login]');
+    assert.equal(await phone.landing(), 'login');
     await phone.close();
 });
 
