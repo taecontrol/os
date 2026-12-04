@@ -15,6 +15,11 @@ pub const PASSWORD: &str = "violet kayak under the pier";
 pub const NEW_PASSWORD: &str = "seven lanterns drift north";
 pub const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
 pub const VERIFIER: &str = "synthetic-verifier-for-protocol-tests-0123456789";
+pub const PHONE_KEY: &str = "BOTrmG4TsLCsUdjZp6CsJYp0u5arilItmLPo1_GCCnPa85zsHptOB2h7O7L0HKynUOFcQH0FNdlVmKLvqt2YJWU";
+pub const OTHER_PHONE_KEY: &str =
+    "BDmkAWLLohuuGLUq_7INCDbCLN5H6ugeDTR2Wy700l08VbiumKwl3mFctKJT5v1yW7Ex12lKGd6kYYT93x7gePc";
+pub const PHONE_SECRET: &str = "AAECAwQFBgcICQoLDA0ODw";
+pub const OTHER_PHONE_SECRET: &str = "ZGVmZ2hpamtsbW5vcHFycw";
 
 pub fn with_agents() -> Application {
     app::testing::configure()
@@ -35,6 +40,18 @@ pub async fn printed_link(app: &Application, arguments: &[&str]) -> String {
     let command = app.command_args(arguments).await;
     command.assert_successful();
     command.output().trim().to_owned()
+}
+
+pub fn apple_address(phone: &str) -> String {
+    format!("https://web.push.apple.com/synthetic-{phone}")
+}
+
+pub async fn register_phone(app: &Application, signed_in: &TestResponse, endpoint: &str) -> TestResponse {
+    let keys = json!({ "endpoint": endpoint, "p256dh": PHONE_KEY, "auth": PHONE_SECRET });
+    app.post("/push-subscriptions")
+        .with_cookies_from(signed_in)
+        .json(keys)
+        .await
 }
 
 pub async fn sign_in(app: &Application, email: &str, password: &str) -> TestResponse {
