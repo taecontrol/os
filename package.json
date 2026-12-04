@@ -11,7 +11,8 @@
         "ssr": "node bootstrap/ssr/app.js",
         "types:check": "tsc --noEmit",
         "check": "vp check",
-        "check:fix": "vp check --fix"
+        "check:fix": "vp check --fix",
+        "test:browser": "node --test tests/browser/"
     },
     "dependencies": {
         "@inertiajs/react": "^3.8.0",
@@ -33,6 +34,7 @@
         "concurrently": "^10.0.6",
         "laravel-vite-plugin": "^3.2.0",
         "nodemon": "3.1.11",
+        "playwright": "1.65.1",
         "vite-plus": "1.8.0"
     },
     "engines": {
