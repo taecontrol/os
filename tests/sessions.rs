@@ -3,8 +3,9 @@ mod support;
 use app::clients::Client;
 use laravel::testing::prelude::*;
 use support::{
-    NEW_PASSWORD, PASSWORD, account, approval, authorization, choose, connection, discover, mcp, printed_link,
-    remember_cookie, session_cookie, sign_in, user, with_agents,
+    NEW_PASSWORD, PASSWORD, PHONE_KEY, PHONE_SECRET, account, apple_address, approval, authorization, choose,
+    connection, discover, mcp, printed_link, register_phone, remember_cookie, session_cookie, sign_in, user,
+    with_agents,
 };
 
 #[laravel::test(app = with_agents)]
@@ -143,9 +144,29 @@ async fn a_remembered_sign_in_lasts_four_hundred_days(app: Application) -> larav
 async fn signing_out_and_changing_the_password_decide_which_devices_keep_access(
     app: Application,
 ) -> laravel::Result<()> {
-    user("ana@example.com").await?;
+    let ana = user("ana@example.com").await?;
+    user("bea@example.com").await?;
     let first = sign_in(&app, "ana@example.com", PASSWORD).await;
     let second = sign_in(&app, "ana@example.com", PASSWORD).await;
+    let bea = sign_in(&app, "bea@example.com", PASSWORD).await;
+    let (ana_phone, ana_tablet, bea_phone) = (
+        apple_address("ana-phone"),
+        apple_address("ana-tablet"),
+        apple_address("bea-phone"),
+    );
+    let phones = async |owner: i64, endpoints: &[&String]| {
+        app.assert_database_count("push_subscriptions", endpoints.len() as u64 + 1)
+            .await;
+        for endpoint in endpoints {
+            app.assert_database_has("push_subscriptions", json!({ "user_id": owner, "endpoint": endpoint }))
+                .await;
+        }
+        app.assert_database_has("push_subscriptions", json!({ "endpoint": bea_phone }))
+            .await;
+    };
+    for (signed_in, endpoint) in [(&first, &ana_phone), (&second, &ana_tablet), (&bea, &bea_phone)] {
+        register_phone(&app, signed_in, endpoint).await.assert_no_content();
+    }
 
     assert!(
         app.get("/")
@@ -174,15 +195,69 @@ async fn signing_out_and_changing_the_password_decide_which_devices_keep_access(
     let (session, value) = session_cookie(&second);
     let still = account(app.get("/").cookie(&session, &value)).await;
     assert_eq!(still.as_deref(), Some("ana@example.com"));
+    phones(ana.id, &[&ana_phone, &ana_tablet]).await;
 
     let first = sign_in(&app, "ana@example.com", PASSWORD).await;
+    app.post("/logout")
+        .with_cookies_from(&first)
+        .form([("endpoint", ana_phone.as_str())])
+        .await
+        .assert_redirect();
+    phones(ana.id, &[&ana_tablet]).await;
+
+    let first = sign_in(&app, "ana@example.com", PASSWORD).await;
+    register_phone(&app, &first, &ana_phone).await.assert_no_content();
+    phones(ana.id, &[&ana_phone, &ana_tablet]).await;
     let link = printed_link(&app, &["user:password-link", "ana@example.com"]).await;
     let third = choose(app.post(&link), NEW_PASSWORD).await;
+    phones(ana.id, &[]).await;
 
     assert_eq!(account(app.get("/").with_cookies_from(&first)).await, None);
     assert_eq!(account(app.get("/").with_cookies_from(&second)).await, None);
     let own = account(app.get("/").with_cookies_from(&third)).await;
     assert_eq!(own.as_deref(), Some("ana@example.com"));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_agents)]
+async fn the_phone_routes_answer_only_the_browser_of_a_signed_in_user(app: Application) -> laravel::Result<()> {
+    let ana = user("ana@example.com").await?;
+    let signed_in = sign_in(&app, "ana@example.com", PASSWORD).await;
+    let agent = connection(&ana, Client::Codex, 7).await?;
+    let (kept, new) = (apple_address("kept"), apple_address("new"));
+    register_phone(&app, &signed_in, &kept).await.assert_no_content();
+    let check = || app.post("/push-subscriptions/check").json(json!({ "endpoint": kept }));
+
+    let requests = || {
+        let registration = json!({ "endpoint": new, "p256dh": PHONE_KEY, "auth": PHONE_SECRET });
+        [
+            app.post("/push-subscriptions").json(registration),
+            check(),
+            app.delete("/push-subscriptions").json(json!({ "endpoint": kept })),
+        ]
+    };
+    for request in requests() {
+        request.await.assert_unauthorized();
+    }
+    for request in requests() {
+        request.token(&agent.token).await.assert_unauthorized();
+    }
+    for request in requests() {
+        let forged = request
+            .header("sec-fetch-site", "cross-site")
+            .with_cookies_from(&signed_in);
+        forged.await.assert_status(419);
+    }
+    check()
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "held": true }));
+    app.assert_database_has("push_subscriptions", json!({ "user_id": ana.id, "endpoint": kept }))
+        .await;
+    app.assert_database_count("push_subscriptions", 1).await;
+    assert_eq!(mcp(&app, &agent.token).await, StatusCode::OK);
 
     Ok(())
 }

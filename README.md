@@ -25,6 +25,16 @@ Open `http://localhost:8000` in your browser. `laravel dev` starts the Rust web 
 
 No agent can connect until you allow its app. To connect Claude Code or Codex to your local installation, set `ALLOWED_CLIENTS=claude-code,codex` in `.env`, then add `http://localhost:8000/mcp` as an MCP server in the app. Each user finds the steps under Connect an agent in OS.
 
+## Turn on notifications
+
+Users turn notifications on for each iPhone from Home, in OS opened from the Home Screen on iOS 18.4 or later. The installation needs a push key first. Write one to a new file, put its contents in `VAPID_PRIVATE_KEY`, then delete the file:
+
+```sh
+laravel push:key storage/app/vapid.key
+```
+
+Replacing the key later leaves every phone unreachable until its user turns notifications off and on again.
+
 ## Manage users
 
 OS sends no email. Create each user from the console, then hand them the link the command prints. The link lets them choose a password and works for 60 minutes:
@@ -78,6 +88,7 @@ Laravel Cloud sets `APP_KEY`, `DATABASE_URL`, and the listening host and port au
 ```sh
 APP_URL=https://your-installation.example.com
 ALLOWED_CLIENTS=claude-ai,claude-code,codex
+VAPID_PRIVATE_KEY=<the contents of the file os push:key wrote>
 SESSION_DRIVER=database
 CACHE_STORE=database
 ```

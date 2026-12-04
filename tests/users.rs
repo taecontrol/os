@@ -4,8 +4,8 @@ use app::models::{Connection, User};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use support::{
-    NEW_PASSWORD, PASSWORD, VERIFIER, account, authorize, choose, connect, exchange, listed, mcp, printed_link,
-    refused_with, remember_cookie, session_cookie, sign_in, with_agents,
+    NEW_PASSWORD, PASSWORD, VERIFIER, account, apple_address, authorize, choose, connect, exchange, listed, mcp,
+    printed_link, refused_with, register_phone, remember_cookie, session_cookie, sign_in, with_agents,
 };
 
 #[laravel::test]
@@ -53,6 +53,10 @@ async fn deleting_and_recreating_an_email_keeps_the_accounts_apart(app: Applicat
     let ana_token = connect(&app, &old_ana).await;
     let pending = authorize(&app, &old_ana).await;
     let bea_token = connect(&app, &bea).await;
+    let bea_phone = apple_address("bea-phone");
+    for (signed_in, endpoint) in [(&old_ana, apple_address("ana-phone")), (&bea, bea_phone.clone())] {
+        register_phone(&app, signed_in, &endpoint).await.assert_no_content();
+    }
     let ana_connection = Connection::first_where(Connection::user_id.eq(ana.id)).await?;
     let ana_connection = ana_connection.map_or(0, |row| row.id);
     let bea_rows = listed(&app, &bea).await;
@@ -79,9 +83,16 @@ async fn deleting_and_recreating_an_email_keeps_the_accounts_apart(app: Applicat
     let bea_home = account(app.get("/").with_cookies_from(&bea)).await;
     assert_eq!(bea_home.as_deref(), Some("bea@example.com"));
     sign_in(&app, "bea@example.com", PASSWORD).await.assert_authenticated();
-    for table in ["connections", "agent_tokens", "authorization_codes"] {
+    for table in [
+        "connections",
+        "agent_tokens",
+        "authorization_codes",
+        "push_subscriptions",
+    ] {
         app.assert_database_missing(table, json!({ "user_id": ana.id })).await;
     }
+    app.assert_database_has("push_subscriptions", json!({ "endpoint": bea_phone }))
+        .await;
     assert_eq!(mcp(&app, &ana_token).await, StatusCode::UNAUTHORIZED);
     let late = exchange(&app, &pending, VERIFIER, &[]).await;
     assert!(refused_with(&late, "invalid_grant"));

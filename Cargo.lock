@@ -3104,6 +3104,7 @@ dependencies = [
  "http",
  "laravel-rust",
  "mimalloc",
+ "ring",
  "rmcp",
  "serde",
  "serde_json",
@@ -3112,6 +3113,7 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
+ "url",
 ]
 
 [[package]]

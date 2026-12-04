@@ -240,9 +240,12 @@ importers:
       nodemon:
         specifier: 3.1.11
         version: 3.1.11
+      playwright:
+        specifier: 1.65.1
+        version: 1.65.1
       vite-plus:
         specifier: 1.8.0
-        version: 1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(typescript@5.9.3)
+        version: 1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3)
 
 packages:
 
@@ -1361,6 +1364,16 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
+  playwright-core@1.65.1:
+    resolution: {integrity: sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw==}
+    engines: {node: '>=20'}
+    hasBin: true
+
+  playwright@1.65.1:
+    resolution: {integrity: sha512-vJ1FuoOrNwOKHUIVEvSt3jT1L+wjjDpwhwIstKtfvTh8XIG4FG4bIFuvNdMxi81LGfAhUgUZleVFaOLY4RIUUw==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   pngjs@7.0.0:
     resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
     engines: {node: '>=14.19.0'}
@@ -2327,7 +2340,7 @@ snapshots:
 
   obug@3.0.0: {}
 
-  oxfmt@0.79.0(vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(typescript@5.9.3)):
+  oxfmt@0.79.0(vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3)):
     dependencies:
       tinypool: 2.2.0
     optionalDependencies:
@@ -2350,9 +2363,9 @@ snapshots:
       '@oxfmt/binding-win32-arm64-msvc': 0.79.0
       '@oxfmt/binding-win32-ia32-msvc': 0.79.0
       '@oxfmt/binding-win32-x64-msvc': 0.79.0
-      vite-plus: 1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(typescript@5.9.3)
+      vite-plus: 1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3)
 
-  oxlint@1.94.0(vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(typescript@5.9.3)):
+  oxlint@1.94.0(vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3)):
     optionalDependencies:
       '@oxlint/binding-android-arm-eabi': 1.94.0
       '@oxlint/binding-android-arm64': 1.94.0
@@ -2373,7 +2386,7 @@ snapshots:
       '@oxlint/binding-win32-arm64-msvc': 1.94.0
       '@oxlint/binding-win32-ia32-msvc': 1.94.0
       '@oxlint/binding-win32-x64-msvc': 1.94.0
-      vite-plus: 1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(typescript@5.9.3)
+      vite-plus: 1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3)
 
   pathe@2.0.3: {}
 
@@ -2382,6 +2395,12 @@ snapshots:
   picomatch@2.3.2: {}
 
   picomatch@4.0.7: {}
+
+  playwright-core@1.65.1: {}
+
+  playwright@1.65.1:
+    dependencies:
+      playwright-core: 1.65.1
 
   pngjs@7.0.0: {}
 
@@ -2503,7 +2522,7 @@ snapshots:
       picocolors: 1.1.1
       picomatch: 2.3.2
 
-  vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(typescript@5.9.3):
+  vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3):
     dependencies:
       '@oxc-project/runtime': 0.159.0
       '@oxc-project/types': 0.159.0
@@ -2515,8 +2534,8 @@ snapshots:
       '@vitest/snapshot': 5.1.1
       '@vitest/spy': 5.1.1
       '@vitest/utils': 5.1.1
-      oxfmt: 0.79.0(vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(typescript@5.9.3))
-      oxlint: 1.94.0(vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(typescript@5.9.3))
+      oxfmt: 0.79.0(vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3))
+      oxlint: 1.94.0(vite-plus@1.8.0(@types/node@22.20.7)(@vitest/ui@5.1.1)(jiti@2.7.0)(playwright@1.65.1)(typescript@5.9.3))
       tsrs: 7.1.0-beta.tsrs4
       vite: '@voidzero-dev/vite-plus-core@8.3.8001(@types/node@22.20.7)(jiti@2.7.0)(typescript@5.9.3)'
       vitest: 5.1.1(@types/node@22.20.7)(@vitest/browser-preview@5.1.1)(@vitest/ui@5.1.1)(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@22.20.7)(jiti@2.7.0)(typescript@5.9.3))
@@ -2529,6 +2548,7 @@ snapshots:
       '@voidzero-dev/vite-plus-linux-x64-musl': 1.8.0
       '@voidzero-dev/vite-plus-win32-arm64-msvc': 1.8.0
       '@voidzero-dev/vite-plus-win32-x64-msvc': 1.8.0
+      playwright: 1.65.1
     transitivePeerDependencies:
       - '@arethetypeswrong/core'
       - '@astrojs/compiler-rs'

@@ -25,6 +25,9 @@ pub fn configure() -> ApplicationBuilder {
                 .channels(routes::channels::routes)
                 .health("/up");
         })
+        .with_errors(|errors, _| {
+            errors.dont_flash(["endpoint", "p256dh", "auth"]);
+        })
         .with_middleware(|middleware, _| {
             middleware.append(guard_mcp_origin);
             middleware.web(|web| {

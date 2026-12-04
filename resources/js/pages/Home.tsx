@@ -18,6 +18,7 @@ import {
 import { moveName } from '../components/list-motion';
 import { screenChange } from '../components/motion';
 import { Breakable } from '../components/sheet';
+import { ThisDevice, leaveThisDevice } from '../components/this-device';
 import {
     ChevronRightIcon,
     LargeTitle,
@@ -38,6 +39,7 @@ interface Props {
     connections: Connection[];
     mcpUrl: string;
     clients: ClientListing[];
+    pushKey: string | null;
 }
 
 const homeRowLimit = 3;
@@ -64,7 +66,18 @@ export default function Home(props: Props) {
     return <HomeScreen key={props.account} {...props} />;
 }
 
-function HomeScreen({ name, email, connections, mcpUrl, clients }: Props) {
+function signOut() {
+    void leaveThisDevice().then((departure) => {
+        if (!departure) return;
+        router.post('/logout', departure.endpoint ? { endpoint: departure.endpoint } : {}, {
+            viewTransition: screenChange('leave'),
+            onSuccess: departure.signedOut,
+            onFinish: departure.finished,
+        });
+    });
+}
+
+function HomeScreen({ name, email, connections, mcpUrl, clients, pushKey }: Props) {
     const { refreshFailed } = useFreshConnections();
     const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed);
     const rows = useRows(connections, holding);
@@ -143,9 +156,10 @@ function HomeScreen({ name, email, connections, mcpUrl, clients }: Props) {
                         </div>
                     </>
                 )}
+                <ThisDevice pushKey={pushKey} />
                 <div data-move="" style={moveName('card-signout')} className={`mt-8 overflow-hidden ${card}`}>
                     <Button
-                        onClick={() => router.post('/logout', {}, { viewTransition: screenChange('leave') })}
+                        onClick={signOut}
                         className="h-11 w-full px-4 text-center text-[16px] font-medium text-danger outline-none hover:bg-neutral-50 focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-500)] active:bg-neutral-100 dark:text-danger-dark dark:hover:bg-neutral-800/60 dark:focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-400)] dark:active:bg-neutral-800"
                     >
                         Sign out

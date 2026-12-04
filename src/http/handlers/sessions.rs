@@ -1,4 +1,4 @@
-use laravel::auth::Auth;
+use laravel::auth::{Auth, Authenticated};
 use laravel::hash::Password;
 use laravel::inertia::{self, Inertia, Page, props};
 use laravel::prelude::*;
@@ -7,6 +7,7 @@ use laravel::validation::{ValidRequest, invalid};
 
 use crate::http::handlers::home;
 use crate::models::User;
+use crate::push;
 
 const FAILED_LOGINS: Limit = Limit::per_minute(5);
 
@@ -18,6 +19,12 @@ pub struct Login {
     email: String,
     #[validate(required)]
     password: Password,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct SignOut {
+    endpoint: Option<String>,
 }
 
 #[laravel::auth::page(login)]
@@ -43,7 +50,15 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     Ok(Redirect::intended(home::show, ()))
 }
 
-pub async fn destroy(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redirect> {
+pub async fn destroy(
+    auth: Auth<User>,
+    Authenticated(user): Authenticated<User>,
+    inertia: Inertia,
+    Valid(sign_out): Valid<SignOut>,
+) -> laravel::Result<Redirect> {
+    if let Some(endpoint) = &sign_out.endpoint {
+        push::remove(user.id, endpoint).await?;
+    }
     auth.logout().await?;
     inertia.clear_history();
 

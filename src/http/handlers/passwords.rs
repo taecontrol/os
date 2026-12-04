@@ -1,4 +1,5 @@
 use laravel::auth::Auth;
+use laravel::db;
 use laravel::hash::{Password, PasswordHash};
 use laravel::inertia::{self, Page, props};
 use laravel::model::update;
@@ -9,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::http::handlers::home;
 use crate::models::User;
+use crate::push;
 
 pub const MIN_LENGTH: usize = 15;
 pub const MAX_LENGTH: usize = 64;
@@ -47,8 +49,12 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Respo
     };
     let chosen: ChosenPassword = request.validate().await?;
 
-    update!(user {
-        password: &chosen.password
+    db::transaction(async |_| {
+        update!(user {
+            password: &chosen.password
+        })
+        .await?;
+        push::forget_every_device(user.id).await
     })
     .await?;
     auth.login(&user).remember(true).await?;
