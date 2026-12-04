@@ -98,8 +98,22 @@ void test('coming back to Home shows what OS and the phone hold now', async () =
     await phone.setPermission('granted');
     assert.equal(await phone.returnToApp(), 'On');
 
-    await installation.changePassword(browser, 'bea@example.com');
+    const sent = released();
+    const sessionEnded = released();
+    await phone.page.route(
+        '**/push-subscriptions/check',
+        async (route) => {
+            sent.release();
+            await sessionEnded.gate;
+            await route.continue();
+        },
+        { times: 1 },
+    );
+    const reread = phone.page.waitForResponse((response) => isRecoveryRead(response.request()));
     await phone.comeBack();
+    await Promise.all([sent.gate, reread]);
+    await installation.changePassword(browser, 'bea@example.com');
+    sessionEnded.release();
     await phone.page.waitForSelector('main[data-screen=login]');
     await phone.close();
 });
