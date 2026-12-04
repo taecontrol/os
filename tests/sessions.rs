@@ -228,11 +228,6 @@ async fn the_phone_routes_answer_only_the_browser_of_a_signed_in_user(app: Appli
     let (kept, new) = (apple_address("kept"), apple_address("new"));
     register_phone(&app, &signed_in, &kept).await.assert_no_content();
     let check = || app.post("/push-subscriptions/check").json(json!({ "endpoint": kept }));
-    check()
-        .with_cookies_from(&signed_in)
-        .await
-        .assert_ok()
-        .assert_json(json!({ "held": true }));
 
     let requests = || {
         let registration = json!({ "endpoint": new, "p256dh": PHONE_KEY, "auth": PHONE_SECRET });
@@ -254,6 +249,11 @@ async fn the_phone_routes_answer_only_the_browser_of_a_signed_in_user(app: Appli
             .with_cookies_from(&signed_in);
         forged.await.assert_status(419);
     }
+    check()
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "held": true }));
     app.assert_database_has("push_subscriptions", json!({ "user_id": ana.id, "endpoint": kept }))
         .await;
     app.assert_database_count("push_subscriptions", 1).await;
