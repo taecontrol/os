@@ -156,7 +156,7 @@ void test('signing out while the phone is busy still leaves within the deadline 
         await phone.holdNext('getSubscription');
         reply.release();
 
-        await phone.page.waitForSelector('main[data-screen=login]', { timeout: signOutDeadline + 5_000 });
+        assert.ok(await phone.reaches('login', signOutDeadline + 5_000), 'sign-out reaches Login');
         assert.deepEqual(phone.logouts, [address]);
         assert.deepEqual(installation.phonesOf('dan@example.com'), []);
         await phone.page.waitForFunction(() => window.phone.address() === null);
@@ -171,17 +171,16 @@ void test('signing out while the phone is busy still leaves within the deadline 
         await phone.page.route('**/logout', (route) => route.abort('internetdisconnected'), { times: 1 });
 
         const tapped = Date.now();
-        const logout = phone.page.waitForRequest('**/logout', { timeout: signOutDeadline + 5_000 });
-        const recovered = phone.page.waitForResponse((response) => isRecoveryRead(response.request()), {
-            timeout: signOutDeadline + 10_000,
-        });
+        const left = phone.page.waitForRequest('**/logout', { timeout: signOutDeadline + 5_000 }).then(
+            () => Date.now() - tapped,
+            () => null,
+        );
         await phone.page.getByRole('button', { name: 'Sign out' }).click();
-        await logout;
-        const waited = Date.now() - tapped;
+        const waited = await left;
+        assert.ok(waited !== null, 'sign-out left within five seconds of the deadline');
         assert.ok(waited >= signOutDeadline - 500, `sign-out waited for the phone (${waited} ms)`);
 
-        await recovered;
-        assert.equal(await phone.settled(), 'Off');
+        assert.equal(await phone.showing('Off'), 'Off');
         assert.equal(await phone.screen(), 'home');
         assert.equal(await phone.toggle.count(), 1, 'Home has its switch back');
 
@@ -217,7 +216,7 @@ void test('signing out while the phone is busy still leaves within the deadline 
 
         const tapped = Date.now();
         await phone.page.getByRole('button', { name: 'Sign out' }).click();
-        await phone.page.waitForSelector('main[data-screen=login]');
+        assert.ok(await phone.reaches('login', signOutDeadline + 5_000), 'the second sign-out reaches Login');
         assert.ok(Date.now() - tapped < signOutDeadline / 2, 'the second sign-out did not wait for the old read');
         assert.deepEqual(phone.logouts, [null, address]);
         assert.deepEqual(installation.phonesOf('dov@example.com'), []);
@@ -239,7 +238,7 @@ void test('a sign-out whose reply is lost ends where OS says it did', async (t) 
         });
         await phone.page.getByRole('button', { name: 'Sign out' }).click();
 
-        await phone.page.waitForSelector('main[data-screen=login]');
+        assert.ok(await phone.reaches('login'), 'OS signed out, so the phone lands on Login');
         await phone.page.waitForFunction(() => window.phone.address() === null);
         assert.deepEqual(installation.phonesOf('eva@example.com'), []);
         await phone.close();

@@ -180,6 +180,22 @@ export class Phone {
         return ((await this.card.getByRole('status').textContent()) ?? '').split('.')[0];
     }
 
+    async showing(label: string, timeout = 10_000) {
+        const status = this.card.getByRole('status');
+        await status
+            .filter({ hasText: new RegExp(`^${label}(\\.|$)`) })
+            .waitFor({ timeout })
+            .catch(() => undefined);
+        return ((await status.textContent()) ?? '').split('.')[0];
+    }
+
+    reaches(screen: string, timeout = 10_000) {
+        return this.page.waitForSelector(`main[data-screen=${screen}]`, { timeout }).then(
+            () => true,
+            () => false,
+        );
+    }
+
     async landing() {
         const landed = await this.page.waitForFunction((labels) => {
             if (document.querySelector('main[data-screen=login]')) return 'login';
