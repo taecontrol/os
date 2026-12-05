@@ -9,6 +9,7 @@ use crate::models::{AuditEntry, Connection, Liveness, Outcome, Reason};
 use crate::notifications;
 
 pub const DEFAULT_PAGE_SIZE: usize = 40;
+pub const MAX_PAGE_SIZE: usize = 1_000;
 pub const HOME_PREVIEW_SIZE: usize = 3;
 pub const CONNECTION_PREVIEW_SIZE: usize = 3;
 pub const INTERRUPTED_AFTER_SECONDS: i64 = 120;

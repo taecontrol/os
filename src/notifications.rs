@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use laravel::model::create;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::capabilities::Capability;
 use crate::gate::{self, Admission, Attempt, EntryId, Failure, Finished};
@@ -20,12 +20,19 @@ pub const fn tool_name() -> &'static str {
 #[serde(deny_unknown_fields)]
 pub struct Arguments {
     pub message: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_string")]
     pub details: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_string")]
     pub purpose: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_string")]
     pub session: Option<String>,
+}
+
+fn optional_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,14 +74,15 @@ impl InputProblem {
 
 impl Draft {
     pub fn parse(arguments: &Arguments) -> Result<Self, InputProblem> {
+        let raw_message_len = arguments.message.chars().count();
+        if raw_message_len > MESSAGE_MAX_CHARS {
+            return Err(InputProblem::MessageTooLong(raw_message_len));
+        }
         let message = normalize_newlines(&arguments.message);
         let message = message.trim();
         let message_len = message.chars().count();
         if message_len == 0 {
             return Err(InputProblem::MessageBlank);
-        }
-        if message_len > MESSAGE_MAX_CHARS {
-            return Err(InputProblem::MessageTooLong(message_len));
         }
         if message
             .chars()
@@ -86,14 +94,14 @@ impl Draft {
         let details = match &arguments.details {
             None => None,
             Some(raw) => {
+                let raw_details_len = raw.chars().count();
+                if raw_details_len > DETAILS_MAX_CHARS {
+                    return Err(InputProblem::DetailsTooLong(raw_details_len));
+                }
                 let normalized = normalize_newlines(raw);
                 if normalized.trim().is_empty() {
                     None
                 } else {
-                    let details_len = normalized.chars().count();
-                    if details_len > DETAILS_MAX_CHARS {
-                        return Err(InputProblem::DetailsTooLong(details_len));
-                    }
                     if normalized
                         .chars()
                         .any(|ch| gate::is_bidi_control(ch) || (ch.is_control() && ch != '\n' && ch != '\t'))
@@ -104,6 +112,21 @@ impl Draft {
                 }
             }
         };
+
+        if arguments
+            .purpose
+            .as_deref()
+            .is_some_and(|raw| raw.chars().count() > gate::PURPOSE_MAX_CHARS)
+        {
+            return Err(InputProblem::Malformed);
+        }
+        if arguments
+            .session
+            .as_deref()
+            .is_some_and(|raw| raw.chars().count() > gate::SESSION_MAX_CHARS)
+        {
+            return Err(InputProblem::Malformed);
+        }
 
         Ok(Self {
             message: message.to_owned(),
@@ -161,7 +184,7 @@ impl Attempt for SendNotification {
             navigate: &navigate,
         };
 
-        match push::deliver(admission.user_id, &message).await {
+        match push::deliver(admission.user_id, &message, push::DELIVERY_BUDGET).await {
             Ok(Delivery::Sent) => Finished::Succeeded(()),
             Ok(Delivery::NoRecipients) => Finished::Failed(Failure::NoRecipients),
             Ok(Delivery::TimedOut) => Finished::Failed(Failure::TimedOut),

@@ -2,6 +2,8 @@ pub mod crypto;
 pub mod transport;
 pub mod vapid;
 
+use std::time::Duration;
+
 use base64::Engine;
 use base64::alphabet::URL_SAFE;
 use base64::engine::DecodePaddingMode;
@@ -22,6 +24,7 @@ use crate::oauth;
 use crate::push::transport::{Answer, Endpoint, Outgoing, PushTransport, Unreached};
 
 pub const KEY_SETTING: &str = "VAPID_PRIVATE_KEY";
+pub const DELIVERY_BUDGET: Duration = Duration::from_secs(20);
 const MAX_ENDPOINT_LENGTH: usize = 1024;
 const APPLE_PUSH_DOMAIN: &str = "push.apple.com";
 const AUTH_SECRET_BYTES: usize = 16;
@@ -229,7 +232,7 @@ pub fn build_declarative_payload(message: &Message<'_>) -> Result<Vec<u8>, Undel
     Ok(payload)
 }
 
-pub async fn deliver(owner_id: i64, message: &Message<'_>) -> Result<Delivery, Undeliverable> {
+pub async fn deliver(owner_id: i64, message: &Message<'_>, budget: Duration) -> Result<Delivery, Undeliverable> {
     let push_key = laravel::resolve::<PushKey>()
         .await
         .map_err(|_| Undeliverable::Unavailable)?;
@@ -299,7 +302,13 @@ pub async fn deliver(owner_id: i64, message: &Message<'_>) -> Result<Delivery, U
         ));
     }
 
-    let results: Vec<(i64, i64, Answer)> = stream::iter(prepared)
+    let mut accepted = 0usize;
+    let mut uncertain = 0usize;
+    let mut definite_errors = local_failures;
+    let mut gone = Vec::new();
+    let deadline = tokio::time::Instant::now() + budget;
+
+    let mut deliveries = stream::iter(prepared)
         .map(|(id, revision, outgoing)| {
             let transport = transport.clone();
             async move {
@@ -307,35 +316,38 @@ pub async fn deliver(owner_id: i64, message: &Message<'_>) -> Result<Delivery, U
                 (id, revision, answer)
             }
         })
-        .buffer_unordered(MAX_CONCURRENT_PUSHES)
-        .collect()
-        .await;
+        .buffer_unordered(MAX_CONCURRENT_PUSHES);
 
-    let mut accepted = 0usize;
-    let mut uncertain = 0usize;
-    let mut definite_errors = local_failures;
-
-    for (id, revision, answer) in results {
-        match answer {
-            Answer::Accepted => accepted += 1,
-            Answer::Gone => {
-                if PushSubscription::query()
-                    .filter(
-                        PushSubscription::id.eq(id)
-                            & PushSubscription::user_id.eq(owner_id)
-                            & PushSubscription::revision.eq(revision),
-                    )
-                    .delete()
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!(subscription_id = id, "Could not remove dead push subscription");
+    loop {
+        match tokio::time::timeout_at(deadline, deliveries.next()).await {
+            Ok(Some((id, revision, answer))) => match answer {
+                Answer::Accepted => accepted += 1,
+                Answer::Gone => gone.push((id, revision)),
+                Answer::Unreachable(Unreached::Timeout | Unreached::Interrupted) => uncertain += 1,
+                Answer::Unreachable(Unreached::Connect) | Answer::ServerError(_) | Answer::Rejected(_) => {
+                    definite_errors += 1;
                 }
+            },
+            Ok(None) => break,
+            Err(_) => {
+                uncertain += 1;
+                break;
             }
-            Answer::Unreachable(Unreached::Timeout | Unreached::Interrupted) => uncertain += 1,
-            Answer::Unreachable(Unreached::Connect) | Answer::ServerError(_) | Answer::Rejected(_) => {
-                definite_errors += 1;
-            }
+        }
+    }
+
+    for (id, revision) in gone {
+        if PushSubscription::query()
+            .filter(
+                PushSubscription::id.eq(id)
+                    & PushSubscription::user_id.eq(owner_id)
+                    & PushSubscription::revision.eq(revision),
+            )
+            .delete()
+            .await
+            .is_err()
+        {
+            tracing::warn!(subscription_id = id, "Could not remove dead push subscription");
         }
     }
 

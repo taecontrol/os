@@ -11,8 +11,8 @@ use crate::grants;
 use crate::models::{AuditEntry, Connection, GrantMode, Liveness, Outcome, Reason};
 
 const ACTION_BUDGET: Duration = Duration::from_secs(30);
-const PURPOSE_MAX_CHARS: usize = 200;
-const SESSION_MAX_CHARS: usize = 128;
+pub const PURPOSE_MAX_CHARS: usize = 200;
+pub const SESSION_MAX_CHARS: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]

@@ -661,3 +661,100 @@ async fn secrets_never_appear_in_trace_logs_tool_responses_audit_rows_or_inbox_p
 
     Ok(())
 }
+
+#[laravel::test(app = with_push_key)]
+async fn mcp_rejects_requests_outside_advertised_input_schema(app: Application) -> laravel::Result<()> {
+    let owner = support::user("schema-strict@example.com").await?;
+    let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        Capability::SendNotification,
+        GrantMode::Allow,
+    )
+    .await?;
+
+    let invalid_payloads = [
+        json!({ "message": format!("{} ", "a".repeat(200)) }),
+        json!({ "message": "ok", "details": Value::Null }),
+        json!({ "message": "ok", "details": " ".repeat(10_001) }),
+        json!({ "message": "ok", "purpose": Value::Null }),
+        json!({ "message": "ok", "session": "s".repeat(129) }),
+    ];
+
+    for payload in invalid_payloads {
+        let (status, response) = call_send(&app, &issued.token, payload).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response["result"]["isError"], true);
+        assert_eq!(response["result"]["structuredContent"]["outcome"], "invalid");
+        assert_eq!(response["result"]["structuredContent"]["reason"], "invalid_input");
+    }
+
+    assert_eq!(
+        Notification::query()
+            .filter(Notification::user_id.eq(owner.id))
+            .count()
+            .await?,
+        0
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_push_key)]
+async fn confirmed_push_succeeds_even_when_other_phones_exceed_the_delivery_budget(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = support::user("mixed-budget@example.com").await?;
+    let fast_endpoint = support::apple_address("fast-phone-accepted");
+    let slow_endpoint = support::apple_address("slow-phone-stalled");
+
+    for endpoint in [&fast_endpoint, &slow_endpoint] {
+        assert!(
+            push::subscribe(
+                &owner,
+                Subscription {
+                    endpoint,
+                    p256dh: support::PHONE_KEY,
+                    auth: support::PHONE_SECRET,
+                }
+            )
+            .await?
+        );
+    }
+
+    struct MixedTimingTransport {
+        fast_endpoint: String,
+    }
+
+    impl PushTransport for MixedTimingTransport {
+        fn send(&self, outgoing: Outgoing) -> Pin<Box<dyn Future<Output = Answer> + Send + '_>> {
+            let is_fast = outgoing.endpoint.as_str() == self.fast_endpoint;
+            Box::pin(async move {
+                if is_fast {
+                    Answer::Accepted
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    Answer::ServerError(503)
+                }
+            })
+        }
+    }
+
+    app.swap_as::<dyn PushTransport>(Arc::new(MixedTimingTransport { fast_endpoint }));
+
+    let outcome = push::deliver(
+        owner.id,
+        &push::Message {
+            title: "Claude",
+            body: "Done",
+            navigate: "https://os.example/inbox/1",
+        },
+        std::time::Duration::from_millis(80),
+    )
+    .await
+    .expect("delivery finished");
+    assert_eq!(outcome, push::Delivery::Sent);
+
+    Ok(())
+}

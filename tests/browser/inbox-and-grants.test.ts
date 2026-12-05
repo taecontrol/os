@@ -188,3 +188,106 @@ void test('a logged-out deep link to an inbox entry returns to that entry after 
 
     await context.close();
 });
+
+void test('permission switch reconciles lost responses after commit, handles offline unknown state, and preserves keyboard focus', async () => {
+    const email = 'grant-recovery@example.com';
+    const { context, page } = await signedInPage(email, 'Diego Sol', { width: 390, height: 844 });
+
+    const conn = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
+    const entryId = installation.seedEntry(email, {
+        connectionId: conn,
+        outcome: 'refused',
+        reason: 'not_granted',
+        message: 'Build ready',
+    });
+
+    await page.goto(`/inbox/${entryId}`);
+    await page.waitForSelector('[role=dialog]');
+    const dialog = page.getByRole('dialog');
+    const toggle = dialog.getByRole('switch');
+
+    await page.route(
+        `**/connections/${conn}/grants/notifications.send`,
+        async (route) => {
+            await route.fetch({ maxRedirects: 0 });
+            await route.abort('connectionreset');
+        },
+        { times: 1 },
+    );
+
+    await toggle.focus();
+    await page.keyboard.press('Space');
+    await page.waitForFunction(
+        () => document.querySelector('[role=dialog] [role=switch]')?.getAttribute('aria-checked') === 'true',
+    );
+    assert.equal(installation.grantMode(conn, 'notifications.send'), 'allow');
+    assert.equal(await dialog.getByRole('alert').count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'switch');
+
+    await page.keyboard.press('Space');
+    await page.waitForFunction(
+        () => document.querySelector('[role=dialog] [role=switch]')?.getAttribute('aria-checked') === 'false',
+    );
+    assert.equal(installation.grantMode(conn, 'notifications.send'), null);
+
+    await context.setOffline(true);
+    await toggle.click();
+    await dialog.getByRole('status').filter({ hasText: 'Status unknown' }).waitFor();
+    assert.equal(await dialog.getByRole('switch').count(), 0);
+
+    await context.setOffline(false);
+    await dialog.getByRole('button', { name: 'Check again' }).click();
+    await dialog.getByRole('switch').waitFor();
+    assert.equal(await dialog.getByRole('switch').getAttribute('aria-checked'), 'false');
+
+    await context.close();
+});
+
+void test('load older appends entries, keeps them when opening and stepping older entries, and reports offline failures', async () => {
+    const email = 'inbox-paging@example.com';
+    const { context, page } = await signedInPage(email, 'Mara Cruz', { width: 390, height: 844 });
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const conn = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude Desktop' });
+    const baseTime = Math.floor(Date.now() / 1000) - 3600;
+    let olderEntryId = 0;
+    for (let index = 1; index <= 50; index += 1) {
+        const id = installation.seedEntry(email, {
+            connectionId: conn,
+            outcome: 'succeeded',
+            startedAt: baseTime + index,
+            message: `Alert number ${index}`,
+        });
+        if (index === 5) olderEntryId = id;
+    }
+
+    await page.goto('/inbox');
+    await page.waitForSelector('main[data-screen=inbox]');
+    assert.equal(await page.locator('[data-entry]').count(), 40);
+    await page.getByText('Alert number 50').waitFor();
+
+    await context.setOffline(true);
+    await page.getByRole('button', { name: 'Load older' }).click();
+    await page.getByText('Couldn’t load older entries. Try again.').waitFor();
+    assert.deepEqual(pageErrors, []);
+    await context.setOffline(false);
+
+    await page.getByRole('button', { name: 'Load older' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-entry]').length === 50);
+    await page.getByText('Alert number 50').waitFor();
+    await page.getByText('Alert number 1', { exact: true }).waitFor();
+
+    await page.locator(`[data-entry="${olderEntryId}"]`).click();
+    await page.waitForSelector('[role=dialog]');
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText('Alert number 5').waitFor();
+    await dialog.getByRole('button', { name: 'Newer entry' }).click();
+    await dialog.getByText('Alert number 6').waitFor();
+
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('[data-entry]').count(), 50);
+
+    await context.close();
+});

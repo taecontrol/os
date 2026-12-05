@@ -107,13 +107,15 @@ export class Installation {
     ): number {
         const user = this.db().prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number };
         const now = Math.floor(Date.now() / 1000);
-        const expiresAt = now + (options.lifetimeDays ?? 30) * 86_400;
-        const revokedAt = options.revoked ? now - 60 : null;
+        const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+        const expiresAt = iso(now + (options.lifetimeDays ?? 30) * 86_400);
+        const revokedAt = options.revoked ? iso(now - 60) : null;
+        const createdAt = iso(now);
         const result = this.db()
             .prepare(
                 'INSERT INTO connections (user_id, client, name, expires_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
             )
-            .run(user.id, options.client, options.name, expiresAt, revokedAt, now, now);
+            .run(user.id, options.client, options.name, expiresAt, revokedAt, createdAt, createdAt);
         return Number(result.lastInsertRowid);
     }
 
@@ -134,7 +136,9 @@ export class Installation {
     ): number {
         const user = this.db().prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number };
         const now = options.startedAt ?? Math.floor(Date.now() / 1000);
-        const finishedAt = options.outcome === null ? null : (options.finishedAt ?? now);
+        const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+        const startedAt = iso(now);
+        const finishedAt = options.outcome === null ? null : iso(options.finishedAt ?? now);
         const entryResult = this.db()
             .prepare(
                 'INSERT INTO audit_entries (user_id, connection_id, capability, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -147,7 +151,7 @@ export class Installation {
                 options.reason ?? null,
                 options.purpose ?? null,
                 options.session ?? null,
-                now,
+                startedAt,
                 finishedAt,
             );
         const entryId = Number(entryResult.lastInsertRowid);
@@ -156,7 +160,7 @@ export class Installation {
                 .prepare(
                     'INSERT INTO notifications (user_id, audit_entry_id, message, details, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
                 )
-                .run(user.id, entryId, options.message, options.details ?? null, now, now);
+                .run(user.id, entryId, options.message, options.details ?? null, startedAt, startedAt);
         }
         return entryId;
     }

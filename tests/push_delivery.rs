@@ -145,37 +145,49 @@ fn draft_and_claims_enforce_limits_and_sanitization() {
         message: "🔥".repeat(MESSAGE_MAX_CHARS),
         details: Some("   ".to_owned()),
         purpose: Some("  Tell\t\nyou\u{202E} about deploy  ".to_owned()),
-        session: Some("x".repeat(200)),
+        session: Some("x".repeat(128)),
     };
     let draft = Draft::parse(&ok_args).expect("valid");
     assert_eq!(draft.message.chars().count(), MESSAGE_MAX_CHARS);
     assert_eq!(draft.details, None);
 
-    let claims = Claims::from_client(ok_args.purpose.as_deref(), ok_args.session.as_deref());
+    let claims = Claims::from_client(ok_args.purpose.as_deref(), Some(&"x".repeat(200)));
     assert_eq!(claims.purpose(), Some("Tell you about deploy"));
     assert_eq!(claims.session().map(|s| s.chars().count()), Some(128));
 
-    let too_long = Arguments {
-        message: "a".repeat(MESSAGE_MAX_CHARS + 1),
+    let trailing_space = Arguments {
+        message: format!("{} ", "a".repeat(MESSAGE_MAX_CHARS)),
         details: None,
         purpose: None,
         session: None,
     };
     assert_eq!(
-        Draft::parse(&too_long),
+        Draft::parse(&trailing_space),
         Err(InputProblem::MessageTooLong(MESSAGE_MAX_CHARS + 1))
     );
 
-    let details_too_long = Arguments {
+    let blank_details_too_long = Arguments {
         message: "ok".to_owned(),
-        details: Some("b".repeat(DETAILS_MAX_CHARS + 1)),
+        details: Some(" ".repeat(DETAILS_MAX_CHARS + 1)),
         purpose: None,
         session: None,
     };
     assert_eq!(
-        Draft::parse(&details_too_long),
+        Draft::parse(&blank_details_too_long),
         Err(InputProblem::DetailsTooLong(DETAILS_MAX_CHARS + 1))
     );
+
+    let session_too_long = Arguments {
+        message: "ok".to_owned(),
+        details: None,
+        purpose: None,
+        session: Some("x".repeat(129)),
+    };
+    assert_eq!(Draft::parse(&session_too_long), Err(InputProblem::Malformed));
+
+    assert!(serde_json::from_str::<Arguments>(r#"{"message":"ok","details":null}"#).is_err());
+    assert!(serde_json::from_str::<Arguments>(r#"{"message":"ok","purpose":null}"#).is_err());
+    assert!(serde_json::from_str::<Arguments>(r#"{"message":"ok","session":null}"#).is_err());
 
     let bidi_message = Arguments {
         message: "hello \u{202E}world".to_owned(),

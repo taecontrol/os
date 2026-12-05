@@ -474,6 +474,22 @@ export function InboxRow({
     );
 }
 
+type SaveState =
+    | { kind: 'idle' }
+    | { kind: 'saving'; target: boolean }
+    | { kind: 'confirming'; target: boolean | null }
+    | { kind: 'rejected'; message: string; target: boolean }
+    | { kind: 'unconfirmed' };
+
+function readAllowedFromProps(props: Record<string, unknown>, connectionId: number): boolean | undefined {
+    const connections = props.connections as { id: number; notificationsAllowed: boolean }[] | undefined;
+    const match = connections?.find((connection) => connection.id === connectionId);
+    if (match) return match.notificationsAllowed;
+    const selected = props.selectedEntry as { connection?: { id: number; notificationsAllowed: boolean } } | undefined;
+    if (selected?.connection?.id === connectionId) return selected.connection.notificationsAllowed;
+    return undefined;
+}
+
 export function NotificationPermissionControl({
     connectionId,
     connectionName,
@@ -489,39 +505,64 @@ export function NotificationPermissionControl({
     allowed: boolean;
     inlineNote?: string;
 }) {
-    const [pending, setPending] = useState<'allowing' | 'removing' | null>(null);
-    const [error, setError] = useState<{ message: string; target: boolean } | null>(null);
+    const [save, setSave] = useState<SaveState>({ kind: 'idle' });
     const ended = liveness === 'revoked' || liveness === 'ended';
+    const busy = save.kind === 'saving' || save.kind === 'confirming';
+
+    function confirmFromServer(target: boolean | null) {
+        setSave({ kind: 'confirming', target });
+        router.reload({
+            onSuccess: (page) => {
+                router.flushAll();
+                const fresh = readAllowedFromProps(page.props as Record<string, unknown>, connectionId);
+                if (target !== null && fresh !== undefined && fresh !== target) {
+                    setSave({
+                        kind: 'rejected',
+                        message: 'Couldn’t save this permission.',
+                        target,
+                    });
+                } else {
+                    setSave({ kind: 'idle' });
+                }
+            },
+            onHttpException: (response: { status: number }) => {
+                if (response.status === 401 || response.status === 419) return true;
+                setSave({ kind: 'unconfirmed' });
+                return false;
+            },
+            onNetworkError: () => {
+                setSave({ kind: 'unconfirmed' });
+                return false;
+            },
+        });
+    }
 
     function submit(nextAllowed: boolean) {
-        if (pending || ended) return;
-        setPending(nextAllowed ? 'allowing' : 'removing');
-        setError(null);
+        if (busy || ended) return;
+        setSave({ kind: 'saving', target: nextAllowed });
         const url = `/connections/${connectionId}/grants/notifications.send`;
-        const fallbackError = `Couldn’t save this permission. Notifications are still ${allowed ? 'allowed' : 'off'}.`;
         const options = {
             preserveScroll: true,
             preserveState: true,
             onSuccess: () => {
                 router.flushAll();
+                setSave({ kind: 'idle' });
             },
             onError: (errors: Record<string, string>) => {
-                setError({
-                    message: errors.mode ?? fallbackError,
+                setSave({
+                    kind: 'rejected',
+                    message: errors.mode ?? 'Couldn’t save this permission.',
                     target: nextAllowed,
                 });
             },
             onHttpException: (response: { status: number }) => {
                 if (response.status === 401 || response.status === 419) return true;
-                setError({ message: fallbackError, target: nextAllowed });
+                confirmFromServer(nextAllowed);
                 return false;
             },
             onNetworkError: () => {
-                setError({ message: fallbackError, target: nextAllowed });
+                confirmFromServer(nextAllowed);
                 return false;
-            },
-            onFinish: () => {
-                setPending(null);
             },
         };
 
@@ -533,15 +574,21 @@ export function NotificationPermissionControl({
     }
 
     const statusLabel =
-        pending === 'allowing'
-            ? 'Allowing…'
-            : pending === 'removing'
-              ? 'Turning off…'
-              : ended
-                ? 'Not available'
-                : allowed
-                  ? 'Allowed'
-                  : 'Off';
+        save.kind === 'saving'
+            ? save.target
+                ? 'Allowing…'
+                : 'Turning off…'
+            : save.kind === 'confirming'
+              ? 'Checking…'
+              : save.kind === 'unconfirmed'
+                ? 'Status unknown'
+                : ended
+                  ? 'Not available'
+                  : allowed
+                    ? 'Allowed'
+                    : 'Off';
+
+    const showActiveStyle = allowed && !ended && !busy && save.kind !== 'unconfirmed';
 
     return (
         <div>
@@ -549,37 +596,35 @@ export function NotificationPermissionControl({
                 <span
                     aria-hidden="true"
                     className={`grid size-9 shrink-0 place-items-center rounded-[9px] ${
-                        allowed && !ended
+                        showActiveStyle
                             ? 'bg-[oklch(0.95_0.05_150)] text-[oklch(0.42_0.11_150)] dark:bg-[oklch(0.3_0.06_150)] dark:text-[oklch(0.85_0.12_150)]'
                             : 'bg-neutral-200/80 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
                     }`}
                 >
-                    <BellIcon allowed={allowed && !ended} />
+                    <BellIcon allowed={showActiveStyle} />
                 </span>
                 <div className="min-w-0 flex-1">
                     <p className="text-[16px] leading-[21px] font-medium">Send you notifications</p>
                     <p
                         role="status"
                         aria-live="polite"
-                        className={`text-[13px] leading-[18px] ${
-                            allowed && !ended && !pending
+                        className={`flex items-center gap-1.5 text-[13px] leading-[18px] ${
+                            showActiveStyle
                                 ? 'font-medium text-[oklch(0.42_0.11_150)] dark:text-[oklch(0.85_0.12_150)]'
                                 : muted
                         }`}
                     >
-                        {statusLabel}
+                        {busy ? <Spinner /> : null}
+                        <span>{statusLabel}</span>
                     </p>
                 </div>
-                {ended ? null : pending ? (
-                    <span aria-hidden="true" className="grid min-h-11 min-w-12 place-items-center">
-                        <Spinner />
-                    </span>
-                ) : (
+                {ended || save.kind === 'unconfirmed' ? null : (
                     <Switch
                         checked={allowed}
+                        aria-disabled={busy || undefined}
                         onCheckedChange={(checked) => submit(checked)}
                         aria-label={`Allow ${connectionName} to send you notifications`}
-                        className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md ${focusRing}`}
+                        className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md aria-disabled:cursor-wait aria-disabled:opacity-60 ${focusRing}`}
                     >
                         <span className="flex h-[28px] w-[46px] items-center rounded-full bg-[#898989] p-[3px] transition-colors duration-200 group-aria-checked:bg-[#187848] dark:bg-[#636363] dark:group-aria-checked:bg-[#258c56]">
                             <SwitchThumb className="size-[22px] rounded-full bg-white shadow-[0_1px_3px_#0003] transition-transform duration-200 group-aria-checked:translate-x-[18px]" />
@@ -587,16 +632,28 @@ export function NotificationPermissionControl({
                     </Switch>
                 )}
             </div>
-            {error ? (
+            {save.kind === 'rejected' ? (
                 <div className="mx-3 mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-[oklch(0.97_0.035_85)] px-3 py-2.5 text-[14px] leading-[19px] text-[oklch(0.4_0.08_70)] dark:bg-[oklch(0.25_0.04_80)] dark:text-[oklch(0.88_0.08_85)]">
                     <p role="alert" className="min-w-0 flex-1 text-pretty">
-                        {error.message}
+                        {save.message}
                     </p>
                     <Button
-                        onClick={() => submit(error.target)}
+                        onClick={() => submit(save.target)}
                         className={`min-h-9 rounded-lg bg-black/[0.07] px-3 text-[14px] font-semibold hover:bg-black/[0.12] dark:bg-white/[0.12] dark:hover:bg-white/[0.18] ${focusRing}`}
                     >
                         Try again
+                    </Button>
+                </div>
+            ) : save.kind === 'unconfirmed' ? (
+                <div className="mx-3 mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-[oklch(0.97_0.035_85)] px-3 py-2.5 text-[14px] leading-[19px] text-[oklch(0.4_0.08_70)] dark:bg-[oklch(0.25_0.04_80)] dark:text-[oklch(0.88_0.08_85)]">
+                    <p role="alert" className="min-w-0 flex-1 text-pretty">
+                        Couldn’t confirm whether this changed. Check again when OS is reachable.
+                    </p>
+                    <Button
+                        onClick={() => confirmFromServer(null)}
+                        className={`min-h-9 rounded-lg bg-black/[0.07] px-3 text-[14px] font-semibold hover:bg-black/[0.12] dark:bg-white/[0.12] dark:hover:bg-white/[0.18] ${focusRing}`}
+                    >
+                        Check again
                     </Button>
                 </div>
             ) : null}

@@ -1,7 +1,7 @@
 import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { RefreshFailed, useConnectionSheet, useFreshScreen, type Connection } from '../components/connections';
 import {
     EntryDetailContent,
@@ -15,6 +15,7 @@ import { useMedia } from '../components/list-motion';
 import {
     BackButton,
     LargeTitle,
+    Notice,
     SectionLabel,
     card,
     focusRing,
@@ -101,11 +102,17 @@ export default function Inbox(props: Props) {
     return <InboxScreen key={props.account} {...props} />;
 }
 
+const pageStep = 40;
+const maxWindow = 1000;
+
+function currentQuery() {
+    return typeof window === 'undefined' ? '' : window.location.search;
+}
+
 function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) {
     const { refreshFailed } = useFreshScreen();
-    const [older, setOlder] = useState<InboxEntrySummary[]>([]);
-    const [nextCursor, setNextCursor] = useState<number | null>(entries.next);
     const [loadingMore, setLoadingMore] = useState(false);
+    const [loadMoreFailed, setLoadMoreFailed] = useState(false);
     const wide = useMedia('(min-width: 1024px)');
     const { open: openConnection, sheet: connectionSheet } = useConnectionSheet(
         connections,
@@ -113,13 +120,7 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
         entries.data,
     );
 
-    useEffect(() => {
-        setOlder([]);
-        setNextCursor(entries.next);
-    }, [entries]);
-
-    const seen = new Set(entries.data.map((entry) => entry.id));
-    const list = [...entries.data, ...older.filter((entry) => !seen.has(entry.id))];
+    const list = entries.data;
     const now = new Date(checkedAt);
     const groups = groupByDay(list, now);
 
@@ -128,39 +129,53 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
     const nextEntry = selectedIndex >= 0 && selectedIndex + 1 < list.length ? list[selectedIndex + 1] : undefined;
 
     function openEntry(id: number) {
-        router.visit(`/inbox/${id}`, {
+        router.visit(`/inbox/${id}${currentQuery()}`, {
             preserveScroll: true,
             preserveState: true,
         });
     }
 
     function closeEntry() {
-        router.visit('/inbox', {
+        router.visit(`/inbox${currentQuery()}`, {
             preserveScroll: true,
             preserveState: true,
         });
     }
 
     function loadOlder() {
-        if (nextCursor === null || loadingMore) return;
+        if (entries.next === null || loadingMore) return;
         setLoadingMore(true);
-        router.get(
-            '/inbox',
-            { before: nextCursor },
-            {
-                preserveScroll: true,
-                preserveState: true,
-                only: ['entries', 'checkedAt'],
-                onSuccess: (page) => {
-                    const loaded = (page.props as unknown as Props).entries;
-                    setOlder((current) => [...current, ...loaded.data]);
-                    setNextCursor(loaded.next);
-                },
-                onFinish: () => {
-                    setLoadingMore(false);
-                },
+        setLoadMoreFailed(false);
+        const search = new URLSearchParams(currentQuery());
+        const before = search.get('before');
+        const query: Record<string, number> =
+            list.length >= maxWindow
+                ? { before: entries.next }
+                : before !== null
+                  ? { before: Number(before), limit: Math.min(list.length + pageStep, maxWindow) }
+                  : { limit: Math.min(list.length + pageStep, maxWindow) };
+
+        router.get(window.location.pathname, query, {
+            preserveScroll: true,
+            preserveState: true,
+            replace: true,
+            only: ['entries', 'checkedAt'],
+            onSuccess: () => {
+                setLoadMoreFailed(false);
             },
-        );
+            onHttpException: (response: { status: number }) => {
+                if (response.status === 401 || response.status === 419) return true;
+                setLoadMoreFailed(true);
+                return false;
+            },
+            onNetworkError: () => {
+                setLoadMoreFailed(true);
+                return false;
+            },
+            onFinish: () => {
+                setLoadingMore(false);
+            },
+        });
     }
 
     return (
@@ -215,8 +230,11 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                                         </div>
                                     </div>
                                 ))}
-                                {nextCursor !== null ? (
-                                    <div className="mt-4">
+                                {entries.next !== null ? (
+                                    <div className="mt-4 space-y-2">
+                                        {loadMoreFailed ? (
+                                            <Notice announce>Couldn’t load older entries. Try again.</Notice>
+                                        ) : null}
                                         <Button onClick={loadOlder} disabled={loadingMore} className={secondaryButton}>
                                             {loadingMore ? 'Loading older…' : 'Load older'}
                                         </Button>
