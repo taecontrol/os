@@ -9,6 +9,7 @@ use crate::agents::Agent;
 use crate::capabilities::Capability;
 use crate::grants;
 use crate::models::{AuditEntry, Connection, GrantMode, Liveness, Outcome, Reason};
+use crate::modules::{self, Switch};
 
 const ACTION_BUDGET: Duration = Duration::from_secs(30);
 pub const PURPOSE_MAX_CHARS: usize = 200;
@@ -55,6 +56,7 @@ pub enum Refusal {
     ClientBlocked,
     NotGranted,
     DeniedByGrant,
+    ModuleOff,
     ApprovalUnavailable,
 }
 
@@ -66,9 +68,16 @@ impl Refusal {
             Self::ClientBlocked => Reason::ClientBlocked,
             Self::NotGranted => Reason::NotGranted,
             Self::DeniedByGrant => Reason::DeniedByGrant,
+            Self::ModuleOff => Reason::ModuleOff,
             Self::ApprovalUnavailable => Reason::ApprovalUnavailable,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Core,
+    Module(Switch),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,8 +123,6 @@ pub struct Unavailable;
 pub trait Attempt: Send + 'static {
     type Output: Send + 'static;
 
-    fn capability(&self) -> Capability;
-
     fn is_valid(&self) -> bool;
 
     fn record(&self, entry: EntryId, user_id: i64) -> impl Future<Output = laravel::Result<()>> + Send;
@@ -132,10 +139,16 @@ pub async fn visible(agent: &Agent) -> Result<Vec<Capability>, Unavailable> {
         })
 }
 
-pub async fn run<A: Attempt>(agent: &Agent, claims: Claims, attempt: A) -> Result<Gated<A::Output>, Unavailable> {
+pub async fn run<A: Attempt>(
+    agent: &Agent,
+    capability: &Capability,
+    claims: Claims,
+    attempt: A,
+) -> Result<Gated<A::Output>, Unavailable> {
     let user_id = agent.user_id();
     let connection_id = agent.connection_id();
-    let capability = attempt.capability();
+    let key = capability.key();
+    let owner = capability.owner();
     let valid_input = attempt.is_valid();
 
     enum Stage {
@@ -155,13 +168,14 @@ pub async fn run<A: Attempt>(agent: &Agent, claims: Claims, attempt: A) -> Resul
         };
 
         let now = laravel::now().timestamp();
-        let mode = grants::mode_locked(user_id, connection_id, capability).await?;
+        let mode = grants::mode_locked(user_id, connection_id, key).await?;
+        let availability = modules::availability_locked(owner).await?;
 
-        if let Some(refusal) = decide(connection.liveness(now), mode) {
+        if let Some(refusal) = decide(connection.liveness(now), mode, availability) {
             let entry = create!(AuditEntry {
                 user_id: user_id,
                 connection_id: connection_id,
-                capability: Some(capability),
+                capability: Some(key.as_str().to_owned()),
                 outcome: Some(Outcome::Refused),
                 reason: Some(refusal.reason()),
                 claimed_purpose: claims.purpose.clone(),
@@ -182,7 +196,7 @@ pub async fn run<A: Attempt>(agent: &Agent, claims: Claims, attempt: A) -> Resul
             create!(AuditEntry {
                 user_id: user_id,
                 connection_id: connection_id,
-                capability: Some(capability),
+                capability: Some(key.as_str().to_owned()),
                 outcome: Some(Outcome::Failed),
                 reason: Some(Reason::InvalidInput),
                 claimed_purpose: claims.purpose.clone(),
@@ -198,7 +212,7 @@ pub async fn run<A: Attempt>(agent: &Agent, claims: Claims, attempt: A) -> Resul
         let entry = create!(AuditEntry {
             user_id: user_id,
             connection_id: connection_id,
-            capability: Some(capability),
+            capability: Some(key.as_str().to_owned()),
             outcome: None,
             reason: None,
             claimed_purpose: claims.purpose.clone(),
@@ -275,16 +289,17 @@ pub(crate) async fn refuse_connection(user_id: i64, connection_id: i64, liveness
     Ok(())
 }
 
-pub fn decide(liveness: Liveness, mode: Option<GrantMode>) -> Option<Refusal> {
+pub fn decide(liveness: Liveness, mode: Option<GrantMode>, availability: Availability) -> Option<Refusal> {
     match liveness {
         Liveness::Revoked => Some(Refusal::ConnectionRevoked),
         Liveness::Ended => Some(Refusal::ConnectionExpired),
         Liveness::Blocked => Some(Refusal::ClientBlocked),
-        Liveness::Active => match mode {
-            Some(GrantMode::Allow) => None,
-            Some(GrantMode::Deny) => Some(Refusal::DeniedByGrant),
-            Some(GrantMode::Ask) => Some(Refusal::ApprovalUnavailable),
-            None => Some(Refusal::NotGranted),
+        Liveness::Active => match (mode, availability) {
+            (None, _) => Some(Refusal::NotGranted),
+            (Some(GrantMode::Deny), _) => Some(Refusal::DeniedByGrant),
+            (Some(_), Availability::Module(Switch::Off)) => Some(Refusal::ModuleOff),
+            (Some(GrantMode::Ask), _) => Some(Refusal::ApprovalUnavailable),
+            (Some(GrantMode::Allow), _) => None,
         },
     }
 }

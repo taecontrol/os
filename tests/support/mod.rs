@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod probe;
+
 use app::agents::{self, Approval, Issued};
 use app::clients::Client;
 use app::models::User;
@@ -230,4 +232,49 @@ pub async fn mcp(app: &Application, token: &str) -> StatusCode {
         .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         .await
         .status()
+}
+
+pub async fn rpc(app: &Application, token: &str, body: Value) -> (StatusCode, Value) {
+    let response = app
+        .post("/mcp")
+        .token(token)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(body.to_string())
+        .await;
+    let status = response.status();
+    let json = if status == StatusCode::OK {
+        response.json()
+    } else {
+        Value::Null
+    };
+    (status, json)
+}
+
+pub async fn tool_names(app: &Application, token: &str) -> Vec<String> {
+    let (status, json) = rpc(app, token, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
+    assert_eq!(status, StatusCode::OK);
+    json["result"]["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub async fn call_tool(app: &Application, token: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
+    rpc(
+        app,
+        token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }),
+    )
+    .await
 }

@@ -5,10 +5,18 @@ use laravel::{Application, inertia, model};
 use crate::http::handlers::passwords;
 use crate::http::middleware::{HandleInertiaRequests, guard_mcp_origin};
 use crate::models::User;
+use crate::modules::{Module, Modules};
 use crate::routes;
 
 pub fn configure() -> ApplicationBuilder {
+    configure_shipping(Vec::new())
+}
+
+pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
     Application::configure()
+        .with_providers(|providers| {
+            providers.add(Modules::new(modules));
+        })
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))
         .with_services(|app| {

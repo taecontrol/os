@@ -27,6 +27,7 @@ export type EntryReason =
     | 'client_blocked'
     | 'not_granted'
     | 'denied_by_grant'
+    | 'module_off'
     | 'approval_unavailable'
     | 'invalid_input'
     | 'not_configured'
@@ -63,6 +64,7 @@ export interface InboxEntrySummary {
     id: number;
     connection: EntryConnection;
     capability: string | null;
+    capabilityTitle: string | null;
     status: EntryStatus;
     reason: EntryReason | null;
     startedAt: string;
@@ -75,6 +77,7 @@ export interface InboxEntryDetail {
     id: number;
     connection: EntryConnection;
     capability: string | null;
+    capabilityTitle: string | null;
     status: EntryStatus;
     reason: EntryReason | null;
     startedAt: string;
@@ -136,6 +139,8 @@ export function shortReason(reason: EntryReason | null) {
             return 'Not allowed to notify you';
         case 'denied_by_grant':
             return 'Blocked by permission';
+        case 'module_off':
+            return 'Turned off on this OS';
         case 'approval_unavailable':
             return 'Needs your approval';
         case 'connection_revoked':
@@ -161,12 +166,17 @@ export function shortReason(reason: EntryReason | null) {
     }
 }
 
-export function rowHeadline(entry: InboxEntrySummary) {
+const notificationCapability = 'notifications.send';
+
+export function rowHeadline(entry: InboxEntrySummary | InboxEntryDetail) {
     if (entry.notification) {
         return { text: entry.notification.message, authoredByOs: false };
     }
     if (entry.capability === null) {
         return { text: `${entry.connection.name} tried to reach OS`, authoredByOs: true };
+    }
+    if (entry.capability !== notificationCapability) {
+        return { text: entry.capabilityTitle ?? entry.capability, authoredByOs: true };
     }
     if (entry.reason === 'invalid_input') {
         return { text: 'A notification OS couldn’t accept', authoredByOs: true };
@@ -199,6 +209,11 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
             return {
                 title: 'OS didn’t send this',
                 body: `Notifications are blocked for ${entry.connection.name}, so nothing was sent.`,
+            };
+        case 'module_off':
+            return {
+                title: 'Turned off on this OS',
+                body: 'The person who runs this OS turned this off for now, so OS refused the request and nothing happened. Your permissions and data are kept, and it works again once it’s turned back on.',
             };
         case 'approval_unavailable':
             return {
@@ -691,13 +706,7 @@ export function EntryDetailContent({
     refreshFailed?: boolean;
     onOpenConnection?: (connectionId: number) => void;
 }) {
-    const headline = entry.notification
-        ? entry.notification.message
-        : entry.capability === null
-          ? `${entry.connection.name} tried to reach OS`
-          : entry.reason === 'invalid_input'
-            ? 'A notification OS couldn’t accept'
-            : 'Notification attempt';
+    const headline = rowHeadline(entry).text;
     const explanation = explanationFor(entry);
     const hasClaims = entry.claims.purpose !== null || entry.claims.session !== null;
     const isEnded = entry.connection.liveness === 'revoked' || entry.connection.liveness === 'ended';
@@ -855,7 +864,7 @@ export function EntryDetailContent({
             ) : null}
 
             <p className={`px-1 text-[12.5px] leading-[18px] ${muted}`}>
-                {entry.capability ? 'Notification' : 'Attempt'} · Entry {entry.id}
+                {entry.capability === notificationCapability ? 'Notification' : 'Attempt'} · Entry {entry.id}
             </p>
         </div>
     );

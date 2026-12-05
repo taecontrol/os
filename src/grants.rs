@@ -4,8 +4,10 @@ use laravel::db::{self, values};
 use laravel::model::update;
 use serde::Serialize;
 
-use crate::capabilities::Capability;
+use crate::capabilities::{self, Capability, CapabilityKey, Owner};
 use crate::models::{Connection, Grant, GrantMode, Liveness};
+use crate::modules;
+use crate::notifications;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +20,7 @@ pub struct Permission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Applied,
+    CapabilityMissing,
     ConnectionMissing,
     ConnectionEnded,
     ModeNotSettable,
@@ -36,15 +39,17 @@ pub async fn permissions(owner_id: i64, connection_id: i64) -> laravel::Result<O
         .filter(Grant::user_id.eq(owner_id) & Grant::connection_id.eq(connection_id))
         .get()
         .await?;
-    let modes: HashMap<Capability, GrantMode> = rows.into_iter().map(|row| (row.capability, row.mode)).collect();
+    let modes: HashMap<String, GrantMode> = rows.into_iter().map(|row| (row.capability, row.mode)).collect();
+    let catalog = capabilities::catalog().await?;
 
     Ok(Some(
-        Capability::CATALOG
-            .into_iter()
+        catalog
+            .all()
+            .iter()
             .map(|capability| Permission {
-                capability: capability.key(),
+                capability: capability.key().as_str(),
                 title: capability.title(),
-                mode: modes.get(&capability).copied(),
+                mode: modes.get(capability.key().as_str()).copied(),
             })
             .collect(),
     ))
@@ -54,7 +59,7 @@ pub async fn notifications_allowed_by_connection(owner_id: i64) -> laravel::Resu
     let rows = Grant::query()
         .filter(
             Grant::user_id.eq(owner_id)
-                & Grant::capability.eq(Capability::SendNotification)
+                & Grant::capability.eq(notifications::SEND.as_str())
                 & Grant::mode.eq(GrantMode::Allow),
         )
         .get()
@@ -66,9 +71,14 @@ pub async fn notifications_allowed_by_connection(owner_id: i64) -> laravel::Resu
 pub async fn set(
     owner_id: i64,
     connection_id: i64,
-    capability: Capability,
+    capability: CapabilityKey,
     mode: GrantMode,
 ) -> laravel::Result<Change> {
+    let catalog = capabilities::catalog().await?;
+    let Some(capability) = catalog.find(capability.as_str()).copied() else {
+        return Ok(Change::CapabilityMissing);
+    };
+
     db::transaction_with_attempts(3, async |_| {
         let Some(connection) = Connection::query()
             .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
@@ -88,11 +98,12 @@ pub async fn set(
             return Ok(Change::ModeNotSettable);
         }
 
+        let key = capability.key().as_str();
         let inserted = db::table("grants")
             .insert_or_ignore(values! {
                 user_id: owner_id,
                 connection_id: connection_id,
-                capability: capability.key(),
+                capability: key,
                 mode: mode,
                 created_at: now,
                 updated_at: now,
@@ -102,7 +113,7 @@ pub async fn set(
             update!(Grant::query().filter(
                 Grant::user_id.eq(owner_id)
                     & Grant::connection_id.eq(connection_id)
-                    & Grant::capability.eq(capability)
+                    & Grant::capability.eq(key)
             ) {
                 mode: mode,
             })
@@ -114,7 +125,7 @@ pub async fn set(
     .await
 }
 
-pub async fn remove(owner_id: i64, connection_id: i64, capability: Capability) -> laravel::Result<Change> {
+pub async fn remove(owner_id: i64, connection_id: i64, capability: CapabilityKey) -> laravel::Result<Change> {
     db::transaction_with_attempts(3, async |_| {
         let Some(connection) = Connection::query()
             .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
@@ -132,7 +143,9 @@ pub async fn remove(owner_id: i64, connection_id: i64, capability: Capability) -
 
         Grant::query()
             .filter(
-                Grant::user_id.eq(owner_id) & Grant::connection_id.eq(connection_id) & Grant::capability.eq(capability),
+                Grant::user_id.eq(owner_id)
+                    & Grant::connection_id.eq(connection_id)
+                    & Grant::capability.eq(capability.as_str()),
             )
             .delete()
             .await?;
@@ -145,10 +158,14 @@ pub async fn remove(owner_id: i64, connection_id: i64, capability: Capability) -
 pub(crate) async fn mode_locked(
     user_id: i64,
     connection_id: i64,
-    capability: Capability,
+    capability: CapabilityKey,
 ) -> laravel::Result<Option<GrantMode>> {
     Grant::query()
-        .filter(Grant::user_id.eq(user_id) & Grant::connection_id.eq(connection_id) & Grant::capability.eq(capability))
+        .filter(
+            Grant::user_id.eq(user_id)
+                & Grant::connection_id.eq(connection_id)
+                & Grant::capability.eq(capability.as_str()),
+        )
         .shared_lock()
         .value(Grant::mode)
         .await
@@ -176,10 +193,18 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
         )
         .get()
         .await?;
+    let granted: Vec<String> = rows.into_iter().map(|row| row.capability).collect();
+    let on = modules::on_keys().await?;
+    let catalog = capabilities::catalog().await?;
 
-    let granted: Vec<Capability> = rows.into_iter().map(|row| row.capability).collect();
-    Ok(Capability::CATALOG
-        .into_iter()
-        .filter(|capability| granted.contains(capability))
+    Ok(catalog
+        .all()
+        .iter()
+        .filter(|capability| granted.iter().any(|key| key == capability.key().as_str()))
+        .filter(|capability| match capability.owner() {
+            Owner::Core => true,
+            Owner::Module(module) => on.contains(&module),
+        })
+        .copied()
         .collect())
 }

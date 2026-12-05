@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::capabilities::Capability;
+use crate::capabilities::{self, Catalog};
 use crate::grants;
 use crate::models::{AuditEntry, Connection, Liveness, Outcome, Reason};
 use crate::notifications;
@@ -64,7 +64,8 @@ pub struct EntryClaims {
 pub struct EntrySummary {
     pub id: i64,
     pub connection: EntryConnection,
-    pub capability: Option<Capability>,
+    pub capability: Option<String>,
+    pub capability_title: Option<&'static str>,
     pub status: Status,
     pub reason: Option<Reason>,
     pub started_at: Timestamp,
@@ -78,7 +79,8 @@ pub struct EntrySummary {
 pub struct EntryDetail {
     pub id: i64,
     pub connection: EntryConnection,
-    pub capability: Option<Capability>,
+    pub capability: Option<String>,
+    pub capability_title: Option<&'static str>,
     pub status: Status,
     pub reason: Option<Reason>,
     pub started_at: Timestamp,
@@ -161,6 +163,7 @@ pub async fn entry(owner_id: i64, entry_id: i64, now: Timestamp) -> laravel::Res
 
     let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
     let notification = notifications::detail(owner_id, row.id).await?;
+    let catalog = capabilities::catalog().await?;
 
     Ok(Some(EntryDetail {
         id: row.id,
@@ -172,6 +175,7 @@ pub async fn entry(owner_id: i64, entry_id: i64, now: Timestamp) -> laravel::Res
             liveness: connection.liveness(now),
             notifications_allowed: allowed.get(&connection.id).copied().unwrap_or(false),
         },
+        capability_title: title_of(&catalog, row.capability.as_deref()),
         capability: row.capability,
         status: Status::of(row.outcome, row.started_at, now),
         reason: row.reason,
@@ -202,6 +206,7 @@ async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp)
     let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
     let entry_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     let mut summaries = notifications::summaries(owner_id, &entry_ids).await?;
+    let catalog = capabilities::catalog().await?;
 
     Ok(rows
         .into_iter()
@@ -218,6 +223,7 @@ async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp)
                     liveness: connection.liveness(now),
                     notifications_allowed: allowed.get(&connection.id).copied().unwrap_or(false),
                 },
+                capability_title: title_of(&catalog, row.capability.as_deref()),
                 capability: row.capability,
                 status: Status::of(row.outcome, row.started_at, now),
                 reason: row.reason,
@@ -231,4 +237,10 @@ async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp)
             })
         })
         .collect())
+}
+
+fn title_of(catalog: &Catalog, capability: Option<&str>) -> Option<&'static str> {
+    capability
+        .and_then(|key| catalog.find(key))
+        .map(|capability| capability.title())
 }

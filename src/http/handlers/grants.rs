@@ -2,7 +2,7 @@ use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::capabilities::Capability;
+use crate::capabilities;
 use crate::grants::{self, Change};
 use crate::models::{GrantMode, User};
 
@@ -18,7 +18,8 @@ pub async fn update(
     Params((connection_id, capability_key)): Params<(i64, String)>,
     Valid(input): Valid<UpdateGrant>,
 ) -> laravel::Result<Redirect> {
-    let Some(capability) = Capability::from_key(&capability_key) else {
+    let catalog = capabilities::catalog().await?;
+    let Some(capability) = catalog.find(&capability_key).map(|capability| capability.key()) else {
         laravel::abort!(404);
     };
 
@@ -36,7 +37,7 @@ pub async fn update(
 
     match grants::set(user.id, connection_id, capability, mode).await? {
         Change::Applied => Ok(Redirect::back()),
-        Change::ConnectionMissing => laravel::abort!(404),
+        Change::CapabilityMissing | Change::ConnectionMissing => laravel::abort!(404),
         Change::ConnectionEnded => {
             invalid!(mode => "This connection has ended and can't be given permissions.");
         }
@@ -50,13 +51,14 @@ pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     Params((connection_id, capability_key)): Params<(i64, String)>,
 ) -> laravel::Result<Redirect> {
-    let Some(capability) = Capability::from_key(&capability_key) else {
+    let catalog = capabilities::catalog().await?;
+    let Some(capability) = catalog.find(&capability_key).map(|capability| capability.key()) else {
         laravel::abort!(404);
     };
 
     match grants::remove(user.id, connection_id, capability).await? {
         Change::Applied => Ok(Redirect::back()),
-        Change::ConnectionMissing => laravel::abort!(404),
+        Change::CapabilityMissing | Change::ConnectionMissing => laravel::abort!(404),
         Change::ConnectionEnded => {
             invalid!(mode => "This connection has ended and its permissions can't be changed.");
         }
