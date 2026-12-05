@@ -5,6 +5,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::clients::Client;
+use crate::gate;
+use crate::grants;
 use crate::models::{AgentToken, Connection, Liveness};
 
 const TOKEN_PREFIX: &str = "os_at_";
@@ -46,6 +48,7 @@ pub struct ConnectionRow {
     ends_at: Timestamp,
     revoked_at: Option<Timestamp>,
     liveness: Liveness,
+    notifications_allowed: bool,
 }
 
 impl ConnectionRow {
@@ -87,7 +90,17 @@ pub async fn authenticate(bearer: Option<&str>) -> Result<Agent, Refusal> {
         .map_err(Refusal::Unavailable)?
         .ok_or(Refusal::Invalid)?;
 
-    if connection.liveness(now) != Liveness::Active {
+    let liveness = connection.liveness(now);
+    if liveness != Liveness::Active {
+        if gate::refuse_connection(connection.user_id, connection.id, liveness)
+            .await
+            .is_err()
+        {
+            tracing::error!(
+                connection_id = connection.id,
+                "OS could not record an inactive connection refusal"
+            );
+        }
         return Err(Refusal::Invalid);
     }
 
@@ -153,20 +166,49 @@ pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<C
         .order_by(Connection::id.desc())
         .get()
         .await?;
+    let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
 
     Ok(connections
         .into_iter()
-        .map(|connection| ConnectionRow {
-            id: connection.id,
-            client: connection.client.name(),
-            client_key: connection.client.key(),
-            connected_at: connection.created_at,
-            ends_at: connection.expires_at,
-            revoked_at: connection.revoked_at,
-            liveness: connection.liveness(now),
-            name: connection.name,
+        .map(|connection| {
+            let notifications_allowed = allowed.get(&connection.id).copied().unwrap_or(false);
+            ConnectionRow {
+                id: connection.id,
+                client: connection.client.name(),
+                client_key: connection.client.key(),
+                connected_at: connection.created_at,
+                ends_at: connection.expires_at,
+                revoked_at: connection.revoked_at,
+                liveness: connection.liveness(now),
+                name: connection.name,
+                notifications_allowed,
+            }
         })
         .collect())
+}
+
+pub async fn connection(owner_id: i64, connection_id: i64, now: Timestamp) -> laravel::Result<Option<ConnectionRow>> {
+    let Some(connection) = Connection::query()
+        .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
+    let notifications_allowed = allowed.get(&connection.id).copied().unwrap_or(false);
+
+    Ok(Some(ConnectionRow {
+        id: connection.id,
+        client: connection.client.name(),
+        client_key: connection.client.key(),
+        connected_at: connection.created_at,
+        ends_at: connection.expires_at,
+        revoked_at: connection.revoked_at,
+        liveness: connection.liveness(now),
+        name: connection.name,
+        notifications_allowed,
+    }))
 }
 
 pub fn fingerprint(secret: &str) -> String {

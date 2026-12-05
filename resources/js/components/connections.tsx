@@ -18,6 +18,14 @@ import {
 } from '@ui-sdk/react/dialog';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { sameName, type ClientKey } from './clients';
+import {
+    BellIcon,
+    NotificationPermissionControl,
+    StatusLine,
+    rowHeadline,
+    shortTime,
+    type InboxEntrySummary,
+} from './inbox';
 import { moveName, useMedia, useSettled } from './list-motion';
 import {
     ChevronRightIcon,
@@ -47,6 +55,7 @@ export interface Connection {
     endsAt: string;
     revokedAt: string | null;
     liveness: Status;
+    notificationsAllowed: boolean;
 }
 
 export interface ClientListing {
@@ -327,6 +336,21 @@ export function ConnectionRow({
                     </Fade>
                 </span>
             </span>
+            {!ended ? (
+                <span
+                    className={
+                        connection.notificationsAllowed
+                            ? 'text-[oklch(0.42_0.11_150)] dark:text-[oklch(0.85_0.12_150)]'
+                            : 'text-neutral-400 dark:text-neutral-500'
+                    }
+                    title={connection.notificationsAllowed ? 'Notifications allowed' : 'Notifications off'}
+                >
+                    <BellIcon allowed={connection.notificationsAllowed} />
+                    <span className="sr-only">
+                        {connection.notificationsAllowed ? 'Notifications allowed' : 'Notifications off'}
+                    </span>
+                </span>
+            ) : null}
             <ChevronRightIcon className="tight:hidden" />
         </Button>
     );
@@ -391,12 +415,16 @@ function RevokeAlert({
 
 function Detail({
     connection,
+    recentEntries,
     refreshFailed,
     onRevoke,
+    onClose,
 }: {
     connection: Connection;
+    recentEntries: InboxEntrySummary[];
     refreshFailed: boolean;
     onRevoke: () => void;
+    onClose: () => void;
 }) {
     const [asking, setAsking] = useState(false);
     const done = useRef<HTMLButtonElement>(null);
@@ -404,6 +432,7 @@ function Detail({
     const ended = isEnded(connection);
     const connected = new Date(connection.connectedAt);
     const ends = new Date(connection.endsAt);
+    const latest = recentEntries.filter((entry) => entry.connection.id === connection.id).slice(0, 2);
     return (
         <div className="mx-auto max-w-[420px]">
             <div className="mt-4 flex items-start gap-3">
@@ -433,7 +462,64 @@ function Detail({
                     </Notice>
                 </div>
             ) : null}
-            <dl className={`mt-4 overflow-hidden ${card} dark:bg-neutral-950/60`}>
+            <p className={`mt-5 mb-1.5 px-1 text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>
+                Permissions
+            </p>
+            <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
+                <NotificationPermissionControl
+                    connectionId={connection.id}
+                    connectionName={connection.name}
+                    clientName={connection.client}
+                    liveness={connection.liveness}
+                    allowed={connection.notificationsAllowed}
+                />
+            </div>
+            {latest.length > 0 ? (
+                <>
+                    <p className={`mt-5 mb-1.5 px-1 text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>
+                        Latest in Inbox
+                    </p>
+                    <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
+                        {latest.map((entry) => {
+                            const headline = rowHeadline(entry);
+                            return (
+                                <Button
+                                    key={entry.id}
+                                    render={
+                                        <ScreenLink
+                                            href={`/inbox/${entry.id}`}
+                                            screen="Inbox"
+                                            change="enter"
+                                            onClick={onClose}
+                                        />
+                                    }
+                                    className={`${groupRowButton} ${insetDivider} flex items-center gap-3 px-4 py-2.5 not-first:before:left-4`}
+                                >
+                                    <span className="min-w-0 flex-1">
+                                        <span className="flex items-baseline justify-between gap-2">
+                                            <span className="truncate text-[15px] leading-[20px] font-medium">
+                                                {headline.text}
+                                            </span>
+                                            <time
+                                                dateTime={entry.startedAt}
+                                                className={`shrink-0 text-[12px] tabular-nums ${muted}`}
+                                            >
+                                                {shortTime(entry.startedAt, now)}
+                                            </time>
+                                        </span>
+                                        <StatusLine status={entry.status} reason={entry.reason} />
+                                    </span>
+                                    <ChevronRightIcon />
+                                </Button>
+                            );
+                        })}
+                    </div>
+                </>
+            ) : null}
+            <p className={`mt-5 mb-1.5 px-1 text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>
+                Connection
+            </p>
+            <dl className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
                 <DetailRow label="Connected" value={monthDayYear.format(connected)} note={timeSince(connected, now)} />
                 <Fade on={connection.liveness} tag="div" className={`${insetDivider} before:left-4`}>
                     {connection.liveness === 'revoked' && connection.revokedAt ? (
@@ -494,10 +580,15 @@ function revoke(id: number) {
     );
 }
 
-export function useConnectionSheet(list: Connection[], refreshFailed: boolean) {
-    const [openId, setOpenId] = useState<number | null>(null);
-    const [shownId, setShownId] = useState<number | null>(null);
-    const [holding, setHolding] = useState(false);
+export function useConnectionSheet(
+    list: Connection[],
+    refreshFailed: boolean,
+    recentEntries: InboxEntrySummary[] = [],
+    initialOpenId: number | null = null,
+) {
+    const [openId, setOpenId] = useState<number | null>(initialOpenId);
+    const [shownId, setShownId] = useState<number | null>(initialOpenId);
+    const [holding, setHolding] = useState(initialOpenId !== null);
     const centered = useMedia('(min-width: 768px), (prefers-reduced-motion: reduce)');
     const shown = list.find((connection) => connection.id === shownId);
     const sheet = (
@@ -510,7 +601,7 @@ export function useConnectionSheet(list: Connection[], refreshFailed: boolean) {
             <DialogBackdrop data-fade={centered ? '' : undefined} className="fixed inset-0 bg-black/30" />
             <DialogContent
                 initialFocus="content"
-                className="flex max-h-[calc(100dvh-24px)] flex-col bg-neutral-50 outline-none data-[presentation=dialog]:fixed data-[presentation=dialog]:top-1/2 data-[presentation=dialog]:left-1/2 data-[presentation=dialog]:w-[min(424px,calc(100vw-24px))] data-[presentation=dialog]:-translate-x-1/2 data-[presentation=dialog]:-translate-y-1/2 data-[presentation=dialog]:rounded-[18px] data-[presentation=dialog]:pt-2 data-[presentation=dialog]:pb-4 data-[presentation=dialog]:shadow-[0_30px_70px_-20px_oklch(0_0_0/0.4)] data-[presentation=sheet]:w-full data-[presentation=sheet]:rounded-t-[16px] data-[presentation=sheet]:pt-2 data-[presentation=sheet]:pb-[calc(var(--safe-bottom)+16px)] dark:bg-neutral-900 dark:data-[presentation=dialog]:ring-1 dark:data-[presentation=dialog]:ring-white/[0.08]"
+                className="flex max-h-[calc(100dvh-24px)] flex-col bg-neutral-50 outline-none data-[presentation=dialog]:fixed data-[presentation=dialog]:top-1/2 data-[presentation=dialog]:left-1/2 data-[presentation=dialog]:w-[min(424px,calc(100vw-24px))] data-[presentation=dialog]:-translate-x-1/2 data-[presentation=dialog]:-translate-y-1/2 data-[presentation=dialog]:rounded-[18px] data-[presentation=dialog]:pt-2 data-[presentation=dialog]:pb-4 data-[presentation=dialog]:ring-1 data-[presentation=dialog]:ring-black/[0.08] data-[presentation=sheet]:w-full data-[presentation=sheet]:rounded-t-[16px] data-[presentation=sheet]:pt-2 data-[presentation=sheet]:pb-[calc(var(--safe-bottom)+16px)] dark:bg-neutral-900 dark:data-[presentation=dialog]:ring-white/[0.08]"
             >
                 {centered ? null : (
                     <div
@@ -523,8 +614,10 @@ export function useConnectionSheet(list: Connection[], refreshFailed: boolean) {
                         <Detail
                             key={shown.id}
                             connection={shown}
+                            recentEntries={recentEntries}
                             refreshFailed={refreshFailed}
                             onRevoke={() => revoke(shown.id)}
+                            onClose={() => setOpenId(null)}
                         />
                     ) : null}
                 </div>

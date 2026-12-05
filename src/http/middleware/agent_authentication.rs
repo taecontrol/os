@@ -8,6 +8,7 @@ use crate::oauth;
 pub async fn authenticate_agent(mut request: Request, next: Next) -> Response {
     match agents::authenticate(request.bearer_token()).await {
         Ok(agent) => {
+            request.headers_mut().remove(http::header::AUTHORIZATION);
             request.extensions_mut().insert(agent);
             next.run(request).await
         }

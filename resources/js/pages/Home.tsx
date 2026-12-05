@@ -15,6 +15,7 @@ import {
     type ClientListing,
     type Connection,
 } from '../components/connections';
+import { InboxRow, type InboxEntrySummary } from '../components/inbox';
 import { moveName } from '../components/list-motion';
 import { screenChange } from '../components/motion';
 import { Breakable } from '../components/sheet';
@@ -36,7 +37,9 @@ interface Props {
     account: number;
     name: string;
     email: string;
+    recentEntries: InboxEntrySummary[];
     connections: Connection[];
+    checkedAt: string;
     mcpUrl: string;
     clients: ClientListing[];
     pushKey: string | null;
@@ -77,12 +80,12 @@ function signOut() {
     });
 }
 
-function HomeScreen({ name, email, connections, mcpUrl, clients, pushKey }: Props) {
+function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl, clients, pushKey }: Props) {
     const { refreshFailed } = useFreshConnections();
-    const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed);
+    const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed, recentEntries);
     const rows = useRows(connections, holding);
-    const today = new Date();
-    const endedToday = rows.ended.filter((connection) => daysBetween(endedAt(connection), today) === 0);
+    const now = new Date(checkedAt);
+    const endedToday = rows.ended.filter((connection) => daysBetween(endedAt(connection), now) === 0);
     const shown = [...rows.active.slice(0, homeRowLimit), ...endedToday];
     return (
         <>
@@ -100,12 +103,32 @@ function HomeScreen({ name, email, connections, mcpUrl, clients, pushKey }: Prop
                         </p>
                     </div>
                 </section>
-                <SectionLabel>Connections</SectionLabel>
+                <SectionLabel>Inbox</SectionLabel>
                 {refreshFailed ? (
                     <div className="mb-3">
                         <RefreshFailed announce={!holding} />
                     </div>
                 ) : null}
+                <div className={`overflow-hidden ${card}`}>
+                    {recentEntries.length === 0 ? (
+                        <div className="px-4 py-3.5">
+                            <p className="text-[15px] leading-[20px] font-medium">Nothing yet</p>
+                            <p className={`mt-0.5 text-[13px] leading-[18px] ${muted}`}>
+                                Every notification or attempt from your agents appears here.
+                            </p>
+                        </div>
+                    ) : (
+                        recentEntries.map((entry) => <InboxRow key={entry.id} entry={entry} now={now} />)
+                    )}
+                    <Button
+                        render={<ScreenLink href="/inbox" screen="Inbox" change="enter" />}
+                        className={`${groupRowButton} ${insetDivider} flex min-h-12 items-center gap-3 px-4 py-2 not-first:before:left-4 tight:px-3`}
+                    >
+                        <span className="flex-1 text-[16px] font-medium">Open Inbox</span>
+                        <ChevronRightIcon />
+                    </Button>
+                </div>
+                <SectionLabel>Connections</SectionLabel>
                 {connections.length === 0 ? (
                     <FirstConnection mcpUrl={mcpUrl} clients={clients} from="home" />
                 ) : (
@@ -131,15 +154,17 @@ function HomeScreen({ name, email, connections, mcpUrl, clients, pushKey }: Prop
                                 render={<ScreenLink href="/connections" screen="Connections" change="enter" />}
                                 data-move=""
                                 style={moveName('row-all')}
-                                className={`${groupRowButton} ${insetDivider} flex min-h-12 flex-wrap items-center gap-x-3 px-4 py-2 not-first:before:left-4 tight:px-3`}
+                                className={`${groupRowButton} ${insetDivider} flex min-h-12 items-center gap-3 px-4 py-2.5 not-first:before:left-4 tight:px-3`}
                             >
-                                <span className="flex-1 text-[16px] font-medium whitespace-nowrap">
-                                    All connections
+                                <span className="min-w-0 flex-1">
+                                    <span className="block text-[16px] leading-[21px] font-medium">
+                                        All connections
+                                    </span>
+                                    <span className={`block text-[13px] leading-[18px] tabular-nums ${muted}`}>
+                                        {summaryOf(connections)}
+                                    </span>
                                 </span>
-                                <span className={`flex items-center gap-2 text-[15px] tabular-nums ${muted}`}>
-                                    {summaryOf(connections)}
-                                    <ChevronRightIcon />
-                                </span>
+                                <ChevronRightIcon />
                             </Button>
                         </ListCard>
                         <div data-move="" style={moveName('card-guide')} className={`mt-3 overflow-hidden ${card}`}>

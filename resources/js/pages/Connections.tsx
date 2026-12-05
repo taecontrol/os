@@ -11,12 +11,15 @@ import {
     type ClientListing,
     type Connection,
 } from '../components/connections';
+import type { InboxEntrySummary } from '../components/inbox';
 import { moveName } from '../components/list-motion';
 import { BackButton, GroupNote, LargeTitle, Page, SectionLabel, card, muted } from '../components/ui';
 
 interface Props {
     account: number;
     connections: Connection[];
+    recentEntries: InboxEntrySummary[];
+    selectedConnectionId: number | null;
     mcpUrl: string;
     clients: ClientListing[];
 }
@@ -29,9 +32,14 @@ export default function Connections(props: Props) {
     return <ConnectionsScreen key={props.account} {...props} />;
 }
 
-function ConnectionsScreen({ connections, mcpUrl, clients }: Props) {
+function ConnectionsScreen({ connections, recentEntries, selectedConnectionId, mcpUrl, clients }: Props) {
     const { refreshFailed } = useFreshConnections();
-    const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed);
+    const { open, holding, sheet } = useConnectionSheet(
+        connections,
+        refreshFailed,
+        recentEntries,
+        selectedConnectionId,
+    );
     const rows = useRows(connections, holding);
     const row = (connection: Connection) => (
         <ConnectionRow

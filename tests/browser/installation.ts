@@ -38,6 +38,7 @@ export class Installation {
             CACHE_STORE: 'database',
             QUEUE_CONNECTION: 'sync',
             BCRYPT_ROUNDS: '4',
+            ALLOWED_CLIENTS: 'claude-ai,codex',
             LOG_CHANNEL: 'stderr',
             LOG_LEVEL: 'warn',
         };
@@ -98,6 +99,73 @@ export class Installation {
         this.db()
             .prepare('DELETE FROM push_subscriptions WHERE user_id = (SELECT id FROM users WHERE email = ?)')
             .run(email);
+    }
+
+    seedConnection(
+        email: string,
+        options: { client: string; name: string; lifetimeDays?: number; revoked?: boolean },
+    ): number {
+        const user = this.db().prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number };
+        const now = Math.floor(Date.now() / 1000);
+        const expiresAt = now + (options.lifetimeDays ?? 30) * 86_400;
+        const revokedAt = options.revoked ? now - 60 : null;
+        const result = this.db()
+            .prepare(
+                'INSERT INTO connections (user_id, client, name, expires_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            )
+            .run(user.id, options.client, options.name, expiresAt, revokedAt, now, now);
+        return Number(result.lastInsertRowid);
+    }
+
+    seedEntry(
+        email: string,
+        options: {
+            connectionId: number;
+            capability?: string | null;
+            outcome?: string | null;
+            reason?: string | null;
+            purpose?: string | null;
+            session?: string | null;
+            startedAt?: number;
+            finishedAt?: number | null;
+            message?: string | null;
+            details?: string | null;
+        },
+    ): number {
+        const user = this.db().prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number };
+        const now = options.startedAt ?? Math.floor(Date.now() / 1000);
+        const finishedAt = options.outcome === null ? null : (options.finishedAt ?? now);
+        const entryResult = this.db()
+            .prepare(
+                'INSERT INTO audit_entries (user_id, connection_id, capability, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            )
+            .run(
+                user.id,
+                options.connectionId,
+                options.capability === undefined ? 'notifications.send' : options.capability,
+                options.outcome === undefined ? 'succeeded' : options.outcome,
+                options.reason ?? null,
+                options.purpose ?? null,
+                options.session ?? null,
+                now,
+                finishedAt,
+            );
+        const entryId = Number(entryResult.lastInsertRowid);
+        if (options.message) {
+            this.db()
+                .prepare(
+                    'INSERT INTO notifications (user_id, audit_entry_id, message, details, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+                )
+                .run(user.id, entryId, options.message, options.details ?? null, now, now);
+        }
+        return entryId;
+    }
+
+    grantMode(connectionId: number, capability: string): string | null {
+        const row = this.db()
+            .prepare('SELECT mode FROM grants WHERE connection_id = ? AND capability = ?')
+            .get(connectionId, capability) as { mode: string } | undefined;
+        return row?.mode ?? null;
     }
 
     private db() {
