@@ -251,7 +251,7 @@ struct Row {
 
 pub async fn listing() -> laravel::Result<Vec<Listed>> {
     let installed = laravel::resolve::<Installed>().await?;
-    let rows: Vec<Row> = db::table("modules").get().await?;
+    let rows: Vec<Row> = db::table("modules").use_write_connection().get().await?;
 
     Ok(installed
         .modules
@@ -306,6 +306,10 @@ pub async fn turn(key: ModuleKey, switch: Switch) -> laravel::Result<Turned> {
             if inserted == 1 {
                 return Ok(Turned::Changed);
             }
+            let current: Option<bool> = row.clone().lock_for_update().value("enabled").await?;
+            if Switch::of(current) == switch {
+                return Ok(Turned::Already);
+            }
         }
 
         row.update(values! {
@@ -319,14 +323,24 @@ pub async fn turn(key: ModuleKey, switch: Switch) -> laravel::Result<Turned> {
     .await
 }
 
-pub async fn is_on(key: ModuleKey) -> bool {
-    let enabled: laravel::Result<Option<bool>> = db::table("modules")
+async fn switch_checked(key: ModuleKey) -> laravel::Result<Switch> {
+    let installed = laravel::resolve::<Installed>().await?;
+    if !installed.modules.iter().any(|module| module.key == key) {
+        return Ok(Switch::Off);
+    }
+
+    let enabled: Option<bool> = db::table("modules")
+        .use_write_connection()
         .filter(col("key").eq(key.as_str()))
         .value("enabled")
-        .await;
+        .await?;
 
-    match enabled {
-        Ok(enabled) => Switch::of(enabled).is_enabled(),
+    Ok(Switch::of(enabled))
+}
+
+pub async fn is_on(key: ModuleKey) -> bool {
+    match switch_checked(key).await {
+        Ok(switch) => switch.is_enabled(),
         Err(error) => {
             tracing::error!(%error, module = key.as_str(), "OS could not read whether a module is on");
             false
@@ -389,6 +403,7 @@ pub(crate) async fn availability_locked(owner: Owner) -> laravel::Result<Availab
 pub(crate) async fn on_keys() -> laravel::Result<Vec<ModuleKey>> {
     let installed = laravel::resolve::<Installed>().await?;
     let enabled: Vec<String> = db::table("modules")
+        .use_write_connection()
         .filter(col("enabled").eq(true))
         .pluck("key")
         .await?;
@@ -412,17 +427,26 @@ async fn reads_only(request: Request, next: laravel::http::Next) -> laravel::Res
 
 #[laravel::http::middleware]
 async fn writes_while_on(request: Request, next: laravel::http::Next, module: Named) -> laravel::Result<Response> {
-    if !is_on(module.key).await {
-        return Err(laravel::abort_with(
+    match switch_checked(module.key).await {
+        Ok(Switch::On) => Ok(next.run(request).await),
+        Ok(Switch::Off) => Err(laravel::abort_with(
             409,
             format!(
                 "{} is turned off on this OS right now, so nothing was changed. Your data is kept, and you can still read it.",
                 module.name
             ),
-        ));
+        )),
+        Err(error) => {
+            tracing::error!(%error, module = module.key.as_str(), "OS could not check whether a module is on");
+            Err(laravel::abort_with(
+                503,
+                format!(
+                    "OS couldn't check whether {} is turned on right now, so nothing was changed. Try again later.",
+                    module.name
+                ),
+            ))
+        }
     }
-
-    Ok(next.run(request).await)
 }
 
 fn requested_keys(config: &Config) -> Vec<String> {

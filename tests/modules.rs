@@ -562,7 +562,7 @@ async fn an_unreadable_modules_table_blocks_module_writes(app: Application) -> l
         .with_cookies_from(&signed_in)
         .json(json!({ "body": "Must not save" }))
         .await;
-    assert_eq!(blocked.status(), StatusCode::CONFLICT);
+    assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     Ok(())
 }
@@ -714,6 +714,16 @@ async fn a_shipped_module_left_out_of_modules_mounts_nothing_and_never_runs(app:
     let selected = page.prop("selectedEntry").cloned().unwrap_or_default();
     assert_eq!(selected["capability"], "probe.write");
     assert_eq!(selected["capabilityTitle"], Value::Null);
+
+    db::table("modules")
+        .insert(values! {
+            key: "probe",
+            enabled: true,
+            updated_at: now,
+        })
+        .await?;
+    assert!(!modules::is_on(probe::KEY).await);
+    app.job(SweepNotes).await.assert_deleted();
 
     Ok(())
 }

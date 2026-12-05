@@ -330,3 +330,52 @@ void test('load older appends entries, keeps them when opening and stepping olde
 
     await context.close();
 });
+
+void test('non-notification attempts never offer the notification grant switch or notification wording', async () => {
+    const email = 'inbox-module-entries@example.com';
+    const { context, page } = await signedInPage(email, 'Diego Solis', { width: 390, height: 844 });
+    const conn = installation.seedConnection(email, { client: 'claude-ai', name: 'Atlas' });
+    const now = Math.floor(Date.now() / 1000);
+    const refusedId = installation.seedEntry(email, {
+        connectionId: conn,
+        capability: 'probe.write',
+        outcome: 'refused',
+        reason: 'not_granted',
+        startedAt: now,
+    });
+    const succeededId = installation.seedEntry(email, {
+        connectionId: conn,
+        capability: 'probe.write',
+        outcome: 'succeeded',
+        startedAt: now - 10,
+    });
+    const invalidId = installation.seedEntry(email, {
+        connectionId: conn,
+        capability: 'probe.write',
+        outcome: 'failed',
+        reason: 'invalid_input',
+        startedAt: now - 20,
+    });
+
+    await page.goto(`/inbox/${refusedId}`);
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole('switch').count(), 0);
+    const refusedText = await dialog.innerText();
+    assert.ok(!refusedText.includes('notify you'), refusedText);
+    assert.ok(!refusedText.includes('send you notifications'), refusedText);
+    await dialog.getByText('OS refused this').waitFor();
+
+    await page.goto(`/inbox/${succeededId}`);
+    await dialog.waitFor();
+    const succeededText = await dialog.innerText();
+    assert.ok(!succeededText.includes('Sent'), succeededText);
+    await dialog.getByText('Succeeded').waitFor();
+
+    await page.goto(`/inbox/${invalidId}`);
+    await dialog.waitFor();
+    const invalidText = await dialog.innerText();
+    assert.ok(!invalidText.includes('notification parameters'), invalidText);
+
+    await context.close();
+});

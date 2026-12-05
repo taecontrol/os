@@ -133,10 +133,10 @@ export function detailTime(iso: string, now: Date) {
     return `${label} at ${clock}`;
 }
 
-export function shortReason(reason: EntryReason | null) {
+export function shortReason(reason: EntryReason | null, isNotification = true) {
     switch (reason) {
         case 'not_granted':
-            return 'Not allowed to notify you';
+            return isNotification ? 'Not allowed to notify you' : 'Not allowed';
         case 'denied_by_grant':
             return 'Blocked by permission';
         case 'module_off':
@@ -168,6 +168,14 @@ export function shortReason(reason: EntryReason | null) {
 
 const notificationCapability = 'notifications.send';
 
+function statusLabelOf(status: EntryStatus, isNotification: boolean) {
+    if (status === 'succeeded') return isNotification ? 'Sent' : 'Succeeded';
+    if (status === 'in_progress') return isNotification ? 'Sending now' : 'In progress';
+    if (status === 'refused') return 'Refused';
+    if (status === 'interrupted') return 'Interrupted';
+    return 'Failed';
+}
+
 export function rowHeadline(entry: InboxEntrySummary | InboxEntryDetail) {
     if (entry.notification) {
         return { text: entry.notification.message, authoredByOs: false };
@@ -185,31 +193,49 @@ export function rowHeadline(entry: InboxEntrySummary | InboxEntryDetail) {
 }
 
 function explanationFor(entry: InboxEntryDetail): { title: string; body: string } | null {
+    const isNotification = entry.capability === notificationCapability;
     if (entry.status === 'interrupted') {
         return {
             title: 'Outcome unconfirmed',
-            body: 'OS stopped before it recorded what happened. The notification may or may not have reached your phone.',
+            body: isNotification
+                ? 'OS stopped before it recorded what happened. The notification may or may not have reached your phone.'
+                : 'OS stopped before it recorded what happened. The request may or may not have completed.',
         };
     }
     if (entry.status === 'in_progress') {
-        return {
-            title: 'Sending now',
-            body: 'OS is delivering this notification to your phones right now.',
-        };
+        return isNotification
+            ? {
+                  title: 'Sending now',
+                  body: 'OS is delivering this notification to your phones right now.',
+              }
+            : {
+                  title: 'In progress',
+                  body: 'OS is handling this request right now.',
+              };
     }
     if (entry.status === 'succeeded') return null;
 
     switch (entry.reason) {
         case 'not_granted':
-            return {
-                title: 'OS didn’t send this',
-                body: `${entry.connection.name} isn’t allowed to send you notifications, so this never reached your phone.`,
-            };
+            return isNotification
+                ? {
+                      title: 'OS didn’t send this',
+                      body: `${entry.connection.name} isn’t allowed to send you notifications, so this never reached your phone.`,
+                  }
+                : {
+                      title: 'OS refused this',
+                      body: `${entry.connection.name} isn’t allowed to do this, so nothing happened.`,
+                  };
         case 'denied_by_grant':
-            return {
-                title: 'OS didn’t send this',
-                body: `Notifications are blocked for ${entry.connection.name}, so nothing was sent.`,
-            };
+            return isNotification
+                ? {
+                      title: 'OS didn’t send this',
+                      body: `Notifications are blocked for ${entry.connection.name}, so nothing was sent.`,
+                  }
+                : {
+                      title: 'OS refused this',
+                      body: `This permission is blocked for ${entry.connection.name}, so nothing happened.`,
+                  };
         case 'module_off':
             return {
                 title: 'Turned off on this OS',
@@ -217,7 +243,7 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
             };
         case 'approval_unavailable':
             return {
-                title: 'OS didn’t send this',
+                title: isNotification ? 'OS didn’t send this' : 'OS refused this',
                 body: 'This permission asks for your approval, and OS can’t ask for approval yet.',
             };
         case 'connection_revoked':
@@ -258,12 +284,16 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
         case 'invalid_input':
             return {
                 title: 'OS couldn’t accept the request',
-                body: `${entry.connection.name} sent notification parameters that didn’t pass OS’s checks, so nothing was sent.`,
+                body: isNotification
+                    ? `${entry.connection.name} sent notification parameters that didn’t pass OS’s checks, so nothing was sent.`
+                    : `${entry.connection.name} sent parameters that didn’t pass OS’s checks, so nothing happened.`,
             };
         case 'internal':
             return {
                 title: 'Something went wrong',
-                body: 'OS ran into an internal problem while handling this notification.',
+                body: isNotification
+                    ? 'OS ran into an internal problem while handling this notification.'
+                    : 'OS ran into an internal problem while handling this request.',
             };
         default:
             return null;
@@ -395,24 +425,24 @@ function NoteBubbleIcon() {
     );
 }
 
-export function StatusLine({ status, reason }: { status: EntryStatus; reason: EntryReason | null }) {
-    const label =
-        status === 'succeeded'
-            ? 'Sent'
-            : status === 'in_progress'
-              ? 'Sending now'
-              : status === 'refused'
-                ? 'Refused'
-                : status === 'interrupted'
-                  ? 'Interrupted'
-                  : 'Failed';
+export function StatusLine({
+    status,
+    reason,
+    capability = notificationCapability,
+}: {
+    status: EntryStatus;
+    reason: EntryReason | null;
+    capability?: string | null;
+}) {
+    const isNotification = capability === notificationCapability;
+    const label = statusLabelOf(status, isNotification);
     const tone =
         status === 'succeeded' || status === 'in_progress'
             ? 'text-neutral-700 dark:text-neutral-300'
             : status === 'interrupted'
               ? `font-medium ${caution}`
               : 'font-medium text-danger dark:text-danger-dark';
-    const why = status === 'refused' || status === 'failed' ? shortReason(reason) : null;
+    const why = status === 'refused' || status === 'failed' ? shortReason(reason, isNotification) : null;
 
     return (
         <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] leading-[18px]">
@@ -455,7 +485,7 @@ export function InboxRow({
                 >
                     {headline.text}
                 </span>
-                <StatusLine status={entry.status} reason={entry.reason} />
+                <StatusLine status={entry.status} reason={entry.reason} capability={entry.capability} />
             </span>
             <ChevronRightIcon className="self-center tight:hidden" />
         </>
@@ -710,7 +740,8 @@ export function EntryDetailContent({
     const explanation = explanationFor(entry);
     const hasClaims = entry.claims.purpose !== null || entry.claims.session !== null;
     const isEnded = entry.connection.liveness === 'revoked' || entry.connection.liveness === 'ended';
-    const showInlineGrant = entry.status === 'refused' && entry.reason === 'not_granted' && !isEnded;
+    const isNotification = entry.capability === notificationCapability;
+    const showInlineGrant = isNotification && entry.status === 'refused' && entry.reason === 'not_granted' && !isEnded;
 
     return (
         <div className="space-y-4">
@@ -731,15 +762,7 @@ export function EntryDetailContent({
                                   : 'font-medium text-danger dark:text-danger-dark'
                         }
                     >
-                        {entry.status === 'succeeded'
-                            ? 'Sent'
-                            : entry.status === 'in_progress'
-                              ? 'Sending now'
-                              : entry.status === 'refused'
-                                ? 'Refused'
-                                : entry.status === 'interrupted'
-                                  ? 'Interrupted'
-                                  : 'Failed'}
+                        {statusLabelOf(entry.status, isNotification)}
                     </span>
                     <span className={muted}>·</span>
                     <time dateTime={entry.startedAt} className={muted}>
