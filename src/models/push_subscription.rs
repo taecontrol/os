@@ -11,6 +11,8 @@ pub struct PushSubscription {
     pub p256dh: String,
     #[serde(skip)]
     pub auth: String,
+    #[default]
+    pub revision: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

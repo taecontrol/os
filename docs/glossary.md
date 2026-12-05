@@ -32,7 +32,7 @@
 
 **Audit entry**: the record of one attempt. It includes the verified connection, the capability when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client.
 
-**Attempt**: an agent call that names a catalog capability, or an authentication check that finds a revoked or expired connection.
+**Attempt**: an agent call that names a catalog capability, or an authentication check that finds a revoked, expired, or blocked connection.
 
 **Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused, and holds pending `ask` approvals.
 
