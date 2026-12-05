@@ -477,7 +477,7 @@ export function InboxRow({
 type SaveState =
     | { kind: 'idle' }
     | { kind: 'saving'; target: boolean }
-    | { kind: 'confirming'; target: boolean | null }
+    | { kind: 'confirming' }
     | { kind: 'rejected'; message: string; target: boolean }
     | { kind: 'unconfirmed' };
 
@@ -510,7 +510,7 @@ export function NotificationPermissionControl({
     const busy = save.kind === 'saving' || save.kind === 'confirming';
 
     function confirmFromServer(target: boolean | null) {
-        setSave({ kind: 'confirming', target });
+        setSave({ kind: 'confirming' });
         router.reload({
             onSuccess: (page) => {
                 router.flushAll();
@@ -524,6 +524,9 @@ export function NotificationPermissionControl({
                 } else {
                     setSave({ kind: 'idle' });
                 }
+            },
+            onCancel: () => {
+                setSave({ kind: 'idle' });
             },
             onHttpException: (response: { status: number }) => {
                 if (response.status === 401 || response.status === 419) return true;
@@ -546,6 +549,9 @@ export function NotificationPermissionControl({
             preserveState: true,
             onSuccess: () => {
                 router.flushAll();
+                setSave({ kind: 'idle' });
+            },
+            onCancel: () => {
                 setSave({ kind: 'idle' });
             },
             onError: (errors: Record<string, string>) => {
@@ -657,17 +663,19 @@ export function NotificationPermissionControl({
                     </Button>
                 </div>
             ) : null}
-            <p className={`px-4 pb-3 pl-[64px] text-[13px] leading-[18px] text-pretty ${muted}`}>
-                {ended
-                    ? 'Ended connections can’t be given permissions.'
-                    : inlineNote
-                      ? inlineNote
-                      : liveness === 'blocked'
-                        ? `${clientName} isn’t allowed right now. Your choice here applies once the person who runs this OS allows ${clientName} again.`
-                        : allowed
-                          ? `${connectionName} can send you notifications. It sees the tool the next time it refreshes its tool list.`
-                          : `New connections start with this off. If you allow it, ${connectionName} sees the notification tool the next time it refreshes its tool list.`}
-            </p>
+            {save.kind === 'unconfirmed' ? null : (
+                <p className={`px-4 pb-3 pl-[64px] text-[13px] leading-[18px] text-pretty ${muted}`}>
+                    {ended
+                        ? 'Ended connections can’t be given permissions.'
+                        : inlineNote
+                          ? inlineNote
+                          : liveness === 'blocked'
+                            ? `${clientName} isn’t allowed right now. Your choice here applies once the person who runs this OS allows ${clientName} again.`
+                            : allowed
+                              ? `${connectionName} can send you notifications. It sees the tool the next time it refreshes its tool list.`
+                              : `New connections start with this off. If you allow it, ${connectionName} sees the notification tool the next time it refreshes its tool list.`}
+                </p>
+            )}
         </div>
     );
 }
@@ -782,6 +790,7 @@ export function EntryDetailContent({
                     {showInlineGrant ? (
                         <div className="border-t border-neutral-200 dark:border-neutral-800">
                             <NotificationPermissionControl
+                                key={entry.connection.id}
                                 connectionId={entry.connection.id}
                                 connectionName={entry.connection.name}
                                 clientName={entry.connection.client}

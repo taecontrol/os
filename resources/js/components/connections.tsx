@@ -467,6 +467,7 @@ function Detail({
             </p>
             <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
                 <NotificationPermissionControl
+                    key={connection.id}
                     connectionId={connection.id}
                     connectionName={connection.name}
                     clientName={connection.client}

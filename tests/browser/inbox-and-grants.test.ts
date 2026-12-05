@@ -234,11 +234,50 @@ void test('permission switch reconciles lost responses after commit, handles off
     await toggle.click();
     await dialog.getByRole('status').filter({ hasText: 'Status unknown' }).waitFor();
     assert.equal(await dialog.getByRole('switch').count(), 0);
+    assert.equal(await dialog.getByText(/can notify you/).count(), 0);
 
     await context.setOffline(false);
     await dialog.getByRole('button', { name: 'Check again' }).click();
     await dialog.getByRole('switch').waitFor();
     assert.equal(await dialog.getByRole('switch').getAttribute('aria-checked'), 'false');
+
+    const secondConn = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude Desktop' });
+    const now = Math.floor(Date.now() / 1000);
+    const secondEntryId = installation.seedEntry(email, {
+        connectionId: secondConn,
+        outcome: 'refused',
+        reason: 'not_granted',
+        startedAt: now + 5,
+        message: 'Second refused entry',
+    });
+
+    await page.goto(`/inbox/${entryId}`);
+    await page.waitForSelector('[role=dialog]');
+    let releaseHeld = () => {};
+    const held = new Promise<void>((resolve) => {
+        releaseHeld = resolve;
+    });
+    await page.route(
+        `**/connections/${conn}/grants/notifications.send`,
+        async (route) => {
+            await held;
+            await route.continue();
+        },
+        { times: 1 },
+    );
+    await dialog.getByRole('switch').click();
+    await dialog.getByRole('status').filter({ hasText: 'Allowing…' }).waitFor();
+    await dialog.getByRole('button', { name: 'Newer entry' }).click();
+    await page.waitForURL(new RegExp(`/inbox/${secondEntryId}$`));
+    releaseHeld();
+
+    const secondSwitch = dialog.getByRole('switch', { name: /Claude Desktop/ });
+    assert.equal(await secondSwitch.getAttribute('aria-disabled'), null);
+    await secondSwitch.click();
+    await page.waitForFunction(
+        () => document.querySelector('[role=dialog] [role=switch]')?.getAttribute('aria-checked') === 'true',
+    );
+    assert.equal(installation.grantMode(secondConn, 'notifications.send'), 'allow');
 
     await context.close();
 });

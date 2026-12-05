@@ -148,17 +148,17 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
         setLoadMoreFailed(false);
         const search = new URLSearchParams(currentQuery());
         const before = search.get('before');
-        const query: Record<string, number> =
-            list.length >= maxWindow
-                ? { before: entries.next }
-                : before !== null
-                  ? { before: Number(before), limit: Math.min(list.length + pageStep, maxWindow) }
-                  : { limit: Math.min(list.length + pageStep, maxWindow) };
+        const shiftingWindow = list.length >= maxWindow;
+        const query: Record<string, number> = shiftingWindow
+            ? { before: entries.next }
+            : before !== null
+              ? { before: Number(before), limit: Math.min(list.length + pageStep, maxWindow) }
+              : { limit: Math.min(list.length + pageStep, maxWindow) };
 
         router.get(window.location.pathname, query, {
-            preserveScroll: true,
+            preserveScroll: !shiftingWindow,
             preserveState: true,
-            replace: true,
+            replace: !shiftingWindow,
             only: ['entries', 'checkedAt'],
             onSuccess: () => {
                 setLoadMoreFailed(false);
@@ -236,7 +236,11 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                                             <Notice announce>Couldn’t load older entries. Try again.</Notice>
                                         ) : null}
                                         <Button onClick={loadOlder} disabled={loadingMore} className={secondaryButton}>
-                                            {loadingMore ? 'Loading older…' : 'Load older'}
+                                            {loadingMore
+                                                ? 'Loading older…'
+                                                : list.length >= maxWindow
+                                                  ? 'Older page'
+                                                  : 'Load older'}
                                         </Button>
                                     </div>
                                 ) : null}
