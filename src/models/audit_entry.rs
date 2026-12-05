@@ -3,8 +3,6 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::capabilities::Capability;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -21,6 +19,7 @@ pub enum Reason {
     ClientBlocked,
     NotGranted,
     DeniedByGrant,
+    ModuleOff,
     ApprovalUnavailable,
     InvalidInput,
     NotConfigured,
@@ -35,7 +34,7 @@ pub struct AuditEntry {
     pub id: i64,
     pub user_id: i64,
     pub connection_id: i64,
-    pub capability: Option<Capability>,
+    pub capability: Option<String>,
     pub outcome: Option<Outcome>,
     pub reason: Option<Reason>,
     pub claimed_purpose: Option<String>,

@@ -188,7 +188,7 @@ fn collect_rust_files(root: &Path, out: &mut Vec<PathBuf>) {
 fn rust_sources_contain_no_comments() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for target in ["build.rs", "src", "database", "tests"] {
+    for target in ["build.rs", "src", "database", "tests", "examples"] {
         collect_rust_files(&manifest_dir.join(target), &mut files);
     }
 

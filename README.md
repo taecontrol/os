@@ -55,6 +55,18 @@ In production, run the same commands with the release binary, such as `os user:c
 
 To use PostgreSQL locally instead of SQLite, set `DB_CONNECTION=postgres` and `DATABASE_URL=postgres://postgres@127.0.0.1/os` in `.env` before running `laravel migrate`.
 
+## Turn modules on or off
+
+Modules add areas such as memory or secrets. List the modules to install in `MODULES`, comma-separated, and deploy; left empty, none are installed. An installed module starts off. Turn it on or off for every user without redeploying:
+
+```sh
+laravel module:list
+laravel module:on <key>
+laravel module:off <key>
+```
+
+Turning a module off refuses its agent tools from that moment and stops its background work. Users keep their grants and stored data, and can still read that data in OS.
+
 ## Verification
 
 ```sh
@@ -88,6 +100,7 @@ Laravel Cloud sets `APP_KEY`, `DATABASE_URL`, and the listening host and port au
 ```sh
 APP_URL=https://your-installation.example.com
 ALLOWED_CLIENTS=claude-ai,claude-code,codex
+MODULES=
 VAPID_PRIVATE_KEY=<the contents of the file os push:key wrote>
 SESSION_DRIVER=database
 CACHE_STORE=database

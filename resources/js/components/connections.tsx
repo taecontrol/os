@@ -508,7 +508,11 @@ function Detail({
                                                 {shortTime(entry.startedAt, now)}
                                             </time>
                                         </span>
-                                        <StatusLine status={entry.status} reason={entry.reason} />
+                                        <StatusLine
+                                            status={entry.status}
+                                            reason={entry.reason}
+                                            capability={entry.capability}
+                                        />
                                     </span>
                                     <ChevronRightIcon />
                                 </Button>

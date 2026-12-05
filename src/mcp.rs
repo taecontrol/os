@@ -8,7 +8,7 @@ use rmcp::ErrorData;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -18,14 +18,31 @@ use tokio::sync::{mpsc, oneshot};
 use tower_service::Service;
 
 use crate::agents::Agent;
-use crate::capabilities::Capability;
-use crate::gate::{self, Claims, Failure, Finished, Gated, Refusal};
-use crate::notifications::{
-    self, Arguments, DETAILS_MAX_CHARS, Draft, InputProblem, MESSAGE_MAX_CHARS, SendNotification,
-};
+use crate::capabilities::{self, Capability};
+use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Unavailable};
 use crate::oauth;
 
 type ScopedJob = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+pub(crate) type Invoke = fn(
+    Agent,
+    Capability,
+    Option<JsonObject>,
+) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>>;
+
+pub trait ToolCall: Attempt + Sync + Sized {
+    const NAME: &'static str;
+    const ACTION: &'static str;
+    const NOTHING_DONE: &'static str;
+
+    fn describe() -> Tool;
+
+    fn parse(arguments: JsonObject) -> (Claims, Self);
+
+    fn invalid(&self) -> String;
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult;
+}
 
 #[derive(Clone)]
 struct AppScope {
@@ -111,6 +128,11 @@ fn explicit_origin(url: &str) -> String {
 
 pub struct Tools;
 
+enum Dispatch {
+    Unknown,
+    Answered(Result<CallToolResult, Unavailable>),
+}
+
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -134,15 +156,8 @@ impl ServerHandler for Tools {
                 )
             })?;
 
-        let tools = visible
-            .into_iter()
-            .map(|capability| match capability {
-                Capability::SendNotification => send_notification_tool(),
-            })
-            .collect();
-
         Ok(ListToolsResult {
-            tools,
+            tools: visible.iter().map(Capability::describe).collect(),
             ..ListToolsResult::default()
         })
     }
@@ -154,193 +169,103 @@ impl ServerHandler for Tools {
     ) -> Result<CallToolResponse, ErrorData> {
         let agent = agent_of(&context)?;
         let scope = scope_of(&context)?;
-        let Some(capability) = Capability::from_tool(&request.name) else {
-            return Err(ErrorData::invalid_params(
-                format!("Unknown tool: {}", request.name),
-                None,
-            ));
-        };
+        let name = request.name.to_string();
+        let arguments = request.arguments;
+        let tool = name.clone();
 
-        match capability {
-            Capability::SendNotification => {
-                let arguments = request.arguments;
-                scope
-                    .run(async move { call_send_notification(&agent, arguments).await })
-                    .await?
-            }
+        let dispatch = scope
+            .run(async move {
+                let catalog = capabilities::catalog().await.map_err(|error| {
+                    tracing::error!(%error, "OS could not load its capability catalog");
+                    Unavailable
+                })?;
+                let Some(capability) = catalog.by_tool(&tool).copied() else {
+                    return Ok(Dispatch::Unknown);
+                };
+                Ok(Dispatch::Answered(
+                    (capability.invoke())(agent, capability, arguments).await,
+                ))
+            })
+            .await?;
+
+        match dispatch {
+            Ok(Dispatch::Unknown) => Err(ErrorData::invalid_params(format!("Unknown tool: {name}"), None)),
+            Ok(Dispatch::Answered(Ok(result))) => Ok(CallToolResponse::Complete(result)),
+            Ok(Dispatch::Answered(Err(Unavailable))) | Err(Unavailable) => Err(ErrorData::internal_error(
+                "OS couldn't check this connection's permission or record the request, so it did nothing. Try again later.",
+                None,
+            )),
         }
     }
 }
 
-async fn call_send_notification(agent: &Agent, arguments: Option<JsonObject>) -> Result<CallToolResponse, ErrorData> {
-    let raw_value = Value::Object(arguments.unwrap_or_default());
-    let (claims, draft) = match serde_json::from_value::<Arguments>(raw_value) {
-        Ok(parsed) => {
-            let claims = Claims::from_client(parsed.purpose.as_deref(), parsed.session.as_deref());
-            let draft = Draft::parse(&parsed);
-            (claims, draft)
-        }
-        Err(_) => (Claims::default(), Err(InputProblem::Malformed)),
-    };
+pub(crate) fn invoke<T: ToolCall>(
+    agent: Agent,
+    capability: Capability,
+    arguments: Option<JsonObject>,
+) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>> {
+    Box::pin(async move {
+        let (claims, attempt) = T::parse(arguments.unwrap_or_default());
+        let invalid = (!attempt.is_valid()).then(|| attempt.invalid());
+        let gated = gate::run(&agent, &capability, claims, attempt).await?;
 
-    let problem = draft.as_ref().err().cloned();
-    let gated = gate::run(agent, claims, SendNotification::new(draft))
-        .await
-        .map_err(|_| {
-            ErrorData::internal_error(
-                "OS couldn't check this connection's permission or record the request, so it did nothing. Try again later.",
-                None,
-            )
-        })?;
-
-    let result = match gated {
-        Gated::Refused(refusal) => tool_error(
-            refusal_text(refusal),
-            json!({
-                "outcome": "refused",
-                "reason": refusal.reason(),
-            }),
-        ),
-        Gated::InvalidInput => {
-            let detail = problem.unwrap_or(InputProblem::Malformed).explanation();
-            tool_error(
-                format!("OS didn't send this notification: {detail} Nothing was sent."),
+        Ok(match gated {
+            Gated::Refused(refusal) => reply_error(
+                refusal_text::<T>(refusal),
+                json!({
+                    "outcome": "refused",
+                    "reason": refusal.reason(),
+                }),
+            ),
+            Gated::InvalidInput => reply_error(
+                invalid.unwrap_or_else(|| format!("OS couldn't accept this request. {}", T::NOTHING_DONE)),
                 json!({
                     "outcome": "invalid",
                     "reason": "invalid_input",
                 }),
-            )
-        }
-        Gated::Finished(Finished::Succeeded(())) => tool_ok(
-            "Sent to the user's phone.",
-            json!({
-                "outcome": "sent",
-            }),
-        ),
-        Gated::Finished(Finished::Failed(failure)) => tool_error(
-            failure_text(failure),
-            json!({
-                "outcome": "not_sent",
-                "reason": failure.reason(),
-            }),
-        ),
-    };
-
-    Ok(CallToolResponse::Complete(result))
+            ),
+            Gated::Finished(finished) => T::finished(finished),
+        })
+    })
 }
 
-fn send_notification_tool() -> Tool {
-    let input_schema = json_object(json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["message"],
-        "properties": {
-            "message": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": MESSAGE_MAX_CHARS,
-                "description": "Non-blank plain text shown on the phone and in the user's Inbox."
-            },
-            "details": {
-                "type": "string",
-                "maxLength": DETAILS_MAX_CHARS,
-                "description": "Optional Markdown shown when the user opens this notification in OS."
-            },
-            "purpose": {
-                "type": "string",
-                "maxLength": 200,
-                "description": "Optional. Why you are sending this. Shown to the user as unverified."
-            },
-            "session": {
-                "type": "string",
-                "maxLength": 128,
-                "description": "Optional. A label for your current session or task. Shown to the user as unverified."
-            }
-        }
-    }));
-
-    let output_schema = json_object(json!({
-        "type": "object",
-        "required": ["outcome"],
-        "properties": {
-            "outcome": {
-                "type": "string",
-                "enum": ["sent", "not_sent", "refused", "invalid"]
-            },
-            "reason": {
-                "type": "string"
-            }
-        }
-    }));
-
-    let annotations = ToolAnnotations::new()
-        .read_only(false)
-        .destructive(false)
-        .idempotent(false)
-        .open_world(true);
-
-    let mut tool = Tool::new(
-        notifications::tool_name(),
-        "Send a notification to the user's phones. The notification's title is always this connection's name. Put the short alert in message, and put longer context in details as Markdown.",
-        input_schema,
-    )
-    .with_title("Send notification")
-    .with_annotations(annotations);
-    tool.output_schema = Some(output_schema);
-    tool
-}
-
-fn json_object(value: Value) -> Arc<JsonObject> {
+pub fn json_object(value: Value) -> Arc<JsonObject> {
     match value {
         Value::Object(map) => Arc::new(map),
         _ => Arc::new(JsonObject::new()),
     }
 }
 
-fn tool_ok(text: impl Into<String>, structured: Value) -> CallToolResult {
+pub fn reply_ok(text: impl Into<String>, structured: Value) -> CallToolResult {
     let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
     result.structured_content = Some(structured);
     result
 }
 
-fn tool_error(text: impl Into<String>, structured: Value) -> CallToolResult {
+pub fn reply_error(text: impl Into<String>, structured: Value) -> CallToolResult {
     let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
     result.structured_content = Some(structured);
     result
 }
 
-const fn refusal_text(refusal: Refusal) -> &'static str {
+fn refusal_text<T: ToolCall>(refusal: Refusal) -> String {
+    let nothing_done = T::NOTHING_DONE;
     match refusal {
-        Refusal::ApprovalUnavailable => {
-            "OS refused this request: it needs the user's approval, and OS can't ask for approval yet. Nothing was sent."
-        }
-        Refusal::ConnectionRevoked => "OS refused this request: this connection was revoked. Nothing was sent.",
-        Refusal::ConnectionExpired => "OS refused this request: this connection has expired. Nothing was sent.",
+        Refusal::ApprovalUnavailable => format!(
+            "OS refused this request: it needs the user's approval, and OS can't ask for approval yet. {nothing_done}"
+        ),
+        Refusal::ConnectionRevoked => format!("OS refused this request: this connection was revoked. {nothing_done}"),
+        Refusal::ConnectionExpired => format!("OS refused this request: this connection has expired. {nothing_done}"),
         Refusal::ClientBlocked => {
-            "OS refused this request: this app isn't allowed on this OS right now. Nothing was sent."
+            format!("OS refused this request: this app isn't allowed on this OS right now. {nothing_done}")
         }
-        Refusal::NotGranted | Refusal::DeniedByGrant => {
-            "OS refused this request: this connection isn't allowed to send notifications. Nothing was sent. The user can allow it in OS."
-        }
-    }
-}
-
-const fn failure_text(failure: Failure) -> &'static str {
-    match failure {
-        Failure::NoRecipients => {
-            "OS saved this notification in the user's Inbox, but no phone has notifications turned on, so it reached no phone."
-        }
-        Failure::NotConfigured => {
-            "Notifications aren't set up on this OS installation. The notification is in the user's Inbox."
-        }
-        Failure::TimedOut => {
-            "OS couldn't confirm that the push service accepted this notification, so it may still arrive. The notification is in the user's Inbox."
-        }
-        Failure::Unreachable => "OS couldn't reach any of the user's phones. The notification is in the user's Inbox.",
-        Failure::InvalidInput => "OS didn't send this notification because the input was invalid.",
-        Failure::Internal => {
-            "OS ran into an internal problem while sending this notification. The notification is in the user's Inbox."
-        }
+        Refusal::NotGranted | Refusal::DeniedByGrant => format!(
+            "OS refused this request: this connection isn't allowed to {}. {nothing_done} The user can allow it in OS.",
+            T::ACTION
+        ),
+        Refusal::ModuleOff => format!(
+            "OS refused this request: the person who runs this OS has turned this off for now. {nothing_done} The user's permissions and data are kept, and it works again once it's turned back on."
+        ),
     }
 }
 

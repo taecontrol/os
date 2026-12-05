@@ -10,10 +10,11 @@ pub mod http;
 pub mod inbox;
 pub mod mcp;
 pub mod models;
+pub mod modules;
 pub mod notifications;
 pub mod oauth;
 pub mod push;
 pub mod routes;
 pub mod testing;
 
-pub use app::{configure, create};
+pub use app::{configure, configure_shipping, create};

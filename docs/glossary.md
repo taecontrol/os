@@ -4,6 +4,8 @@
 
 **Module**: one capability area, such as Memory, Secrets, or Google accounts. The operator turns an installed module on or off for every user inside OS without losing stored data.
 
+**Installed module**: a module this OS binary ships and the installation lists in `MODULES`. Installing or removing one takes a deploy; turning an installed module on or off doesn't. A module starts off until the operator turns it on.
+
 **User**: a person an installation serves. They sign in to OS with email and password and own their records; no user sees another user's data. Deleting a user deletes everything they own.
 
 **Operator**: whoever runs an installation and its console commands. The operator creates and deletes users, gets their set-password links, and installs modules and turns them on or off for every user.
@@ -26,7 +28,7 @@
 
 **Grant**: the user's choice of `allow`, `ask`, or `deny` for one connection, capability, and scope. Without a grant, the gate denies the attempt.
 
-**Capability**: an action an agent can ask OS to take. Core's catalog declares each capability and its scope.
+**Capability**: an action an agent can ask OS to take. Core's catalog declares each capability and its scope, and whether Core or an installed module owns it. A module's capabilities work only while that module is on.
 
 **Gate**: the Core code that checks a connection and its grant before running a capability. It records the attempt before the action starts and the outcome after the action returns.
 

@@ -1,20 +1,20 @@
 use std::collections::HashMap;
 
 use laravel::model::create;
+use rmcp::model::{CallToolResult, JsonObject, Tool, ToolAnnotations};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
 
-use crate::capabilities::Capability;
-use crate::gate::{self, Admission, Attempt, EntryId, Failure, Finished};
+use crate::capabilities::CapabilityKey;
+use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished};
+use crate::mcp::{self, ToolCall};
 use crate::models::Notification;
 use crate::oauth;
 use crate::push::{self, Delivery, Message, Undeliverable};
 
+pub const SEND: CapabilityKey = CapabilityKey::new("notifications.send");
 pub const MESSAGE_MAX_CHARS: usize = 200;
 pub const DETAILS_MAX_CHARS: usize = 10_000;
-
-pub const fn tool_name() -> &'static str {
-    Capability::SendNotification.tool()
-}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -148,10 +148,6 @@ impl SendNotification {
 impl Attempt for SendNotification {
     type Output = ();
 
-    fn capability(&self) -> Capability {
-        Capability::SendNotification
-    }
-
     fn is_valid(&self) -> bool {
         self.draft.is_ok()
     }
@@ -191,6 +187,130 @@ impl Attempt for SendNotification {
             Ok(Delivery::Unreachable) => Finished::Failed(Failure::Unreachable),
             Err(Undeliverable::NotConfigured) => Finished::Failed(Failure::NotConfigured),
             Err(Undeliverable::Unavailable) => Finished::Failed(Failure::Internal),
+        }
+    }
+}
+
+impl ToolCall for SendNotification {
+    const NAME: &'static str = "send_notification";
+    const ACTION: &'static str = "send notifications";
+    const NOTHING_DONE: &'static str = "Nothing was sent.";
+
+    fn describe() -> Tool {
+        let input_schema = mcp::json_object(json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["message"],
+            "properties": {
+                "message": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MESSAGE_MAX_CHARS,
+                    "description": "Non-blank plain text shown on the phone and in the user's Inbox."
+                },
+                "details": {
+                    "type": "string",
+                    "maxLength": DETAILS_MAX_CHARS,
+                    "description": "Optional Markdown shown when the user opens this notification in OS."
+                },
+                "purpose": {
+                    "type": "string",
+                    "maxLength": gate::PURPOSE_MAX_CHARS,
+                    "description": "Optional. Why you are sending this. Shown to the user as unverified."
+                },
+                "session": {
+                    "type": "string",
+                    "maxLength": gate::SESSION_MAX_CHARS,
+                    "description": "Optional. A label for your current session or task. Shown to the user as unverified."
+                }
+            }
+        }));
+
+        let output_schema = mcp::json_object(json!({
+            "type": "object",
+            "required": ["outcome"],
+            "properties": {
+                "outcome": {
+                    "type": "string",
+                    "enum": ["sent", "not_sent", "refused", "invalid"]
+                },
+                "reason": {
+                    "type": "string"
+                }
+            }
+        }));
+
+        let annotations = ToolAnnotations::new()
+            .read_only(false)
+            .destructive(false)
+            .idempotent(false)
+            .open_world(true);
+
+        let mut tool = Tool::new(
+            Self::NAME,
+            "Send a notification to the user's phones. The notification's title is always this connection's name. Put the short alert in message, and put longer context in details as Markdown.",
+            input_schema,
+        )
+        .with_title("Send notification")
+        .with_annotations(annotations);
+        tool.output_schema = Some(output_schema);
+        tool
+    }
+
+    fn parse(arguments: JsonObject) -> (Claims, Self) {
+        match serde_json::from_value::<Arguments>(Value::Object(arguments)) {
+            Ok(parsed) => (
+                Claims::from_client(parsed.purpose.as_deref(), parsed.session.as_deref()),
+                Self::new(Draft::parse(&parsed)),
+            ),
+            Err(_) => (Claims::default(), Self::new(Err(InputProblem::Malformed))),
+        }
+    }
+
+    fn invalid(&self) -> String {
+        let detail = self
+            .draft
+            .as_ref()
+            .err()
+            .unwrap_or(&InputProblem::Malformed)
+            .explanation();
+        format!("OS didn't send this notification: {detail} Nothing was sent.")
+    }
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult {
+        match finished {
+            Finished::Succeeded(()) => mcp::reply_ok(
+                "Sent to the user's phone.",
+                json!({
+                    "outcome": "sent",
+                }),
+            ),
+            Finished::Failed(failure) => mcp::reply_error(
+                failure_text(failure),
+                json!({
+                    "outcome": "not_sent",
+                    "reason": failure.reason(),
+                }),
+            ),
+        }
+    }
+}
+
+const fn failure_text(failure: Failure) -> &'static str {
+    match failure {
+        Failure::NoRecipients => {
+            "OS saved this notification in the user's Inbox, but no phone has notifications turned on, so it reached no phone."
+        }
+        Failure::NotConfigured => {
+            "Notifications aren't set up on this OS installation. The notification is in the user's Inbox."
+        }
+        Failure::TimedOut => {
+            "OS couldn't confirm that the push service accepted this notification, so it may still arrive. The notification is in the user's Inbox."
+        }
+        Failure::Unreachable => "OS couldn't reach any of the user's phones. The notification is in the user's Inbox.",
+        Failure::InvalidInput => "OS didn't send this notification because the input was invalid.",
+        Failure::Internal => {
+            "OS ran into an internal problem while sending this notification. The notification is in the user's Inbox."
         }
     }
 }
