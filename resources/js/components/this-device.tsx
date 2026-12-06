@@ -1,10 +1,11 @@
 import { router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
-import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
+import { Switch } from '@ui-sdk/react/switch';
 import { useEffect, useSyncExternalStore } from 'react';
+import { xsrfToken } from './csrf';
 import { moveName } from './list-motion';
 import { screenChange } from './motion';
-import { SectionLabel, Spinner, card, focusRing, muted } from './ui';
+import { SectionLabel, Spinner, SwitchTrack, card, focusRing, muted } from './ui';
 
 type Busy = 'checking' | 'turning-on' | 'turning-off';
 type Unconfirmed = 'check' | 'turn-on' | 'turn-off';
@@ -134,11 +135,6 @@ function unsupported(pushKey: string | null): Unsupported | null {
     if (standalone && declarativePush) return null;
     if (!isIPhone()) return 'unavailable';
     return standalone ? 'old-ios' : 'safari';
-}
-
-function xsrfToken() {
-    const cookie = document.cookie.split('; ').find((entry) => entry.startsWith('XSRF-TOKEN='));
-    return cookie ? decodeURIComponent(cookie.slice('XSRF-TOKEN='.length)) : '';
 }
 
 async function ask(method: 'POST' | 'DELETE', url: string, body: object): Promise<Response | null> {
@@ -435,9 +431,7 @@ export function ThisDevice({ pushKey }: { pushKey: string | null }) {
                             aria-describedby="device-status"
                             className={`group ml-auto grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md ${focusRing}`}
                         >
-                            <span className="flex h-[28px] w-[46px] items-center rounded-full bg-[#898989] p-[3px] transition-colors duration-200 group-aria-checked:bg-[#187848] dark:bg-[#636363] dark:group-aria-checked:bg-[#258c56]">
-                                <SwitchThumb className="size-[22px] rounded-full bg-white shadow-[0_1px_3px_#0003] transition-transform duration-200 group-aria-checked:translate-x-[18px]" />
-                            </span>
+                            <SwitchTrack />
                         </Switch>
                     ) : null}
                     {spinning ? (

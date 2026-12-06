@@ -2,10 +2,10 @@ import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { useEffect, useMemo, useState } from 'react';
 import { RefreshFailed, useFreshScreen, type Connection } from '../components/connections';
+import { ResponsiveSheet } from '../components/overlays';
 import {
     NameForm,
     SpaceDetail,
-    SpaceSheet,
     allPaused,
     indexSpaceGrants,
     visit,
@@ -196,7 +196,7 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
                         ) : null}
                     </>
                 )}
-                <SpaceSheet open={shown !== undefined} onOpenChange={(next) => !next && hide()}>
+                <ResponsiveSheet open={shown !== undefined} onOpenChange={(next) => !next && hide()}>
                     {shown ? (
                         <SpaceDetail
                             key={shown.id}
@@ -208,8 +208,8 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
                             onDeleted={() => setNotice(null)}
                         />
                     ) : null}
-                </SpaceSheet>
-                <SpaceSheet open={creating} onOpenChange={setCreating}>
+                </ResponsiveSheet>
+                <ResponsiveSheet open={creating} onOpenChange={setCreating}>
                     {creating ? (
                         <NameForm
                             title="New Space"
@@ -221,7 +221,7 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
                             onCancel={() => setCreating(false)}
                         />
                     ) : null}
-                </SpaceSheet>
+                </ResponsiveSheet>
             </Page>
         </>
     );

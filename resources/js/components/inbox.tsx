@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
-import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
+import { Switch } from '@ui-sdk/react/switch';
 import { useState } from 'react';
 import type { ClientKey } from './clients';
 import { SafeMarkdown } from './markdown';
@@ -10,6 +10,7 @@ import {
     Notice,
     ScreenLink,
     Spinner,
+    SwitchTrack,
     card,
     caution,
     focusRing,
@@ -131,7 +132,7 @@ export function shortTime(iso: string, now: Date) {
     return hourMinute.format(date);
 }
 
-export function detailTime(iso: string, now: Date) {
+function detailTime(iso: string, now: Date) {
     const date = new Date(iso);
     const diff = dayDiff(date, now);
     const clock = hourMinute.format(date);
@@ -200,7 +201,7 @@ export function rowHeadline(entry: InboxEntrySummary | InboxEntryDetail) {
     return { text: 'Notification attempt', authoredByOs: true };
 }
 
-export function shownSpace(entry: InboxEntrySummary | InboxEntryDetail) {
+function shownSpace(entry: InboxEntrySummary | InboxEntryDetail) {
     return entry.status === 'refused' ? null : entry.space;
 }
 
@@ -710,9 +711,7 @@ export function NotificationPermissionControl({
                         aria-label={`Allow ${connectionName} to send you notifications`}
                         className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md aria-disabled:cursor-wait aria-disabled:opacity-60 ${focusRing}`}
                     >
-                        <span className="flex h-[28px] w-[46px] items-center rounded-full bg-[#898989] p-[3px] transition-colors duration-200 group-aria-checked:bg-[#187848] dark:bg-[#636363] dark:group-aria-checked:bg-[#258c56]">
-                            <SwitchThumb className="size-[22px] rounded-full bg-white shadow-[0_1px_3px_#0003] transition-transform duration-200 group-aria-checked:translate-x-[18px]" />
-                        </span>
+                        <SwitchTrack />
                     </Switch>
                 )}
             </div>

@@ -1,20 +1,13 @@
 import { router } from '@inertiajs/react';
-import {
-    AlertDialog,
-    AlertDialogBackdrop,
-    AlertDialogClose,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogTitle,
-} from '@ui-sdk/react/alert-dialog';
 import { Button } from '@ui-sdk/react/button';
-import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
+import { DialogClose, DialogTitle } from '@ui-sdk/react/dialog';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input } from '@ui-sdk/react/input';
-import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
+import { Switch } from '@ui-sdk/react/switch';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ClientKey } from './clients';
-import { useMedia } from './list-motion';
+import { xsrfToken } from './csrf';
+import { ConfirmAlert } from './overlays';
 import {
     ChevronLeftIcon,
     ChevronRightIcon,
@@ -23,6 +16,7 @@ import {
     Notice,
     PlusIcon,
     Spinner,
+    SwitchTrack,
     card,
     focusRing,
     groupRowButton,
@@ -72,7 +66,7 @@ export interface SpacesSummary {
     paused: boolean;
 }
 
-export const nameLimit = 64;
+const nameLimit = 64;
 const counterFrom = 48;
 const couldNotSave = 'Couldn’t save this change. Try again.';
 const pausedNote = 'Spaces are paused on this OS. Your Spaces and permissions are kept.';
@@ -83,11 +77,11 @@ class MissingSpaceError extends Error {
     }
 }
 
-export function isMissingSpaceError(error: unknown) {
+function isMissingSpaceError(error: unknown) {
     return error instanceof MissingSpaceError;
 }
 
-export function hasEnded(liveness: Status) {
+function hasEnded(liveness: Status) {
     return liveness === 'revoked' || liveness === 'ended';
 }
 
@@ -163,11 +157,6 @@ export function allPaused(capabilities: SpaceCapability[]) {
     return capabilities.length > 0 && capabilities.every((capability) => !capability.on);
 }
 
-function xsrfToken() {
-    const cookie = document.cookie.split('; ').find((entry) => entry.startsWith('XSRF-TOKEN='));
-    return cookie ? decodeURIComponent(cookie.slice('XSRF-TOKEN='.length)) : '';
-}
-
 type JsonOutcome<T = unknown> =
     | { kind: 'ok'; data: T | null }
     | { kind: 'missing' }
@@ -227,7 +216,7 @@ async function sendJson<T = unknown>(
     }
 }
 
-export function reloadPageProps(only?: string[]) {
+function reloadPageProps(only?: string[]) {
     return new Promise<boolean>((resolve) => {
         let settled = false;
         const done = (ok: boolean) => {
@@ -307,43 +296,7 @@ function messageOf(error: unknown) {
     return error instanceof Error ? error.message : couldNotSave;
 }
 
-export function SpaceSheet({
-    open,
-    onOpenChange,
-    onClosed,
-    children,
-}: {
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
-    onClosed?: () => void;
-    children: ReactNode;
-}) {
-    const centered = useMedia('(min-width: 768px), (prefers-reduced-motion: reduce)');
-    return (
-        <Dialog
-            open={open}
-            presentation={centered ? 'dialog' : 'sheet'}
-            onOpenChange={onOpenChange}
-            onOpenChangeComplete={(next) => !next && onClosed?.()}
-        >
-            <DialogBackdrop data-fade={centered ? '' : undefined} className="fixed inset-0 bg-black/30" />
-            <DialogContent
-                initialFocus="content"
-                className="flex max-h-[calc(100dvh-24px)] flex-col bg-neutral-50 outline-none data-[presentation=dialog]:fixed data-[presentation=dialog]:top-1/2 data-[presentation=dialog]:left-1/2 data-[presentation=dialog]:w-[min(424px,calc(100vw-24px))] data-[presentation=dialog]:-translate-x-1/2 data-[presentation=dialog]:-translate-y-1/2 data-[presentation=dialog]:rounded-[18px] data-[presentation=dialog]:pt-2 data-[presentation=dialog]:pb-4 data-[presentation=dialog]:ring-1 data-[presentation=dialog]:ring-black/[0.08] data-[presentation=sheet]:w-full data-[presentation=sheet]:rounded-t-[16px] data-[presentation=sheet]:pt-2 data-[presentation=sheet]:pb-[calc(var(--safe-bottom)+16px)] dark:bg-neutral-900 dark:data-[presentation=dialog]:ring-white/[0.08]"
-            >
-                {centered ? null : (
-                    <div
-                        aria-hidden="true"
-                        className="mx-auto h-1 w-9 rounded-full bg-neutral-300 dark:bg-neutral-700"
-                    />
-                )}
-                <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">{children}</div>
-            </DialogContent>
-        </Dialog>
-    );
-}
-
-export function SheetLabel({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
+function SheetLabel({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
     return (
         <div className="mt-5 mb-1.5 flex items-baseline justify-between gap-3 px-1">
             <p className={`text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>{children}</p>
@@ -472,9 +425,7 @@ export function ToggleRow({
                 aria-label={label}
                 className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md aria-disabled:cursor-wait disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
             >
-                <span className="flex h-[28px] w-[46px] items-center rounded-full bg-[#898989] p-[3px] transition-colors duration-200 group-aria-checked:bg-[#187848] dark:bg-[#636363] dark:group-aria-checked:bg-[#258c56]">
-                    <SwitchThumb className="size-[22px] rounded-full bg-white shadow-[0_1px_3px_#0003] transition-transform duration-200 group-aria-checked:translate-x-[18px]" />
-                </span>
+                <SwitchTrack />
             </Switch>
         </div>
     );
@@ -493,7 +444,7 @@ function enqueuePair(key: string, work: () => Promise<void>) {
     });
 }
 
-export function PairEditor({
+function PairEditor({
     space,
     connection,
     capabilities,
@@ -816,31 +767,14 @@ function DeleteSpaceAlert({
     onDelete: () => void;
 }) {
     return (
-        <AlertDialog open={open} onOpenChange={onOpenChange}>
-            <AlertDialogBackdrop className="fixed inset-0 bg-black/40" />
-            <AlertDialogContent className="fixed top-1/2 left-1/2 w-[min(300px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-white text-center shadow-[0_20px_50px_-12px_oklch(0_0_0/0.35)] dark:bg-neutral-900 dark:ring-1 dark:ring-white/[0.08]">
-                <div className="px-5 pt-5 pb-4">
-                    <AlertDialogTitle className="text-[17px] leading-[22px] font-semibold text-balance [overflow-wrap:anywhere]">
-                        Delete “{space.name}”?
-                    </AlertDialogTitle>
-                    <AlertDialogDescription className={`mt-1.5 text-[14px] leading-[19px] text-pretty ${muted}`}>
-                        Permanently deletes everything in this Space and removes agent access. Inbox history is kept.
-                    </AlertDialogDescription>
-                </div>
-                <div className="grid grid-cols-2 border-t border-neutral-200 dark:border-neutral-800">
-                    <AlertDialogClose className="h-12 text-[17px] text-neutral-900 outline-none hover:bg-neutral-50 focus-visible:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800 dark:focus-visible:bg-neutral-800">
-                        Cancel
-                    </AlertDialogClose>
-                    <AlertDialogClose
-                        value="confirm"
-                        onClick={onDelete}
-                        className="h-12 border-l border-neutral-200 text-[17px] font-semibold text-danger outline-none hover:bg-neutral-50 focus-visible:bg-neutral-100 dark:border-neutral-800 dark:text-danger-dark dark:hover:bg-neutral-800 dark:focus-visible:bg-neutral-800"
-                    >
-                        Delete
-                    </AlertDialogClose>
-                </div>
-            </AlertDialogContent>
-        </AlertDialog>
+        <ConfirmAlert
+            open={open}
+            onOpenChange={onOpenChange}
+            title={`Delete “${space.name}”?`}
+            description="Permanently deletes everything in this Space and removes agent access. Inbox history is kept."
+            confirmLabel="Delete"
+            onConfirm={onDelete}
+        />
     );
 }
 

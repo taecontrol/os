@@ -1,21 +1,6 @@
 import { router, usePage } from '@inertiajs/react';
-import {
-    AlertDialog,
-    AlertDialogBackdrop,
-    AlertDialogClose,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogTitle,
-} from '@ui-sdk/react/alert-dialog';
 import { Button } from '@ui-sdk/react/button';
-import {
-    Dialog,
-    DialogBackdrop,
-    DialogClose,
-    DialogContent,
-    DialogDescription,
-    DialogTitle,
-} from '@ui-sdk/react/dialog';
+import { DialogClose, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { sameName, type ClientKey } from './clients';
 import {
@@ -26,7 +11,8 @@ import {
     shortTime,
     type InboxEntrySummary,
 } from './inbox';
-import { moveName, useMedia, useSettled } from './list-motion';
+import { moveName, useSettled } from './list-motion';
+import { ConfirmAlert, ResponsiveSheet } from './overlays';
 import { useConnectionSpaces } from './spaces';
 import {
     ChevronRightIcon,
@@ -385,32 +371,15 @@ function RevokeAlert({
     onClosed: () => void;
 }) {
     return (
-        <AlertDialog open={open} onOpenChange={onOpenChange} onOpenChangeComplete={(next) => !next && onClosed()}>
-            <AlertDialogBackdrop className="fixed inset-0 bg-black/40" />
-            <AlertDialogContent className="fixed top-1/2 left-1/2 w-[min(300px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-white text-center shadow-[0_20px_50px_-12px_oklch(0_0_0/0.35)] dark:bg-neutral-900 dark:ring-1 dark:ring-white/[0.08]">
-                <div className="px-5 pt-5 pb-4">
-                    <AlertDialogTitle className="text-[17px] leading-[22px] font-semibold text-balance [overflow-wrap:anywhere]">
-                        Revoke “{connection.name}”?
-                    </AlertDialogTitle>
-                    <AlertDialogDescription className={`mt-1.5 text-[14px] leading-[19px] text-pretty ${muted}`}>
-                        {connection.client}’s next request to OS will fail. To use it again, connect again from{' '}
-                        {connection.client}.
-                    </AlertDialogDescription>
-                </div>
-                <div className="grid grid-cols-2 border-t border-neutral-200 dark:border-neutral-800">
-                    <AlertDialogClose className="h-12 text-[17px] text-neutral-900 outline-none hover:bg-neutral-50 focus-visible:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800 dark:focus-visible:bg-neutral-800">
-                        Cancel
-                    </AlertDialogClose>
-                    <AlertDialogClose
-                        value="confirm"
-                        onClick={onRevoke}
-                        className="h-12 border-l border-neutral-200 text-[17px] font-semibold text-danger outline-none hover:bg-neutral-50 focus-visible:bg-neutral-100 dark:border-neutral-800 dark:text-danger-dark dark:hover:bg-neutral-800 dark:focus-visible:bg-neutral-800"
-                    >
-                        Revoke
-                    </AlertDialogClose>
-                </div>
-            </AlertDialogContent>
-        </AlertDialog>
+        <ConfirmAlert
+            open={open}
+            onOpenChange={onOpenChange}
+            onClosed={onClosed}
+            title={`Revoke “${connection.name}”?`}
+            description={`${connection.client}’s next request to OS will fail. To use it again, connect again from ${connection.client}.`}
+            confirmLabel="Revoke"
+            onConfirm={onRevoke}
+        />
     );
 }
 
@@ -595,40 +564,24 @@ export function useConnectionSheet(
     const [openId, setOpenId] = useState<number | null>(initialOpenId);
     const [shownId, setShownId] = useState<number | null>(initialOpenId);
     const [holding, setHolding] = useState(initialOpenId !== null);
-    const centered = useMedia('(min-width: 768px), (prefers-reduced-motion: reduce)');
     const shown = list.find((connection) => connection.id === shownId);
     const sheet = (
-        <Dialog
+        <ResponsiveSheet
             open={openId !== null}
-            presentation={centered ? 'dialog' : 'sheet'}
             onOpenChange={(next) => !next && setOpenId(null)}
-            onOpenChangeComplete={(next) => !next && setHolding(false)}
+            onClosed={() => setHolding(false)}
         >
-            <DialogBackdrop data-fade={centered ? '' : undefined} className="fixed inset-0 bg-black/30" />
-            <DialogContent
-                initialFocus="content"
-                className="flex max-h-[calc(100dvh-24px)] flex-col bg-neutral-50 outline-none data-[presentation=dialog]:fixed data-[presentation=dialog]:top-1/2 data-[presentation=dialog]:left-1/2 data-[presentation=dialog]:w-[min(424px,calc(100vw-24px))] data-[presentation=dialog]:-translate-x-1/2 data-[presentation=dialog]:-translate-y-1/2 data-[presentation=dialog]:rounded-[18px] data-[presentation=dialog]:pt-2 data-[presentation=dialog]:pb-4 data-[presentation=dialog]:ring-1 data-[presentation=dialog]:ring-black/[0.08] data-[presentation=sheet]:w-full data-[presentation=sheet]:rounded-t-[16px] data-[presentation=sheet]:pt-2 data-[presentation=sheet]:pb-[calc(var(--safe-bottom)+16px)] dark:bg-neutral-900 dark:data-[presentation=dialog]:ring-white/[0.08]"
-            >
-                {centered ? null : (
-                    <div
-                        aria-hidden="true"
-                        className="mx-auto h-1 w-9 rounded-full bg-neutral-300 dark:bg-neutral-700"
-                    />
-                )}
-                <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
-                    {shown ? (
-                        <Detail
-                            key={shown.id}
-                            connection={shown}
-                            recentEntries={recentEntries}
-                            refreshFailed={refreshFailed}
-                            onRevoke={() => revoke(shown.id)}
-                            onClose={() => setOpenId(null)}
-                        />
-                    ) : null}
-                </div>
-            </DialogContent>
-        </Dialog>
+            {shown ? (
+                <Detail
+                    key={shown.id}
+                    connection={shown}
+                    recentEntries={recentEntries}
+                    refreshFailed={refreshFailed}
+                    onRevoke={() => revoke(shown.id)}
+                    onClose={() => setOpenId(null)}
+                />
+            ) : null}
+        </ResponsiveSheet>
     );
     function open(id: number) {
         setShownId(id);
