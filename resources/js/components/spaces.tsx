@@ -12,7 +12,7 @@ import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from 
 import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input } from '@ui-sdk/react/input';
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ClientKey } from './clients';
 import { useMedia } from './list-motion';
 import {
@@ -95,36 +95,68 @@ function reaching(grant: SpaceGrantRow) {
     return grant.mode === 'allow' || grant.mode === 'ask';
 }
 
-export function grantedKeys(grants: SpaceGrantRow[], connectionId: number, spaceId: number) {
-    return grants
-        .filter((grant) => grant.connectionId === connectionId && grant.spaceId === spaceId && reaching(grant))
-        .map((grant) => grant.capability);
+export interface SpaceGrantIndex {
+    keys: (connectionId: number, spaceId: number) => string[];
+    holders: (spaceId: number) => Holder[];
+    isOpen: (spaceId: number) => boolean;
 }
 
-export function accessLabel(keys: string[], capabilities: SpaceCapability[]) {
+export function indexSpaceGrants(
+    grants: SpaceGrantRow[],
+    connections: Holder[],
+    capabilities: SpaceCapability[],
+): SpaceGrantIndex {
+    const byPair = new Map<string, string[]>();
+    const spacesByConnection = new Map<number, Set<number>>();
+    const openSpaces = new Set<number>();
+    const on = new Set(capabilities.filter((capability) => capability.on).map((capability) => capability.key));
+    const activeIds = new Set(
+        connections.filter((connection) => connection.liveness === 'active').map((connection) => connection.id),
+    );
+
+    for (const grant of grants) {
+        if (!reaching(grant)) continue;
+        const pairKey = `${grant.connectionId}:${grant.spaceId}`;
+        const list = byPair.get(pairKey);
+        if (list) list.push(grant.capability);
+        else byPair.set(pairKey, [grant.capability]);
+
+        let connectionSpaces = spacesByConnection.get(grant.connectionId);
+        if (!connectionSpaces) {
+            connectionSpaces = new Set();
+            spacesByConnection.set(grant.connectionId, connectionSpaces);
+        }
+        connectionSpaces.add(grant.spaceId);
+
+        if (activeIds.has(grant.connectionId) && on.has(grant.capability)) {
+            openSpaces.add(grant.spaceId);
+        }
+    }
+
+    const holdersBySpace = new Map<number, Holder[]>();
+    for (const connection of connections) {
+        if (hasEnded(connection.liveness)) continue;
+        const spaceIds = spacesByConnection.get(connection.id);
+        if (!spaceIds) continue;
+        for (const spaceId of spaceIds) {
+            const list = holdersBySpace.get(spaceId);
+            if (list) list.push(connection);
+            else holdersBySpace.set(spaceId, [connection]);
+        }
+    }
+
+    return {
+        keys: (connectionId, spaceId) => byPair.get(`${connectionId}:${spaceId}`) ?? [],
+        holders: (spaceId) => holdersBySpace.get(spaceId) ?? [],
+        isOpen: (spaceId) => openSpaces.has(spaceId),
+    };
+}
+
+function accessLabel(keys: string[], capabilities: SpaceCapability[]) {
     const held = capabilities.filter((capability) => keys.includes(capability.key));
     if (capabilities.length > 1 && held.length === capabilities.length) return 'Full access';
     if (held.length === 1) return held[0].title;
     return `${held.length} of ${capabilities.length}`;
-}
-
-export function holdersOf(spaceId: number, grants: SpaceGrantRow[], connections: Holder[]) {
-    return connections.filter(
-        (connection) => !hasEnded(connection.liveness) && grantedKeys(grants, connection.id, spaceId).length > 0,
-    );
-}
-
-export function isOpen(
-    spaceId: number,
-    grants: SpaceGrantRow[],
-    connections: Holder[],
-    capabilities: SpaceCapability[],
-) {
-    const on = new Set(capabilities.filter((capability) => capability.on).map((capability) => capability.key));
-    return connections.some(
-        (connection) =>
-            connection.liveness === 'active' && grantedKeys(grants, connection.id, spaceId).some((key) => on.has(key)),
-    );
 }
 
 export function allPaused(capabilities: SpaceCapability[]) {
@@ -816,14 +848,14 @@ type SpaceStep = { kind: 'detail' } | { kind: 'rename' } | { kind: 'pick' } | { 
 
 export function SpaceDetail({
     space,
-    grants,
+    index,
     capabilities,
     connections,
     onMissing,
     onDeleted,
 }: {
     space: SpaceListing;
-    grants: SpaceGrantRow[];
+    index: SpaceGrantIndex;
     capabilities: SpaceCapability[];
     connections: Holder[];
     onMissing: () => void;
@@ -837,9 +869,10 @@ export function SpaceDetail({
         setMoved(true);
         setStep(next);
     };
-    const holders = holdersOf(space.id, grants, connections);
+    const holders = index.holders(space.id);
+    const holderIds = new Set(holders.map((holder) => holder.id));
     const candidates = connections.filter(
-        (connection) => !hasEnded(connection.liveness) && !holders.some((holder) => holder.id === connection.id),
+        (connection) => !hasEnded(connection.liveness) && !holderIds.has(connection.id),
     );
     const paused = allPaused(capabilities);
 
@@ -912,7 +945,7 @@ export function SpaceDetail({
                     space={space}
                     connection={connection}
                     capabilities={capabilities}
-                    granted={grantedKeys(grants, connection.id, space.id)}
+                    granted={index.keys(connection.id, space.id)}
                     context="space"
                     backLabel={space.name}
                     focus
@@ -965,7 +998,7 @@ export function SpaceDetail({
                                             ) : null}
                                         </span>
                                         <span className={`shrink-0 text-[15px] ${muted}`}>
-                                            {accessLabel(grantedKeys(grants, holder.id, space.id), capabilities)}
+                                            {accessLabel(index.keys(holder.id, space.id), capabilities)}
                                         </span>
                                         <ChevronRightIcon />
                                     </Button>
@@ -1067,9 +1100,14 @@ export function useConnectionSpaces(connection: Holder) {
         void load();
     };
 
+    const index = useMemo(
+        () => (access ? indexSpaceGrants(access.grants, [connection], access.capabilities) : null),
+        [access, connection],
+    );
+
     let stepView: ReactNode = null;
-    if (step && access) {
-        const reached = access.spaces.filter((space) => grantedKeys(access.grants, id, space.id).length > 0);
+    if (step && access && index) {
+        const reached = access.spaces.filter((space) => index.keys(id, space.id).length > 0);
         if (step.kind === 'create') {
             stepView = (
                 <NameForm
@@ -1102,7 +1140,8 @@ export function useConnectionSpaces(connection: Holder) {
                 />
             );
         } else if (step.kind === 'pick') {
-            const open = access.spaces.filter((space) => !reached.some((held) => held.id === space.id));
+            const reachedIds = new Set(reached.map((held) => held.id));
+            const open = access.spaces.filter((space) => !reachedIds.has(space.id));
             stepView = (
                 <div className="mx-auto max-w-[420px]">
                     <BackRow label={connection.name} onBack={back} />
@@ -1136,7 +1175,7 @@ export function useConnectionSpaces(connection: Holder) {
                         space={space}
                         connection={connection}
                         capabilities={access.capabilities}
-                        granted={grantedKeys(access.grants, id, space.id)}
+                        granted={index.keys(id, space.id)}
                         context="connection"
                         backLabel={connection.name}
                         focus
@@ -1153,6 +1192,7 @@ export function useConnectionSpaces(connection: Holder) {
         <ConnectionSpaceSection
             connection={connection}
             access={access}
+            index={index}
             failed={failed}
             notice={notice}
             focusReturn={returned}
@@ -1178,6 +1218,7 @@ export function useConnectionSpaces(connection: Holder) {
 function ConnectionSpaceSection({
     connection,
     access,
+    index,
     failed,
     notice,
     focusReturn,
@@ -1188,6 +1229,7 @@ function ConnectionSpaceSection({
 }: {
     connection: Holder;
     access: SpaceAccess | null;
+    index: SpaceGrantIndex | null;
     failed: boolean;
     notice: string | null;
     focusReturn: boolean;
@@ -1218,9 +1260,9 @@ function ConnectionSpaceSection({
             </>
         );
     }
-    if (!access || access.capabilities.length === 0) return null;
+    if (!access || !index || access.capabilities.length === 0) return null;
     const ended = hasEnded(connection.liveness);
-    const reached = access.spaces.filter((space) => grantedKeys(access.grants, connection.id, space.id).length > 0);
+    const reached = access.spaces.filter((space) => index.keys(connection.id, space.id).length > 0);
     const paused = allPaused(access.capabilities);
     return (
         <div ref={label}>
@@ -1252,10 +1294,7 @@ function ConnectionSpaceSection({
                                     {space.name}
                                 </span>
                                 <span className={`shrink-0 text-[15px] ${muted}`}>
-                                    {accessLabel(
-                                        grantedKeys(access.grants, connection.id, space.id),
-                                        access.capabilities,
-                                    )}
+                                    {accessLabel(index.keys(connection.id, space.id), access.capabilities)}
                                 </span>
                                 <ChevronRightIcon />
                             </Button>
