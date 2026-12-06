@@ -280,15 +280,18 @@ pub async fn rpc(app: &Application, token: &str, body: Value) -> (StatusCode, Va
 pub async fn tool_names(app: &Application, token: &str) -> Vec<String> {
     let (status, json) = rpc(app, token, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
     assert_eq!(status, StatusCode::OK);
-    json["result"]["tools"]
+    let tools = json["result"]["tools"]
         .as_array()
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
-                .collect()
+        .unwrap_or_else(|| panic!("tools/list answers with a tools array: {json}"));
+    tools
+        .iter()
+        .map(|tool| {
+            tool["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("every listed tool has a name: {tool}"))
+                .to_owned()
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 pub async fn call_tool(app: &Application, token: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
