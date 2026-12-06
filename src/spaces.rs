@@ -9,8 +9,8 @@ use serde_json::json;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::agents::ConnectionRow;
-use crate::capabilities::{self, CapabilityKey, Owner, Scope};
-use crate::gate::{self, Admission, Attempt, Claims, EntryId, Finished, GrantedSpace};
+use crate::capabilities::{self, CapabilityKey, Catalog, Owner, Scope};
+use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, GrantedSpace};
 use crate::grants;
 use crate::mcp::{self, ToolCall};
 use crate::models::{Liveness, Space};
@@ -202,7 +202,7 @@ pub async fn capabilities() -> laravel::Result<Vec<SpaceCapability>> {
     Ok(catalog
         .all()
         .iter()
-        .filter(|capability| matches!(capability.scope(), Scope::Space(_)))
+        .filter(|capability| capability.scope() == Scope::Space)
         .map(|capability| SpaceCapability {
             key: capability.key().as_str(),
             title: capability.title(),
@@ -279,14 +279,23 @@ pub struct Reachable {
     id: i64,
     name: String,
     capabilities: Vec<&'static str>,
+    tools: Vec<&'static str>,
 }
 
-impl From<&GrantedSpace> for Reachable {
-    fn from(space: &GrantedSpace) -> Self {
+impl Reachable {
+    fn from_space(space: &GrantedSpace, catalog: &Catalog) -> Self {
+        let capabilities: Vec<&'static str> = space.capabilities.iter().map(|key| key.as_str()).collect();
+        let tools: Vec<&'static str> = catalog
+            .all()
+            .iter()
+            .filter(|capability| space.capabilities.contains(&capability.key()))
+            .flat_map(|capability| capability.tools().iter().map(|tool| tool.name()))
+            .collect();
         Self {
             id: space.id.get(),
             name: space.name.clone(),
-            capabilities: space.capabilities.iter().map(|key| key.as_str()).collect(),
+            capabilities,
+            tools,
         }
     }
 }
@@ -303,12 +312,22 @@ impl Attempt for ListSpaces {
     }
 
     async fn perform(self, admission: Admission) -> Finished<Self::Output> {
-        Finished::Succeeded(admission.spaces().iter().map(Reachable::from).collect())
+        let Ok(catalog) = capabilities::catalog().await else {
+            return Finished::Failed(Failure::Internal);
+        };
+        Finished::Succeeded(
+            admission
+                .spaces()
+                .iter()
+                .map(|space| Reachable::from_space(space, &catalog))
+                .collect(),
+        )
     }
 }
 
 impl ToolCall for ListSpaces {
     const NAME: &'static str = "list_spaces";
+    const TITLE: &'static str = "List Spaces";
     const ACTION: &'static str = "see the user's Spaces";
     const NOTHING_DONE: &'static str = "Nothing was listed.";
 
@@ -336,11 +355,12 @@ impl ToolCall for ListSpaces {
                     "type": "array",
                     "items": {
                         "type": "object",
-                        "required": ["id", "name", "capabilities"],
+                        "required": ["id", "name", "capabilities", "tools"],
                         "properties": {
                             "id": { "type": "integer" },
                             "name": { "type": "string" },
-                            "capabilities": { "type": "array", "items": { "type": "string" } }
+                            "capabilities": { "type": "array", "items": { "type": "string" } },
+                            "tools": { "type": "array", "items": { "type": "string" } }
                         }
                     }
                 },
@@ -356,7 +376,7 @@ impl ToolCall for ListSpaces {
 
         let mut tool = Tool::new(
             Self::NAME,
-            "List the user's Spaces this connection can reach, with each Space's id, name, and what this connection may do there. Pass a Space's id as `space` to tools that work inside a Space.",
+            "List the user's Spaces this connection can reach, with each Space's id, name, granted capabilities, and available tools. Pass a Space's id as `space` to tools that work inside a Space.",
             input_schema,
         )
         .with_title("List Spaces")
@@ -402,7 +422,15 @@ impl ToolCall for ListSpaces {
                 } else {
                     let lines: Vec<String> = spaces
                         .iter()
-                        .map(|space| format!("- {} (id {}): {}", space.name, space.id, space.capabilities.join(", ")))
+                        .map(|space| {
+                            format!(
+                                "- {} (id {}): {} [tools: {}]",
+                                space.name,
+                                space.id,
+                                space.capabilities.join(", "),
+                                space.tools.join(", ")
+                            )
+                        })
                         .collect();
                     format!("This connection can reach these Spaces:\n{}", lines.join("\n"))
                 };

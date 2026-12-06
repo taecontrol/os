@@ -4,7 +4,7 @@ use laravel::db::{self, Condition, values};
 use laravel::model::update;
 use serde::Serialize;
 
-use crate::capabilities::{self, Capability, CapabilityKey, Catalog, Owner, Scope};
+use crate::capabilities::{self, Capability, CapabilityKey, Catalog, Owner, Scope, Tool};
 use crate::config::database::reserve_sqlite_writer;
 use crate::models::{Connection, Grant, GrantMode, Liveness, Space};
 use crate::modules;
@@ -21,7 +21,7 @@ impl GrantScope {
     const fn fits(self, scope: Scope) -> bool {
         matches!(
             (self, scope),
-            (Self::Installation, Scope::Installation) | (Self::Space(_), Scope::Space(_))
+            (Self::Installation, Scope::Installation) | (Self::Space(_), Scope::Space)
         )
     }
 
@@ -156,12 +156,14 @@ pub async fn set(
     mode: GrantMode,
 ) -> laravel::Result<Change> {
     let catalog = capabilities::catalog().await?;
-    let Some(capability) = catalog.find(capability.as_str()).copied() else {
+    let Some(capability) = catalog.find(capability.as_str()) else {
         return Ok(Change::CapabilityMissing);
     };
     if !scope.fits(capability.scope()) {
         return Ok(Change::ScopeMismatch);
     }
+    let key = capability.key().as_str();
+    let settable_modes = capability.settable_modes();
 
     db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
@@ -169,11 +171,10 @@ pub async fn set(
             return Ok(refused);
         }
 
-        if !capability.settable_modes().contains(&mode) {
+        if !settable_modes.contains(&mode) {
             return Ok(Change::ModeNotSettable);
         }
 
-        let key = capability.key().as_str();
         let now = laravel::now().timestamp();
         let inserted = db::table("grants")
             .insert_or_ignore(values! {
@@ -210,12 +211,13 @@ pub async fn remove(
     scope: GrantScope,
 ) -> laravel::Result<Change> {
     let catalog = capabilities::catalog().await?;
-    let Some(capability) = catalog.find(capability.as_str()).copied() else {
+    let Some(capability) = catalog.find(capability.as_str()) else {
         return Ok(Change::CapabilityMissing);
     };
     if !scope.fits(capability.scope()) {
         return Ok(Change::ScopeMismatch);
     }
+    let key = capability.key().as_str();
 
     db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
@@ -227,7 +229,7 @@ pub async fn remove(
             .filter(
                 Grant::user_id.eq(owner_id)
                     & Grant::connection_id.eq(connection_id)
-                    & Grant::capability.eq(capability.key().as_str())
+                    & Grant::capability.eq(key)
                     & scope.rows(),
             )
             .delete()
@@ -243,7 +245,7 @@ pub async fn clear_space(owner_id: i64, connection_id: i64, space: SpaceId) -> l
     let space_capabilities: Vec<&'static str> = catalog
         .all()
         .iter()
-        .filter(|capability| matches!(capability.scope(), Scope::Space(_)))
+        .filter(|capability| capability.scope() == Scope::Space)
         .map(|capability| capability.key().as_str())
         .collect();
     let scope = GrantScope::Space(space);
@@ -321,7 +323,7 @@ pub(crate) async fn in_spaces_locked(
         .collect())
 }
 
-pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result<Vec<Capability>> {
+pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result<Vec<Tool>> {
     let Some(connection) = Connection::query()
         .use_write_connection()
         .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(user_id))
@@ -356,7 +358,7 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
             row.capability == capability.key().as_str()
                 && match capability.scope() {
                     Scope::Installation => row.space_id.is_none(),
-                    Scope::Space(_) => row.space_id.is_some(),
+                    Scope::Space => row.space_id.is_some(),
                     Scope::Discovery => false,
                 }
         })
@@ -364,16 +366,16 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
     let reaches_a_space = catalog
         .all()
         .iter()
-        .any(|capability| matches!(capability.scope(), Scope::Space(_)) && granted(capability) && is_on(capability));
+        .any(|capability| capability.scope() == Scope::Space && granted(capability) && is_on(capability));
 
     Ok(catalog
         .all()
         .iter()
         .filter(|capability| match capability.scope() {
             Scope::Discovery => reaches_a_space,
-            Scope::Installation | Scope::Space(_) => granted(capability) && is_on(capability),
+            Scope::Installation | Scope::Space => granted(capability) && is_on(capability),
         })
-        .copied()
+        .flat_map(|capability| capability.tools().iter().copied())
         .collect())
 }
 
@@ -413,5 +415,5 @@ async fn lock_open_target(owner_id: i64, connection_id: i64, scope: GrantScope) 
 fn space_capability<'a>(catalog: &'a Catalog, key: &str) -> Option<&'a Capability> {
     catalog
         .find(key)
-        .filter(|capability| matches!(capability.scope(), Scope::Space(_)))
+        .filter(|capability| capability.scope() == Scope::Space)
 }

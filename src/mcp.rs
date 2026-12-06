@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use tower_service::Service;
 
 use crate::agents::Agent;
-use crate::capabilities::{self, Capability, Scope};
+use crate::capabilities::{self, Reach, Tool as CatalogTool};
 use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Target, Unavailable};
 use crate::oauth;
 
@@ -26,12 +26,13 @@ type ScopedJob = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(crate) type Invoke = fn(
     Agent,
-    Capability,
+    CatalogTool,
     Option<JsonObject>,
 ) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>>;
 
 pub trait ToolCall: Attempt + Sync + Sized {
     const NAME: &'static str;
+    const TITLE: &'static str;
     const ACTION: &'static str;
     const NOTHING_DONE: &'static str;
 
@@ -157,7 +158,7 @@ impl ServerHandler for Tools {
             })?;
 
         Ok(ListToolsResult {
-            tools: visible.iter().map(Capability::describe).collect(),
+            tools: visible.iter().map(CatalogTool::describe).collect(),
             ..ListToolsResult::default()
         })
     }
@@ -179,12 +180,10 @@ impl ServerHandler for Tools {
                     tracing::error!(%error, "OS could not load its capability catalog");
                     Unavailable
                 })?;
-                let Some(capability) = catalog.by_tool(&tool).copied() else {
+                let Some(tool) = catalog.tool(&tool).copied() else {
                     return Ok(Dispatch::Unknown);
                 };
-                Ok(Dispatch::Answered(
-                    (capability.invoke())(agent, capability, arguments).await,
-                ))
+                Ok(Dispatch::Answered((tool.invoke())(agent, tool, arguments).await))
             })
             .await?;
 
@@ -201,19 +200,19 @@ impl ServerHandler for Tools {
 
 pub(crate) fn invoke<T: ToolCall>(
     agent: Agent,
-    capability: Capability,
+    tool: CatalogTool,
     arguments: Option<JsonObject>,
 ) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>> {
     Box::pin(async move {
         let mut arguments = arguments.unwrap_or_default();
-        let target = Target::of(capability.scope(), &mut arguments);
+        let target = Target::of(tool.reach(), &mut arguments);
         let (claims, attempt) = T::parse(arguments);
         let invalid = (!attempt.is_valid()).then(|| attempt.invalid());
-        let gated = gate::run(&agent, &capability, target, claims, attempt).await?;
+        let gated = gate::run(&agent, &tool, target, claims, attempt).await?;
 
         Ok(match gated {
             Gated::Refused(refusal) => reply_error(
-                refusal_text::<T>(refusal, capability.scope()),
+                refusal_text::<T>(refusal, tool.reach()),
                 json!({
                     "outcome": "refused",
                     "reason": refusal.reason(),
@@ -250,16 +249,16 @@ pub fn reply_error(text: impl Into<String>, structured: Value) -> CallToolResult
     result
 }
 
-fn refusal_text<T: ToolCall>(refusal: Refusal, scope: Scope) -> String {
+fn refusal_text<T: ToolCall>(refusal: Refusal, reach: Reach) -> String {
     let nothing_done = T::NOTHING_DONE;
-    match (refusal, scope) {
-        (Refusal::NotGranted | Refusal::DeniedByGrant, Scope::Space(_)) => {
+    match (refusal, reach) {
+        (Refusal::NotGranted | Refusal::DeniedByGrant, Reach::Space(_)) => {
             return format!(
                 "OS refused this request: this connection isn't allowed to {} in that Space, or that Space isn't one it can reach. {nothing_done} Call list_spaces to see the Spaces this connection can reach and their ids.",
                 T::ACTION
             );
         }
-        (Refusal::NotGranted | Refusal::DeniedByGrant, Scope::Discovery) => {
+        (Refusal::NotGranted | Refusal::DeniedByGrant, Reach::Discovery) => {
             return format!(
                 "OS refused this request: this connection can't reach any Space yet. {nothing_done} The user can give it access to a Space in OS."
             );

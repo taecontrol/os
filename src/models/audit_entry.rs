@@ -26,6 +26,8 @@ pub enum Reason {
     NoRecipients,
     Unreachable,
     TimedOut,
+    NotFound,
+    VersionConflict,
     Internal,
 }
 
@@ -35,6 +37,7 @@ pub struct AuditEntry {
     pub user_id: i64,
     pub connection_id: i64,
     pub capability: Option<String>,
+    pub tool: Option<String>,
     pub outcome: Option<Outcome>,
     pub reason: Option<Reason>,
     pub claimed_purpose: Option<String>,

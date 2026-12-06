@@ -500,14 +500,29 @@ async fn core_owns_the_space_argument_of_every_space_tool(app: Application) -> l
             .unwrap_or_default()
     };
     let names: Vec<&str> = tools.iter().filter_map(|tool| tool["name"].as_str()).collect();
-    assert_eq!(names, vec!["list_spaces", probe::READ_TOOL, probe::TOOL]);
+    assert_eq!(
+        names,
+        vec![
+            "list_spaces",
+            probe::READ_TOOL,
+            probe::COUNT_TOOL,
+            probe::TOOL,
+            probe::DELETE_TOOL
+        ]
+    );
 
     let write_schema = &tool(probe::TOOL)["inputSchema"];
     assert_eq!(write_schema["properties"]["space"]["type"], "integer");
     assert_eq!(write_schema["required"], json!(["body", "space"]));
+    let delete_schema = &tool(probe::DELETE_TOOL)["inputSchema"];
+    assert_eq!(delete_schema["properties"]["space"]["type"], "integer");
+    assert_eq!(delete_schema["required"], json!(["id", "space"]));
     let read_schema = &tool(probe::READ_TOOL)["inputSchema"];
     assert_eq!(read_schema["properties"]["space"]["type"], "integer");
     assert!(read_schema.get("required").is_none());
+    let count_schema = &tool(probe::COUNT_TOOL)["inputSchema"];
+    assert_eq!(count_schema["properties"]["space"]["type"], "integer");
+    assert!(count_schema.get("required").is_none());
     assert!(tool("list_spaces")["inputSchema"]["properties"].get("space").is_none());
 
     Ok(())
@@ -533,6 +548,7 @@ impl Attempt for ClaimsItsOwnSpace {
 
 impl ToolCall for ClaimsItsOwnSpace {
     const NAME: &'static str = "claim_space";
+    const TITLE: &'static str = "Claim a Space";
     const ACTION: &'static str = "claim a Space";
     const NOTHING_DONE: &'static str = "Nothing happened.";
 
@@ -559,11 +575,9 @@ impl ToolCall for ClaimsItsOwnSpace {
 
 #[laravel::test]
 async fn a_module_tool_cannot_declare_its_own_space_argument() {
-    let claimant = Module::new("claimant", "Claimant").capability(Capability::tool::<ClaimsItsOwnSpace>(
-        "claimant.claim",
-        "Claim a Space",
-        &[GrantMode::Allow],
-    ));
+    let claimant = Module::new("claimant", "Claimant").capability(
+        Capability::installation("claimant.claim", "Claim a Space", &[GrantMode::Allow]).tool::<ClaimsItsOwnSpace>(),
+    );
     let error = app::testing::configure_shipping(vec![claimant])
         .with_env("MODULES", "claimant")
         .create()
@@ -572,9 +586,251 @@ async fn a_module_tool_cannot_declare_its_own_space_argument() {
         .expect_err("booting fails");
     let error = format!("{error:#}");
     assert!(
-        error.contains("capability `claimant.claim` declares its own `space` argument, which belongs to OS"),
+        error.contains(
+            "tool `claim_space` of capability `claimant.claim` declares its own `space` argument, which belongs to OS"
+        ),
         "{error}"
     );
+
+    struct ClaimsSpaceInAllOf;
+    impl Attempt for ClaimsSpaceInAllOf {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for ClaimsSpaceInAllOf {
+        const NAME: &'static str = "claim_space_all_of";
+        const TITLE: &'static str = "Claim a Space";
+        const ACTION: &'static str = "claim a Space";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            let input_schema = mcp::json_object(json!({
+                "type": "object",
+                "allOf": [{
+                    "properties": { "space": { "type": "string" } },
+                    "required": ["space"]
+                }]
+            }));
+            Tool::new(Self::NAME, "Claims space inside allOf.", input_schema)
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let composed = Module::new("composed", "Composed").capability(
+        Capability::in_spaces("composed.claim", "Claim a Space", &[GrantMode::Allow])
+            .tool::<ClaimsSpaceInAllOf>(app::capabilities::Naming::Required),
+    );
+    let composed_error = app::testing::configure_shipping(vec![composed])
+        .with_env("MODULES", "composed")
+        .create()
+        .boot()
+        .await
+        .expect_err("booting fails");
+    let composed_error = format!("{composed_error:#}");
+    assert!(
+        composed_error.contains(
+            "tool `claim_space_all_of` of capability `composed.claim` declares its own `space` argument, which belongs to OS"
+        ),
+        "{composed_error}"
+    );
+
+    struct ClaimsSpaceByPattern;
+    impl Attempt for ClaimsSpaceByPattern {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for ClaimsSpaceByPattern {
+        const NAME: &'static str = "claim_space_pattern";
+        const TITLE: &'static str = "Claim a Space";
+        const ACTION: &'static str = "claim a Space";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            let input_schema = mcp::json_object(json!({
+                "type": "object",
+                "patternProperties": {
+                    "^space$": { "type": "string" }
+                }
+            }));
+            Tool::new(Self::NAME, "Claims space via patternProperties.", input_schema)
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let patterned = Module::new("patterned", "Patterned").capability(
+        Capability::in_spaces("patterned.claim", "Claim a Space", &[GrantMode::Allow])
+            .tool::<ClaimsSpaceByPattern>(app::capabilities::Naming::Required),
+    );
+    let patterned_error = app::testing::configure_shipping(vec![patterned])
+        .with_env("MODULES", "patterned")
+        .create()
+        .boot()
+        .await
+        .expect_err("booting fails");
+    let patterned_error = format!("{patterned_error:#}");
+    assert!(
+        patterned_error.contains(
+            "tool `claim_space_pattern` of capability `patterned.claim` declares its own `space` argument, which belongs to OS"
+        ),
+        "{patterned_error}"
+    );
+
+    struct ClaimsSpaceViaRootRef;
+    impl Attempt for ClaimsSpaceViaRootRef {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for ClaimsSpaceViaRootRef {
+        const NAME: &'static str = "claim_space_root_ref";
+        const TITLE: &'static str = "Claim a Space";
+        const ACTION: &'static str = "claim a Space";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            let input_schema = mcp::json_object(json!({
+                "type": "object",
+                "allOf": [{ "$ref": "#/$defs/WithSpace" }],
+                "$defs": {
+                    "WithSpace": {
+                        "type": "object",
+                        "properties": { "space": { "type": "string" } }
+                    }
+                }
+            }));
+            Tool::new(Self::NAME, "Claims space via root $ref.", input_schema)
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let root_ref = Module::new("rootref", "RootRef").capability(
+        Capability::in_spaces("rootref.claim", "Claim a Space", &[GrantMode::Allow])
+            .tool::<ClaimsSpaceViaRootRef>(app::capabilities::Naming::Required),
+    );
+    let root_ref_error = app::testing::configure_shipping(vec![root_ref])
+        .with_env("MODULES", "rootref")
+        .create()
+        .boot()
+        .await
+        .expect_err("booting fails");
+    let root_ref_error = format!("{root_ref_error:#}");
+    assert!(
+        root_ref_error.contains(
+            "tool `claim_space_root_ref` of capability `rootref.claim` declares its own `space` argument, which belongs to OS"
+        ),
+        "{root_ref_error}"
+    );
+
+    struct NestedSpaceInDefs;
+    impl Attempt for NestedSpaceInDefs {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for NestedSpaceInDefs {
+        const NAME: &'static str = "nested_space_in_defs";
+        const TITLE: &'static str = "Record metadata";
+        const ACTION: &'static str = "record metadata";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            let input_schema = mcp::json_object(json!({
+                "type": "object",
+                "properties": {
+                    "metadata": { "$ref": "#/$defs/Metadata" }
+                },
+                "patternProperties": {
+                    "^meta_": { "type": "string" }
+                },
+                "$defs": {
+                    "Metadata": {
+                        "type": "object",
+                        "properties": { "space": { "type": "string" } }
+                    }
+                }
+            }));
+            Tool::new(Self::NAME, "Uses space inside nested $defs only.", input_schema)
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let nested_capability: Capability = Capability::in_spaces("nested.record", "Record metadata", &[GrantMode::Allow])
+        .tool::<NestedSpaceInDefs>(app::capabilities::Naming::Required)
+        .into();
+    let nested_schema = nested_capability.tools()[0].describe().input_schema;
+    assert_eq!(nested_schema["properties"]["space"]["type"], "integer");
+    assert_eq!(nested_schema["properties"]["metadata"]["$ref"], "#/$defs/Metadata");
+    assert!(
+        nested_schema["required"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == "space"))
+    );
+
+    let nested = Module::new("nested", "Nested").capability(nested_capability);
+    app::testing::configure_shipping(vec![nested])
+        .with_env("MODULES", "nested")
+        .create()
+        .boot()
+        .await
+        .expect("nested $defs space field and non-matching patternProperties should boot");
 }
 
 #[laravel::test(app = support::with_probe)]
@@ -710,20 +966,37 @@ async fn list_spaces_appears_only_for_connections_that_reach_a_space_on_an_enabl
     modules::turn(probe::KEY, Switch::On).await?;
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["list_spaces", probe::READ_TOOL, probe::TOOL]
+        vec![
+            "list_spaces",
+            probe::READ_TOOL,
+            probe::COUNT_TOOL,
+            probe::TOOL,
+            probe::DELETE_TOOL
+        ]
     );
     let listed = list_spaces(&app, &issued.token).await;
     assert_eq!(listed["result"]["isError"], false);
     assert_eq!(
         structured(&listed)["spaces"],
         json!([
-            { "id": mamasan.get(), "name": "Mamasan", "capabilities": ["probe.write", "probe.read"] },
-            { "id": personal.get(), "name": "Personal", "capabilities": ["probe.read"] },
+            {
+                "id": mamasan.get(),
+                "name": "Mamasan",
+                "capabilities": ["probe.write", "probe.read"],
+                "tools": [probe::READ_TOOL, probe::COUNT_TOOL, probe::TOOL, probe::DELETE_TOOL]
+            },
+            {
+                "id": personal.get(),
+                "name": "Personal",
+                "capabilities": ["probe.read"],
+                "tools": [probe::READ_TOOL, probe::COUNT_TOOL]
+            },
         ])
     );
     assert!(text(&listed).contains("Mamasan (id"), "{}", text(&listed));
     let entry = latest_entry(&owner).await?;
     assert_eq!(entry.capability.as_deref(), Some("spaces.list"));
+    assert_eq!(entry.tool.as_deref(), Some("list_spaces"));
     assert_eq!(entry.outcome, Some(Outcome::Succeeded));
     assert_eq!(entry.space_id, None);
 
@@ -1523,6 +1796,190 @@ async fn concurrent_renames_to_the_same_name_never_return_server_error(app: Appl
         statuses.sort_unstable();
         assert_eq!(statuses, [302, 422]);
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = support::with_probe)]
+async fn optional_space_reads_keep_every_allowed_even_with_one_space_and_list_spaces_includes_ask_tools(
+    app: Application,
+) -> laravel::Result<()> {
+    modules::turn(probe::KEY, Switch::On).await?;
+    let owner = support::user("admitted-target@example.com").await?;
+    let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
+    let solo = space(&owner, "Solo").await?;
+    let ask_space = space(&owner, "Guarded").await?;
+    allow(&owner, &issued, probe::READ, solo).await;
+
+    let now = laravel::now().timestamp();
+    db::table("grants")
+        .insert(values! {
+            user_id: owner.id,
+            connection_id: issued.connection_id,
+            capability: probe::WRITE.as_str(),
+            mode: "ask",
+            space_id: ask_space.get(),
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
+
+    let listed = list_spaces(&app, &issued.token).await;
+    assert_eq!(listed["result"]["isError"], false);
+    assert_eq!(
+        structured(&listed)["spaces"],
+        json!([
+            {
+                "id": ask_space.get(),
+                "name": "Guarded",
+                "capabilities": ["probe.write"],
+                "tools": [probe::TOOL, probe::DELETE_TOOL]
+            },
+            {
+                "id": solo.get(),
+                "name": "Solo",
+                "capabilities": ["probe.read"],
+                "tools": [probe::READ_TOOL, probe::COUNT_TOOL]
+            },
+        ])
+    );
+
+    let (_, omitted) = support::call_tool(&app, &issued.token, probe::COUNT_TOOL, json!({})).await;
+    assert_eq!(omitted["result"]["isError"], false);
+    assert_eq!(structured(&omitted)["target"], "every_allowed");
+    assert_eq!(structured(&omitted)["explicit_space"], Value::Null);
+    assert_eq!(structured(&omitted)["connection_id"], issued.connection_id);
+    assert_eq!(latest_entry(&owner).await?.tool.as_deref(), Some(probe::COUNT_TOOL));
+
+    let (_, named) = support::call_tool(&app, &issued.token, probe::COUNT_TOOL, json!({ "space": solo.get() })).await;
+    assert_eq!(named["result"]["isError"], false);
+    assert_eq!(structured(&named)["target"], "one");
+    assert_eq!(structured(&named)["explicit_space"], solo.get());
+    assert_eq!(structured(&named)["connection_id"], issued.connection_id);
+
+    Ok(())
+}
+
+#[laravel::test(app = support::with_probe)]
+async fn multi_tool_grants_attribute_each_tool_and_generic_failures_in_audit_and_inbox(
+    app: Application,
+) -> laravel::Result<()> {
+    modules::turn(probe::KEY, Switch::On).await?;
+    let owner = support::user("tool-audit@example.com").await?;
+    let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
+    let personal = space(&owner, "Personal").await?;
+    allow(&owner, &issued, probe::WRITE, personal).await;
+
+    let (_, created) = support::call_tool(
+        &app,
+        &issued.token,
+        probe::TOOL,
+        json!({ "space": personal.get(), "body": "Fresh note" }),
+    )
+    .await;
+    let note_id = structured(&created)["note"].as_i64().expect("created note id");
+    let write_entry = latest_entry(&owner).await?;
+    assert_eq!(write_entry.capability.as_deref(), Some("probe.write"));
+    assert_eq!(write_entry.tool.as_deref(), Some(probe::TOOL));
+    assert_eq!(write_entry.outcome, Some(Outcome::Succeeded));
+
+    let (_, invalid) = support::call_tool(
+        &app,
+        &issued.token,
+        probe::DELETE_TOOL,
+        json!({ "space": personal.get(), "id": 0 }),
+    )
+    .await;
+    assert_eq!(structured(&invalid)["reason"], "invalid_input");
+    let invalid_entry = latest_entry(&owner).await?;
+    assert_eq!(invalid_entry.tool.as_deref(), Some(probe::DELETE_TOOL));
+    assert_eq!(invalid_entry.reason, Some(Reason::InvalidInput));
+
+    let (_, missing) = support::call_tool(
+        &app,
+        &issued.token,
+        probe::DELETE_TOOL,
+        json!({ "space": personal.get(), "id": note_id + 999 }),
+    )
+    .await;
+    assert_eq!(missing["result"]["isError"], true);
+    assert_eq!(structured(&missing)["outcome"], "not_deleted");
+    assert_eq!(structured(&missing)["reason"], "not_found");
+    let missing_entry = latest_entry(&owner).await?;
+    assert_eq!(missing_entry.tool.as_deref(), Some(probe::DELETE_TOOL));
+    assert_eq!(missing_entry.outcome, Some(Outcome::Failed));
+    assert_eq!(missing_entry.reason, Some(Reason::NotFound));
+
+    let (_, conflict) = support::call_tool(
+        &app,
+        &issued.token,
+        probe::DELETE_TOOL,
+        json!({ "space": personal.get(), "id": note_id, "expected_version": 2 }),
+    )
+    .await;
+    assert_eq!(conflict["result"]["isError"], true);
+    assert_eq!(structured(&conflict)["outcome"], "not_deleted");
+    assert_eq!(structured(&conflict)["reason"], "version_conflict");
+    assert!(structured(&conflict).get("current_version").is_none());
+    let conflict_entry = latest_entry(&owner).await?;
+    assert_eq!(conflict_entry.tool.as_deref(), Some(probe::DELETE_TOOL));
+    assert_eq!(conflict_entry.outcome, Some(Outcome::Failed));
+    assert_eq!(conflict_entry.reason, Some(Reason::VersionConflict));
+
+    let (_, deleted) = support::call_tool(
+        &app,
+        &issued.token,
+        probe::DELETE_TOOL,
+        json!({ "space": personal.get(), "id": note_id, "expected_version": 1 }),
+    )
+    .await;
+    assert_eq!(deleted["result"]["isError"], false);
+    assert_eq!(structured(&deleted)["outcome"], "deleted");
+    let delete_entry = latest_entry(&owner).await?;
+    assert_eq!(delete_entry.tool.as_deref(), Some(probe::DELETE_TOOL));
+    assert_eq!(delete_entry.outcome, Some(Outcome::Succeeded));
+
+    let now = laravel::now().timestamp();
+    let reused_name_entry = db::table("audit_entries")
+        .insert_get_id(
+            values! {
+                user_id: owner.id,
+                connection_id: issued.connection_id,
+                capability: "retired.write",
+                tool: probe::TOOL,
+                outcome: "succeeded",
+                started_at: now,
+                finished_at: now,
+            },
+            "id",
+        )
+        .await?;
+
+    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
+    let inbox = app.get("/inbox").with_cookies_from(&signed_in).await;
+    let entries = inbox.assert_inertia().prop("entries").cloned().unwrap_or_default();
+    let find = |id: i64| {
+        entries["data"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == id).cloned())
+            .expect("entry in inbox")
+    };
+    assert_eq!(find(write_entry.id)["tool"], probe::TOOL);
+    assert_eq!(find(write_entry.id)["toolTitle"], "Write a probe note");
+    assert_eq!(find(delete_entry.id)["tool"], probe::DELETE_TOOL);
+    assert_eq!(find(delete_entry.id)["toolTitle"], "Delete a probe note");
+    assert_eq!(find(missing_entry.id)["reason"], "not_found");
+    assert_eq!(find(conflict_entry.id)["reason"], "version_conflict");
+    assert_eq!(find(reused_name_entry)["tool"], probe::TOOL);
+    assert_eq!(find(reused_name_entry)["toolTitle"], Value::Null);
+
+    app::agents::revoke(owner.id, issued.connection_id).await?;
+    let (status, _) = support::call_tool(&app, &issued.token, probe::TOOL, json!({})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let auth_refusal = latest_entry(&owner).await?;
+    assert_eq!(auth_refusal.capability, None);
+    assert_eq!(auth_refusal.tool, None);
+    assert_eq!(auth_refusal.reason, Some(Reason::ConnectionRevoked));
 
     Ok(())
 }

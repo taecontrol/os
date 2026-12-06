@@ -2,7 +2,7 @@
 
 **Core**: the shared part of OS that owns user identity, agent connections, capability grants, the audit log, approvals, and notifications. Every external request enters OS through Core.
 
-**Module**: one capability area, such as Memory, Secrets, or Google accounts. The operator turns an installed module on or off for every user inside OS without losing stored data.
+**Module**: one capability area, such as Notes, Secrets, or Google accounts. The operator turns an installed module on or off for every user inside OS without losing stored data.
 
 **Installed module**: a module this OS binary ships and the installation lists in `MODULES`. Installing or removing one takes a deploy; turning an installed module on or off doesn't. A module starts off until the operator turns it on.
 
@@ -30,11 +30,13 @@
 
 **Grant**: the user's choice of `allow`, `ask`, or `deny` for one connection, capability, and scope. An installation grant covers the whole OS; a Space grant covers one Space. Without a grant, the gate denies the attempt.
 
-**Capability**: an action an agent can ask OS to take. Core's catalog declares each capability, whether Core or an installed module owns it, and its scope: installation-wide, inside one Space (required or optional), or discovery of the Spaces a connection reaches. A module's capabilities work only while that module is on.
+**Capability**: a grantable permission in Core's catalog, owned by Core or an installed module, with an installation, Space, or discovery scope. Each capability owns one or more tools; a module's tools work only while that module is on.
 
-**Gate**: the Core code that checks a connection and its grant before running a capability. It records the attempt before the action starts and the outcome after the action returns.
+**Tool**: one concrete MCP action belonging to a capability, such as reading or deleting inside a Space. For a Space-scoped capability, each tool declares whether the `space` argument is required or optional.
 
-**Audit entry**: the record of one attempt. It includes the verified connection, the capability when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client.
+**Gate**: the Core code that checks a connection and its grant before running a tool. It records the attempt before the action starts and the outcome after the action returns.
+
+**Audit entry**: the record of one attempt. It includes the verified connection, the capability and tool when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client.
 
 **Attempt**: an agent call that names a catalog capability, or an authentication check that finds a revoked, expired, or blocked connection.
 

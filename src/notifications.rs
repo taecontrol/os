@@ -194,6 +194,7 @@ impl Attempt for SendNotification {
 
 impl ToolCall for SendNotification {
     const NAME: &'static str = "send_notification";
+    const TITLE: &'static str = "Send notification";
     const ACTION: &'static str = "send notifications";
     const NOTHING_DONE: &'static str = "Nothing was sent.";
 
@@ -310,7 +311,7 @@ const fn failure_text(failure: Failure) -> &'static str {
         }
         Failure::Unreachable => "OS couldn't reach any of the user's phones. The notification is in the user's Inbox.",
         Failure::InvalidInput => "OS didn't send this notification because the input was invalid.",
-        Failure::Internal => {
+        Failure::NotFound | Failure::VersionConflict | Failure::Internal => {
             "OS ran into an internal problem while sending this notification. The notification is in the user's Inbox."
         }
     }

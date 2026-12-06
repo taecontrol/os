@@ -74,6 +74,8 @@ pub struct EntrySummary {
     pub connection: EntryConnection,
     pub capability: Option<String>,
     pub capability_title: Option<&'static str>,
+    pub tool: Option<String>,
+    pub tool_title: Option<&'static str>,
     pub status: Status,
     pub reason: Option<Reason>,
     pub started_at: Timestamp,
@@ -90,6 +92,8 @@ pub struct EntryDetail {
     pub connection: EntryConnection,
     pub capability: Option<String>,
     pub capability_title: Option<&'static str>,
+    pub tool: Option<String>,
+    pub tool_title: Option<&'static str>,
     pub status: Status,
     pub reason: Option<Reason>,
     pub started_at: Timestamp,
@@ -220,6 +224,8 @@ struct CommonEntry {
     connection: EntryConnection,
     capability: Option<String>,
     capability_title: Option<&'static str>,
+    tool: Option<String>,
+    tool_title: Option<&'static str>,
     status: Status,
     reason: Option<Reason>,
     started_at: Timestamp,
@@ -235,6 +241,8 @@ impl EntrySummary {
             connection: common.connection,
             capability: common.capability,
             capability_title: common.capability_title,
+            tool: common.tool,
+            tool_title: common.tool_title,
             status: common.status,
             reason: common.reason,
             started_at: common.started_at,
@@ -253,6 +261,8 @@ impl EntryDetail {
             connection: common.connection,
             capability: common.capability,
             capability_title: common.capability_title,
+            tool: common.tool,
+            tool_title: common.tool_title,
             status: common.status,
             reason: common.reason,
             started_at: common.started_at,
@@ -283,7 +293,9 @@ fn project_common(
             notifications_allowed: allowed.get(&connection.id).copied().unwrap_or(false),
         },
         capability_title: title_of(catalog, row.capability.as_deref()),
+        tool_title: tool_title_of(catalog, row.capability.as_deref(), row.tool.as_deref()),
         capability: row.capability,
+        tool: row.tool,
         status: Status::of(row.outcome, row.started_at, now),
         reason: row.reason,
         started_at: row.started_at,
@@ -332,4 +344,11 @@ fn title_of(catalog: &Catalog, capability: Option<&str>) -> Option<&'static str>
     capability
         .and_then(|key| catalog.find(key))
         .map(|capability| capability.title())
+}
+
+fn tool_title_of(catalog: &Catalog, capability: Option<&str>, tool: Option<&str>) -> Option<&'static str> {
+    let capability = capability?;
+    tool.and_then(|name| catalog.tool(name))
+        .filter(|entry| entry.capability().as_str() == capability)
+        .map(|entry| entry.title())
 }

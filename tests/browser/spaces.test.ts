@@ -195,20 +195,47 @@ void test('the Inbox names the Space of each verified attempt and marks deleted 
     const live = installation.seedEntry(email, {
         connectionId: claude,
         capability: 'probe.write',
+        tool: 'write_probe_note',
         startedAt: now - 60,
         spaceId: mamasan,
         spaceName: 'Mamasan',
     });
+    const conflict = installation.seedEntry(email, {
+        connectionId: claude,
+        capability: 'probe.write',
+        tool: 'delete_probe_note',
+        outcome: 'failed',
+        reason: 'version_conflict',
+        startedAt: now - 90,
+        spaceId: mamasan,
+        spaceName: 'Mamasan',
+    });
+    const missing = installation.seedEntry(email, {
+        connectionId: claude,
+        capability: 'probe.read',
+        tool: 'list_probe_notes',
+        outcome: 'failed',
+        reason: 'not_found',
+        startedAt: now - 105,
+    });
     const gone = installation.seedEntry(email, {
         connectionId: claude,
         capability: 'probe.write',
+        tool: 'write_probe_note',
         startedAt: now - 120,
         spaceId: mamasan + 1000,
         spaceName: 'Old Client',
     });
+    const retired = installation.seedEntry(email, {
+        connectionId: claude,
+        capability: 'retired.write',
+        tool: 'write_probe_note',
+        startedAt: now - 150,
+    });
     installation.seedEntry(email, {
         connectionId: claude,
         capability: 'probe.write',
+        tool: 'delete_probe_note',
         outcome: 'refused',
         reason: 'not_granted',
         startedAt: now - 180,
@@ -216,10 +243,33 @@ void test('the Inbox names the Space of each verified attempt and marks deleted 
 
     await page.goto('/inbox');
     const liveRow = page.locator(`[data-entry="${live}"]`);
-    assert.match((await liveRow.innerText()).replace(/\s+/g, ' '), /Write notes in Mamasan/);
+    assert.match((await liveRow.innerText()).replace(/\s+/g, ' '), /Write a probe note in Mamasan/);
+    const conflictRow = page.locator(`[data-entry="${conflict}"]`);
+    assert.match(
+        (await conflictRow.innerText()).replace(/\s+/g, ' '),
+        /Delete a probe note in Mamasan.*Version did not match/,
+    );
+    const missingRow = page.locator(`[data-entry="${missing}"]`);
+    assert.match((await missingRow.innerText()).replace(/\s+/g, ' '), /List probe notes.*Item not found/);
     const goneRow = page.locator(`[data-entry="${gone}"]`);
-    assert.match((await goneRow.innerText()).replace(/\s+/g, ' '), /Write notes in Old Client \(deleted\)/);
+    assert.match((await goneRow.innerText()).replace(/\s+/g, ' '), /Write a probe note in Old Client \(deleted\)/);
+    const retiredRow = page.locator(`[data-entry="${retired}"]`);
+    assert.match((await retiredRow.innerText()).replace(/\s+/g, ' '), /write_probe_note/);
     await shot(page, 'inbox-spaces');
+
+    await conflictRow.click();
+    const conflictDetail = page.getByRole('dialog');
+    await conflictDetail
+        .getByText('The item didn’t match the version this connection expected, so OS stopped without changing it.')
+        .waitFor();
+    await conflictDetail.getByRole('button', { name: 'Done' }).click();
+    await conflictDetail.waitFor({ state: 'hidden' });
+
+    await missingRow.click();
+    const missingDetail = page.getByRole('dialog');
+    await missingDetail.getByText('OS couldn’t find that item, so nothing changed.').waitFor();
+    await missingDetail.getByRole('button', { name: 'Done' }).click();
+    await missingDetail.waitFor({ state: 'hidden' });
 
     await goneRow.click();
     const detail = page.getByRole('dialog');

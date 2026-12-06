@@ -7,15 +7,17 @@ use std::time::Duration;
 use app::agents::Issued;
 use app::capabilities::Capability;
 use app::clients::Client;
-use app::gate::{self, Availability, Refusal};
+use app::gate::{self, Admission, Attempt, Availability, Claims, EntryId, Finished, Refusal};
 use app::grants::{self, Change, GrantScope};
+use app::mcp::{self, ToolCall};
 use app::models::{AgentToken, AuditEntry, Grant, GrantMode, Liveness, Outcome, Reason, User};
 use app::modules::{self, Module, Switch, Turned};
 use app::notifications;
 use app::spaces::{self, Saved, SpaceId, SpaceName};
 use laravel::db::{self, Driver, values};
 use laravel::testing::prelude::*;
-use serde_json::Value;
+use rmcp::model::{CallToolResult, JsonObject, Tool};
+use serde_json::{Value, json};
 use support::probe::{self, ProbeNote, SweepNotes, WriteNote};
 use support::{latest_entry, structured};
 
@@ -147,33 +149,27 @@ async fn modules_this_os_cannot_install_stop_it_from_booting() {
     let twice = boot_error(app::testing::configure_shipping(vec![probe::module(), probe::module()])).await;
     assert!(twice.contains("module `probe` is shipped more than once"), "{twice}");
 
-    let impostor = Module::new("notifications", "Impostor").capability(Capability::tool::<WriteNote>(
-        "notifications.spoof",
-        "Spoof notifications",
-        &[GrantMode::Allow],
-    ));
+    let impostor = Module::new("notifications", "Impostor").capability(
+        Capability::installation("notifications.spoof", "Spoof notifications", &[GrantMode::Allow]).tool::<WriteNote>(),
+    );
     let core = boot_error(app::testing::configure_shipping(vec![impostor]).with_env("MODULES", "notifications")).await;
     assert!(
         core.contains("module `notifications` uses a name that belongs to Core"),
         "{core}"
     );
 
-    let borrowed = Module::new("other", "Other").capability(Capability::tool::<WriteNote>(
-        "probe.write",
-        "Write probe notes",
-        &[GrantMode::Allow],
-    ));
+    let borrowed = Module::new("other", "Other").capability(
+        Capability::installation("probe.write", "Write probe notes", &[GrantMode::Allow]).tool::<WriteNote>(),
+    );
     let prefix = boot_error(app::testing::configure_shipping(vec![borrowed]).with_env("MODULES", "other")).await;
     assert!(
         prefix.contains("capability `probe.write` of module `other` must start with `other.`"),
         "{prefix}"
     );
 
-    let copycat = Module::new("copycat", "Copycat").capability(Capability::tool::<WriteNote>(
-        "copycat.write",
-        "Write copycat notes",
-        &[GrantMode::Allow],
-    ));
+    let copycat = Module::new("copycat", "Copycat").capability(
+        Capability::installation("copycat.write", "Write copycat notes", &[GrantMode::Allow]).tool::<WriteNote>(),
+    );
     let clash = boot_error(
         app::testing::configure_shipping(vec![probe::module(), copycat]).with_env("MODULES", "probe,copycat"),
     )
@@ -183,10 +179,106 @@ async fn modules_this_os_cannot_install_stop_it_from_booting() {
         "{clash}"
     );
 
+    let hollow = Module::new("hollow", "Hollow").capability(Capability::in_spaces(
+        "hollow.read",
+        "Read nothing",
+        &[GrantMode::Allow],
+    ));
+    let no_tools = boot_error(app::testing::configure_shipping(vec![hollow]).with_env("MODULES", "hollow")).await;
+    assert!(
+        no_tools.contains("capability `hollow.read` declares no tools"),
+        "{no_tools}"
+    );
+
     let malformed = boot_error(app::testing::configure_shipping(vec![Module::new("Bad-Name", "Bad")])).await;
     assert!(
         malformed.contains("module `Bad-Name` must be named with lowercase letters"),
         "{malformed}"
+    );
+
+    struct NonAsciiTool;
+    impl Attempt for NonAsciiTool {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for NonAsciiTool {
+        const NAME: &'static str = "café";
+        const TITLE: &'static str = "Cafe";
+        const ACTION: &'static str = "run cafe";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            Tool::new(Self::NAME, "Cafe.", mcp::json_object(json!({ "type": "object" })))
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    struct OverlongTool;
+    impl Attempt for OverlongTool {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for OverlongTool {
+        const NAME: &'static str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const TITLE: &'static str = "Overlong";
+        const ACTION: &'static str = "run overlong";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            Tool::new(Self::NAME, "Overlong.", mcp::json_object(json!({ "type": "object" })))
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let non_ascii = Module::new("unicode", "Unicode")
+        .capability(Capability::installation("unicode.run", "Run unicode", &[GrantMode::Allow]).tool::<NonAsciiTool>());
+    let non_ascii_error =
+        boot_error(app::testing::configure_shipping(vec![non_ascii]).with_env("MODULES", "unicode")).await;
+    assert!(
+        non_ascii_error.contains(
+            "tool `café` of capability `unicode.run` must be 1 to 64 ASCII letters, digits, underscores, hyphens, or dots"
+        ),
+        "{non_ascii_error}"
+    );
+
+    let overlong = Module::new("longname", "Longname").capability(
+        Capability::installation("longname.run", "Run overlong", &[GrantMode::Allow]).tool::<OverlongTool>(),
+    );
+    let overlong_error =
+        boot_error(app::testing::configure_shipping(vec![overlong]).with_env("MODULES", "longname")).await;
+    assert!(
+        overlong_error.contains("must be 1 to 64 ASCII letters, digits, underscores, hyphens, or dots"),
+        "{overlong_error}"
     );
 }
 
@@ -247,7 +339,7 @@ async fn a_granted_connection_sees_and_runs_the_tool_once_the_module_is_on(app: 
     assert!(support::tool_names(&app, &ungranted.token).await.is_empty());
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["list_spaces", probe::TOOL]
+        vec!["list_spaces", probe::TOOL, probe::DELETE_TOOL]
     );
 
     let (status, written) = write(&app, &issued.token, "Hello from the probe").await;
@@ -257,6 +349,7 @@ async fn a_granted_connection_sees_and_runs_the_tool_once_the_module_is_on(app: 
 
     let entry = latest_entry(&owner).await?;
     assert_eq!(entry.capability.as_deref(), Some("probe.write"));
+    assert_eq!(entry.tool.as_deref(), Some(probe::TOOL));
     assert_eq!(entry.outcome, Some(Outcome::Succeeded));
     let notes = notes_of(&owner).await?;
     assert_eq!(notes.len(), 1);
@@ -322,6 +415,7 @@ async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_a
     );
     let refused_entry = latest_entry(&owner).await?;
     assert_eq!(refused_entry.capability.as_deref(), Some("probe.write"));
+    assert_eq!(refused_entry.tool.as_deref(), Some(probe::TOOL));
     assert_eq!(refused_entry.reason, Some(Reason::ModuleOff));
 
     let blocked_write = app
@@ -373,6 +467,8 @@ async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_a
     assert_eq!(shown["status"], "refused");
     assert_eq!(shown["capability"], "probe.write");
     assert_eq!(shown["capabilityTitle"], "Write notes");
+    assert_eq!(shown["tool"], probe::TOOL);
+    assert_eq!(shown["toolTitle"], "Write a probe note");
 
     Ok(())
 }
@@ -410,7 +506,7 @@ async fn turning_a_module_back_on_restores_suspended_grants_but_not_removed_ones
 
     assert_eq!(
         support::tool_names(&app, &kept.token).await,
-        vec!["list_spaces", probe::TOOL]
+        vec!["list_spaces", probe::TOOL, probe::DELETE_TOOL]
     );
     let (_, written) = write(&app, &kept.token, "Back again").await;
     assert_eq!(structured(&written)["outcome"], "written");
@@ -668,6 +764,7 @@ async fn a_shipped_module_left_out_of_modules_mounts_nothing_and_never_runs(app:
                 user_id: owner.id,
                 connection_id: issued.connection_id,
                 capability: "probe.write",
+                tool: probe::TOOL,
                 outcome: "succeeded",
                 started_at: now,
                 finished_at: now,
@@ -693,6 +790,8 @@ async fn a_shipped_module_left_out_of_modules_mounts_nothing_and_never_runs(app:
     let selected = page.prop("selectedEntry").cloned().unwrap_or_default();
     assert_eq!(selected["capability"], "probe.write");
     assert_eq!(selected["capabilityTitle"], Value::Null);
+    assert_eq!(selected["tool"], probe::TOOL);
+    assert_eq!(selected["toolTitle"], Value::Null);
 
     db::table("modules")
         .insert(values! {

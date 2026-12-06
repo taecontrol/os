@@ -96,8 +96,9 @@ impl Module {
     }
 
     #[must_use]
-    pub fn capability(mut self, capability: Capability) -> Self {
-        self.capabilities.push(capability.owned_by(Owner::Module(self.key)));
+    pub fn capability(mut self, capability: impl Into<Capability>) -> Self {
+        self.capabilities
+            .push(capability.into().owned_by(Owner::Module(self.key)));
         self
     }
 
@@ -192,7 +193,7 @@ impl Modules {
 
         let mut capabilities = Catalog::core();
         for module in &installed {
-            capabilities.extend(module.capabilities.iter().copied());
+            capabilities.extend(module.capabilities.iter().cloned());
         }
         let catalog = Catalog::assemble(capabilities)?;
 
