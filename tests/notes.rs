@@ -1156,7 +1156,8 @@ async fn the_notes_screens_read_only_the_signed_in_users_notes_even_while_notes_
             "note.createdBy",
             json!({ "kind": "connection", "name": "Claude laptop", "status": "active" }),
         )
-        .missing("note.version");
+        .equals("note.version", 1)
+        .missing("tags");
     let by_hand = app.get(format!("/notes/{mine}")).with_cookies_from(&session).await;
     by_hand
         .assert_inertia()
@@ -1179,8 +1180,9 @@ async fn the_notes_screens_read_only_the_signed_in_users_notes_even_while_notes_
     }
     app.post("/notes")
         .with_cookies_from(&session)
+        .json(json!({ "space": personal.get(), "title": "While off", "body": "" }))
         .await
-        .assert_status(StatusCode::METHOD_NOT_ALLOWED);
+        .assert_status(StatusCode::CONFLICT);
     assert_eq!(note_count(&owner).await?, 3);
 
     let home = app.get("/").with_cookies_from(&session).await;
@@ -1495,6 +1497,654 @@ async fn concurrent_reads_never_mix_a_note_revision_with_another_revisions_tags(
     }
     done.store(true, std::sync::atomic::Ordering::Relaxed);
     reader_task.await.expect("reader task completes without torn reads");
+
+    Ok(())
+}
+
+fn field_errors(response: &TestResponse, field: &str) -> Vec<String> {
+    response.json()["errors"][field]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .filter_map(|message| message.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+type NoteRow = (String, String, i64, Option<i64>, Option<i64>);
+
+async fn note_row(id: i64) -> laravel::Result<Option<Value>> {
+    let row: Option<NoteRow> = db::table("notes")
+        .filter(col("id").eq(id))
+        .select([
+            "title",
+            "body",
+            "version",
+            "created_by_connection_id",
+            "edited_by_connection_id",
+        ])
+        .first()
+        .await?;
+    let tags: Vec<String> = db::table("note_tags")
+        .filter(col("note_id").eq(id))
+        .order_by("tag")
+        .pluck("tag")
+        .await?;
+    Ok(row.map(|(title, body, version, created_by, edited_by)| {
+        json!({
+            "title": title,
+            "body": body,
+            "version": version,
+            "created_by": created_by,
+            "edited_by": edited_by,
+            "tags": tags,
+        })
+    }))
+}
+
+async fn audit_count() -> laravel::Result<u64> {
+    AuditEntry::query().count().await
+}
+
+#[laravel::test(app = notes_app)]
+async fn people_create_edit_and_permanently_delete_their_notes_in_os(app: Application) -> laravel::Result<()> {
+    let owner = support::user("writer@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let work = space(&owner, "Work").await?;
+    let both: &[CapabilityKey] = &[notes::READ, notes::WRITE];
+    let claude = agent(&owner, Client::ClaudeAi, "Claude Code", &[(personal, both)]).await?;
+    turn_on().await?;
+    let agent_note = create(
+        &app,
+        &claude,
+        personal,
+        "Café: proveedores",
+        "# Tostadores\n\n- **Puerto Blest**",
+        &["cafe"],
+    )
+    .await;
+    let audited = audit_count().await?;
+
+    app.post("/notes")
+        .json(json!({ "space": personal.get(), "title": "Nope", "body": "" }))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let session = signed_in(&app, &owner).await;
+
+    let blank = app.get("/notes/new").with_cookies_from(&session).await;
+    blank
+        .assert_inertia()
+        .component("Notes/New")
+        .equals("space", personal.get())
+        .equals("paused", false)
+        .equals("tags", json!(["cafe"]))
+        .has_count("spaces", 2);
+    app.get(format!("/notes/new?space={}", work.get()))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("space", work.get());
+
+    let created = app
+        .post("/notes")
+        .with_cookies_from(&session)
+        .json(json!({
+            "space": work.get(),
+            "title": "  Ideas para el domingo ",
+            "body": "## Brunch\n\n- [ ] Huevos benedictinos",
+            "tags": ["Menu", "brunch", "menu"],
+        }))
+        .await;
+    let mine: i64 = db::table("notes")
+        .filter(col("user_id").eq(owner.id) & col("title").eq("Ideas para el domingo"))
+        .value("id")
+        .await?
+        .expect("the note was created");
+    created.assert_redirect_to(format!("/notes/{mine}"));
+    assert_eq!(
+        note_row(mine).await?,
+        Some(json!({
+            "title": "Ideas para el domingo",
+            "body": "## Brunch\n\n- [ ] Huevos benedictinos",
+            "version": 1,
+            "created_by": null,
+            "edited_by": null,
+            "tags": ["brunch", "menu"],
+        }))
+    );
+    app.get(format!("/notes/{mine}"))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("note.createdBy", json!({ "kind": "you" }))
+        .equals("note.space", json!({ "id": work.get(), "name": "Work" }))
+        .equals("note.version", 1)
+        .equals("note.edited", false);
+    app.get("/notes?query=benedictinos")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .has_count("notes", 1)
+        .equals("notes.0.id", mine);
+
+    let edited = app
+        .patch(format!("/notes/{agent_note}"))
+        .with_cookies_from(&session)
+        .json(json!({
+            "expected_version": 1,
+            "title": "Café: proveedores 2027",
+            "body": "# Tostadores\n\n- **Puerto Blest**\n- **Fuego**",
+            "tags": ["compras"],
+        }))
+        .await;
+    edited.assert_redirect_to(format!("/notes/{agent_note}"));
+    assert_eq!(
+        note_row(agent_note).await?,
+        Some(json!({
+            "title": "Café: proveedores 2027",
+            "body": "# Tostadores\n\n- **Puerto Blest**\n- **Fuego**",
+            "version": 2,
+            "created_by": claude.connection_id,
+            "edited_by": null,
+            "tags": ["compras"],
+        }))
+    );
+    let shown = app
+        .get(format!("/notes/{agent_note}"))
+        .with_cookies_from(&session)
+        .await;
+    shown
+        .assert_inertia()
+        .equals("note.version", 2)
+        .equals("note.edited", true)
+        .equals("note.editedBy", json!({ "kind": "you" }))
+        .equals(
+            "note.createdBy",
+            json!({ "kind": "connection", "name": "Claude Code", "status": "active" }),
+        );
+    app.get("/notes?query=fuego")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .has_count("notes", 1)
+        .equals("notes.0.id", agent_note);
+    let read = succeed(&app, &claude, "get_note", json!({ "id": agent_note })).await;
+    assert_eq!(read["note"]["edited_by"], "user");
+    assert_eq!(read["note"]["created_by"], "this_connection");
+    let audited = audited + 1;
+
+    app.delete(format!("/notes/{mine}"))
+        .with_cookies_from(&session)
+        .json(json!({ "expected_version": 1 }))
+        .await
+        .assert_redirect_to("/notes");
+    assert_eq!(note_row(mine).await?, None);
+    app.get(format!("/notes/{mine}"))
+        .with_cookies_from(&session)
+        .await
+        .assert_not_found();
+    assert_eq!(note_count(&owner).await?, 1);
+    assert_eq!(audit_count().await?, audited);
+
+    Ok(())
+}
+
+#[laravel::test(app = notes_app)]
+async fn human_writes_refuse_invalid_input_and_write_nothing(app: Application) -> laravel::Result<()> {
+    let owner = support::user("careful@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let gone = space(&owner, "Gone").await?;
+    spaces::delete(owner.id, gone.get()).await?;
+    let other = support::user("other@example.com").await?;
+    let theirs = space(&other, "Theirs").await?;
+    let note = user_note(&owner, personal, "Kept", "Original", &["keep"]).await?;
+    turn_on().await?;
+    let session = signed_in(&app, &owner).await;
+    let long_body = "a".repeat(text::BODY_MAX_CHARS + 1);
+    let seventeen: Vec<String> = (0..17).map(|index| format!("tag{index}")).collect();
+
+    for (body, field, message) in [
+        (
+            json!({ "space": personal.get(), "title": "   ", "body": "" }),
+            "title",
+            "Give the note a non-blank title.",
+        ),
+        (
+            json!({ "space": personal.get(), "title": "Big", "body": long_body }),
+            "body",
+            "Keep the body to 50000 characters or fewer.",
+        ),
+        (
+            json!({ "space": personal.get(), "title": "Tagged", "body": "", "tags": ["two words"] }),
+            "tags",
+            "Tag `two words` isn't valid: use 1 to 32 letters, digits, hyphens, or underscores, with no spaces.",
+        ),
+        (
+            json!({ "space": personal.get(), "title": "Tagged", "body": "", "tags": seventeen }),
+            "tags",
+            "Use at most 16 tags.",
+        ),
+        (
+            json!({ "title": "Nowhere", "body": "" }),
+            "space",
+            "Choose one of your Spaces for this note.",
+        ),
+        (
+            json!({ "space": gone.get(), "title": "Deleted Space", "body": "" }),
+            "space",
+            "Choose one of your Spaces for this note.",
+        ),
+        (
+            json!({ "space": theirs.get(), "title": "Someone else's Space", "body": "" }),
+            "space",
+            "Choose one of your Spaces for this note.",
+        ),
+    ] {
+        let refused = app.post("/notes").with_cookies_from(&session).json(body).await;
+        refused.assert_unprocessable();
+        assert_eq!(field_errors(&refused, field), vec![message.to_owned()]);
+    }
+    let both = app
+        .post("/notes")
+        .with_cookies_from(&session)
+        .json(json!({ "space": theirs.get(), "title": "", "body": "" }))
+        .await;
+    both.assert_unprocessable();
+    assert_eq!(field_errors(&both, "title").len(), 1);
+    assert_eq!(field_errors(&both, "space").len(), 1);
+
+    let before = note_row(note).await?;
+    for changes in [
+        json!({ "expected_version": 1, "title": "", "body": "x" }),
+        json!({ "expected_version": 1, "title": "Ok", "body": "", "tags": ["bad tag"] }),
+        json!({ "title": "No version", "body": "" }),
+        json!({ "expected_version": 0, "title": "Zero", "body": "" }),
+    ] {
+        app.patch(format!("/notes/{note}"))
+            .with_cookies_from(&session)
+            .json(changes)
+            .await
+            .assert_unprocessable();
+    }
+    app.delete(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({}))
+        .await
+        .assert_unprocessable();
+    assert_eq!(note_row(note).await?, before);
+    assert_eq!(note_count(&owner).await?, 1);
+    assert_eq!(note_count(&other).await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = notes_app)]
+async fn stale_human_edits_and_deletes_answer_422_on_the_expected_version_and_change_nothing(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = support::user("racer@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let both: &[CapabilityKey] = &[notes::READ, notes::WRITE];
+    let codex = agent(&owner, Client::Codex, "Codex", &[(personal, both)]).await?;
+    turn_on().await?;
+    let note = create(&app, &codex, personal, "Shared", "First", &[]).await;
+    succeed(
+        &app,
+        &codex,
+        "update_note",
+        json!({ "space": personal.get(), "id": note, "expected_version": 1, "body": "Agent revision" }),
+    )
+    .await;
+    let session = signed_in(&app, &owner).await;
+    let agent_revision = note_row(note).await?;
+
+    let stale = app
+        .patch(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({ "expected_version": 1, "title": "Shared", "body": "My draft", "tags": [] }))
+        .await;
+    stale.assert_unprocessable();
+    assert_eq!(
+        field_errors(&stale, "expected_version"),
+        vec!["This note changed while you were editing it.".to_owned()]
+    );
+    let stale_delete = app
+        .delete(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({ "expected_version": 1 }))
+        .await;
+    stale_delete.assert_unprocessable();
+    assert_eq!(
+        field_errors(&stale_delete, "expected_version"),
+        vec!["This note changed since you opened it. Check it, then delete it again.".to_owned()]
+    );
+    assert_eq!(note_row(note).await?, agent_revision);
+
+    app.patch(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({ "expected_version": 2, "title": "Shared", "body": "My draft", "tags": [] }))
+        .await
+        .assert_redirect_to(format!("/notes/{note}"));
+    assert_eq!(note_row(note).await?.map(|row| row["version"].clone()), Some(json!(3)));
+
+    Ok(())
+}
+
+#[laravel::test(app = notes_app)]
+async fn people_cannot_edit_or_delete_another_users_notes(app: Application) -> laravel::Result<()> {
+    let owner = support::user("owner@example.com").await?;
+    let other = support::user("intruder@example.com").await?;
+    let their_space = space(&owner, "Private").await?;
+    let note = user_note(&owner, their_space, "Private plan", "Secret", &["private"]).await?;
+    space(&other, "Mine").await?;
+    turn_on().await?;
+    let intruder = signed_in(&app, &other).await;
+    let before = note_row(note).await?;
+
+    for missing in [note, 0, 999_999_999] {
+        let edit = app
+            .patch(format!("/notes/{missing}"))
+            .with_cookies_from(&intruder)
+            .json(json!({ "expected_version": 1, "title": "Mine now", "body": "", "tags": [] }))
+            .await;
+        edit.assert_not_found();
+        assert!(!edit.text().contains("Private plan"));
+        app.delete(format!("/notes/{missing}"))
+            .with_cookies_from(&intruder)
+            .json(json!({ "expected_version": 1 }))
+            .await
+            .assert_not_found();
+    }
+    assert_eq!(note_row(note).await?, before);
+    assert_eq!(note_count(&other).await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = notes_app)]
+async fn human_writes_stop_with_409_while_notes_is_off_and_reads_keep_working(app: Application) -> laravel::Result<()> {
+    let owner = support::user("paused@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let note = user_note(&owner, personal, "Readable", "Still here", &[]).await?;
+    let session = signed_in(&app, &owner).await;
+    let before = note_row(note).await?;
+
+    let created = app
+        .post("/notes")
+        .with_cookies_from(&session)
+        .json(json!({ "space": personal.get(), "title": "While off", "body": "" }))
+        .await;
+    created.assert_status(StatusCode::CONFLICT);
+    app.patch(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({ "expected_version": 1, "title": "Changed", "body": "", "tags": [] }))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    app.delete(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({ "expected_version": 1 }))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assert_eq!(note_row(note).await?, before);
+    assert_eq!(note_count(&owner).await?, 1);
+
+    app.get("/notes").with_cookies_from(&session).await.assert_ok();
+    app.get(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("paused", true);
+    app.get("/notes/new")
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .component("Notes/New")
+        .equals("paused", true);
+
+    Ok(())
+}
+
+#[laravel::test(app = notes_app)]
+async fn human_writes_preserve_body_whitespace_and_support_partial_patches(app: Application) -> laravel::Result<()> {
+    let owner = support::user("whitespace@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    turn_on().await?;
+    let session = signed_in(&app, &owner).await;
+    let indented = "    print(total)\n    print(tax)\n\n";
+
+    app.post("/notes")
+        .with_cookies_from(&session)
+        .json(json!({
+            "space": personal.get(),
+            "title": "Indented code",
+            "body": indented,
+            "tags": ["python"],
+        }))
+        .await
+        .assert_redirect();
+    let note: i64 = db::table("notes")
+        .filter(col("user_id").eq(owner.id) & col("title").eq("Indented code"))
+        .value("id")
+        .await?
+        .expect("the note was created");
+    assert_eq!(
+        note_row(note)
+            .await?
+            .and_then(|row| row["body"].as_str().map(str::to_owned)),
+        Some(indented.to_owned())
+    );
+
+    app.patch(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({
+            "expected_version": 1,
+            "title": "Renamed code",
+        }))
+        .await
+        .assert_redirect_to(format!("/notes/{note}"));
+    assert_eq!(
+        note_row(note).await?,
+        Some(json!({
+            "title": "Renamed code",
+            "body": indented,
+            "version": 2,
+            "created_by": null,
+            "edited_by": null,
+            "tags": ["python"],
+        }))
+    );
+
+    let updated_indented = "    indent()\n\n";
+    app.patch(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({
+            "expected_version": 2,
+            "body": updated_indented,
+        }))
+        .await
+        .assert_redirect_to(format!("/notes/{note}"));
+    assert_eq!(
+        note_row(note).await?,
+        Some(json!({
+            "title": "Renamed code",
+            "body": updated_indented,
+            "version": 3,
+            "created_by": null,
+            "edited_by": null,
+            "tags": ["python"],
+        }))
+    );
+
+    app.patch(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({
+            "expected_version": 3,
+            "body": "",
+        }))
+        .await
+        .assert_redirect_to(format!("/notes/{note}"));
+    assert_eq!(
+        note_row(note).await?,
+        Some(json!({
+            "title": "Renamed code",
+            "body": "",
+            "version": 4,
+            "created_by": null,
+            "edited_by": null,
+            "tags": ["python"],
+        }))
+    );
+
+    let empty = app
+        .patch(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({ "expected_version": 4 }))
+        .await;
+    empty.assert_unprocessable();
+    assert_eq!(
+        field_errors(&empty, "title"),
+        vec!["Change at least one field before saving.".to_owned()]
+    );
+
+    let blank_title = app
+        .patch(format!("/notes/{note}"))
+        .with_cookies_from(&session)
+        .json(json!({ "expected_version": 4, "title": "   " }))
+        .await;
+    blank_title.assert_unprocessable();
+    assert_eq!(
+        field_errors(&blank_title, "title"),
+        vec!["Give the note a non-blank title.".to_owned()]
+    );
+    assert_eq!(note_row(note).await?.map(|row| row["version"].clone()), Some(json!(4)));
+
+    Ok(())
+}
+
+#[laravel::test(app = notes_app)]
+async fn submission_key_deduplicates_retried_creates_and_xhr_json_returns_spaces_and_id(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = support::user("idempotent@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let other = support::user("other-idempotent@example.com").await?;
+    let other_space = space(&other, "Work").await?;
+    turn_on().await?;
+    let session = signed_in(&app, &owner).await;
+    let other_session = signed_in(&app, &other).await;
+
+    let spaces_json = app
+        .get("/notes/new")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .await;
+    spaces_json.assert_ok();
+    spaces_json.assert_header("cache-control", "private, no-store");
+    assert_eq!(
+        spaces_json.json(),
+        json!({ "spaces": [{ "id": personal.get(), "name": "Personal" }] })
+    );
+
+    let first = app
+        .post("/notes")
+        .with_cookies_from(&session)
+        .json(json!({
+            "space": personal.get(),
+            "title": "Saved once",
+            "body": "Body",
+            "tags": ["once"],
+            "submission_key": "draft-retry-001",
+        }))
+        .await;
+    let created_id: i64 = db::table("notes")
+        .filter(col("user_id").eq(owner.id) & col("title").eq("Saved once"))
+        .value("id")
+        .await?
+        .expect("the note was created");
+    first.assert_redirect_to(format!("/notes/{created_id}"));
+
+    let retry = app
+        .post("/notes")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(json!({
+            "space": personal.get(),
+            "title": "Saved once",
+            "body": "Body",
+            "tags": ["once"],
+            "submission_key": "draft-retry-001",
+        }))
+        .await;
+    retry.assert_ok();
+    retry.assert_header("cache-control", "private, no-store");
+    assert_eq!(retry.json(), json!({ "id": created_id }));
+    assert_eq!(note_count(&owner).await?, 1);
+
+    let edited_retry = app
+        .post("/notes")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(json!({
+            "space": personal.get(),
+            "title": "Corrected after 504",
+            "body": "Body\n\nSecond paragraph.",
+            "tags": ["corrected"],
+            "submission_key": "draft-retry-001",
+        }))
+        .await;
+    edited_retry.assert_ok();
+    assert_eq!(edited_retry.json(), json!({ "id": created_id }));
+    assert_eq!(note_count(&owner).await?, 1);
+    assert_eq!(
+        note_row(created_id).await?,
+        Some(json!({
+            "title": "Corrected after 504",
+            "body": "Body\n\nSecond paragraph.",
+            "version": 1,
+            "created_by": null,
+            "edited_by": null,
+            "tags": ["corrected"],
+        }))
+    );
+
+    let invalid_xhr = app
+        .post("/notes")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(json!({
+            "space": personal.get(),
+            "title": "   ",
+            "body": "Body",
+            "submission_key": "draft-invalid-002",
+        }))
+        .await;
+    invalid_xhr.assert_unprocessable();
+    assert_eq!(
+        field_errors(&invalid_xhr, "title"),
+        vec!["Give the note a non-blank title.".to_owned()]
+    );
+
+    let other_created = app
+        .post("/notes")
+        .with_cookies_from(&other_session)
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(json!({
+            "space": other_space.get(),
+            "title": "Same key different user",
+            "body": "",
+            "submission_key": "draft-retry-001",
+        }))
+        .await;
+    other_created.assert_ok();
+    assert_ne!(other_created.json()["id"].as_i64(), Some(created_id));
+    assert_eq!(note_count(&other).await?, 1);
 
     Ok(())
 }

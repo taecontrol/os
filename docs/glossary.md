@@ -42,7 +42,7 @@
 
 **Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused. Pending `ask` approvals will also land here once approvals are built (#20).
 
-**Note**: a titled Markdown text with up to 16 tags that one user owns inside one Space. Agents granted `notes.read` search and read the notes in their admitted Spaces, and agents granted `notes.write` create, update, and delete them, naming the version they last read. The user reads every note in OS, even while the `notes` module is off.
+**Note**: a titled Markdown text with up to 16 tags that one user owns inside one Space. Agents granted `notes.read` search and read the notes in their admitted Spaces, and agents granted `notes.write` create, update, and delete them, naming the version they last read. The user reads every note in OS, even while the `notes` module is off, and creates, edits, and permanently deletes notes there while it is on.
 
 **Push subscription**: the push address and encryption keys a phone's browser issues for OS, held under the user who turned notifications on for that phone. Only that user's tap creates one; turning off, signing out on that phone, a new password, and deleting the user remove it. The address and its keys are secrets.
 

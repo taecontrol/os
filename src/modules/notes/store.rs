@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 use super::text::{self, Body, Tags, Terms, Title};
 use crate::config::database::reserve_sqlite_writer;
 use crate::gate::Admission;
-use crate::models::{Connection, Liveness, User};
+use crate::models::{Connection, Liveness, Space, User};
 
 const PAGE_COLUMNS: [&str; 10] = [
     "notes.user_id",
@@ -128,6 +128,17 @@ impl InSpace {
             },
             author: Author::Connection(admission.connection_id),
         })
+    }
+
+    pub fn owned(space: &Space) -> Self {
+        Self {
+            user_id: space.user_id,
+            space: SpaceRef {
+                id: space.id,
+                name: space.name.clone(),
+            },
+            author: Author::User,
+        }
     }
 
     fn note(&self, id: NoteId) -> Builder {
@@ -337,6 +348,17 @@ struct Stamp {
     updated_at: Timestamp,
 }
 
+#[derive(db::FromRow)]
+struct Submitted {
+    id: i64,
+    space_id: i64,
+    title: String,
+    body: String,
+    version: i64,
+    edited_by_connection_id: Option<i64>,
+    updated_at: Timestamp,
+}
+
 pub async fn search(within: &Within, filter: &Filter) -> laravel::Result<Found> {
     let mut query = within.notes();
     for pattern in filter.terms.patterns() {
@@ -483,12 +505,102 @@ pub async fn count(within: &Within) -> laravel::Result<u64> {
 }
 
 pub async fn create(place: &InSpace, draft: &Draft) -> laravel::Result<Receipt> {
+    create_once(place, draft, None).await
+}
+
+pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<&str>) -> laravel::Result<Receipt> {
     let search_key = text::search_key(draft.title.as_str(), draft.body.as_str());
     let author = place.author.connection_id();
 
     db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
         let now = laravel::now().timestamp();
+        if let Some(key) = submission_key {
+            let inserted = db::table("notes")
+                .insert_or_ignore(values! {
+                    user_id: place.user_id,
+                    space_id: place.space.id,
+                    title: draft.title.as_str(),
+                    body: draft.body.as_str(),
+                    search_key: search_key.as_str(),
+                    version: 1_i64,
+                    created_by_connection_id: author,
+                    edited_by_connection_id: author,
+                    submission_key: key,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .await?;
+            let saved: Submitted = db::table("notes")
+                .use_write_connection()
+                .filter(col("user_id").eq(place.user_id) & col("submission_key").eq(key))
+                .select([
+                    "id",
+                    "space_id",
+                    "title",
+                    "body",
+                    "version",
+                    "edited_by_connection_id",
+                    "updated_at",
+                ])
+                .first()
+                .await?
+                .ok_or_else(|| {
+                    laravel::Error::msg("A submitted note vanished inside the transaction that wrote it.")
+                })?;
+            if inserted == 1 {
+                insert_tags(place.user_id, saved.id, &draft.tags).await?;
+                return Ok(Receipt {
+                    id: NoteId(saved.id),
+                    space: place.space.clone(),
+                    version: saved.version,
+                    updated_at: saved.updated_at,
+                });
+            }
+            let mut existing_tags: Vec<String> = db::table("note_tags")
+                .use_write_connection()
+                .filter(col("user_id").eq(place.user_id) & col("note_id").eq(saved.id))
+                .select(["tag"])
+                .pluck("tag")
+                .await?;
+            existing_tags.sort();
+            let same_content = saved.space_id == place.space.id
+                && saved.title == draft.title.as_str()
+                && saved.body == draft.body.as_str()
+                && existing_tags == draft.tags.names();
+            if same_content {
+                return Ok(Receipt {
+                    id: NoteId(saved.id),
+                    space: place.space.clone(),
+                    version: saved.version,
+                    updated_at: saved.updated_at,
+                });
+            }
+            if saved.version == 1 && saved.edited_by_connection_id.is_none() {
+                db::table("notes")
+                    .filter(col("user_id").eq(place.user_id) & col("id").eq(saved.id) & col("version").eq(1_i64))
+                    .update(values! {
+                        space_id: place.space.id,
+                        title: draft.title.as_str(),
+                        body: draft.body.as_str(),
+                        search_key: search_key.as_str(),
+                        updated_at: now,
+                    })
+                    .await?;
+                db::table("note_tags")
+                    .filter(col("user_id").eq(place.user_id) & col("note_id").eq(saved.id))
+                    .delete()
+                    .await?;
+                insert_tags(place.user_id, saved.id, &draft.tags).await?;
+                return Ok(Receipt {
+                    id: NoteId(saved.id),
+                    space: place.space.clone(),
+                    version: 1,
+                    updated_at: now,
+                });
+            }
+        }
+
         let id = db::table("notes")
             .insert_get_id(
                 values! {
