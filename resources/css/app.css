@@ -45,6 +45,29 @@ body {
     display: none;
 }
 
+[data-group] input:not([readonly]):-webkit-autofill,
+[data-group] input:not([readonly]):-webkit-autofill:hover,
+[data-group] input:not([readonly]):-webkit-autofill:focus,
+[data-group] input:not([readonly]):-webkit-autofill:active {
+    -webkit-text-fill-color: var(--color-neutral-900);
+    -webkit-box-shadow: 0 0 0 1000px #fff inset;
+    box-shadow: 0 0 0 1000px #fff inset;
+    caret-color: var(--color-neutral-900);
+    transition: background-color 999999s ease-in-out 0s;
+}
+
+@media (prefers-color-scheme: dark) {
+    [data-group] input:not([readonly]):-webkit-autofill,
+    [data-group] input:not([readonly]):-webkit-autofill:hover,
+    [data-group] input:not([readonly]):-webkit-autofill:focus,
+    [data-group] input:not([readonly]):-webkit-autofill:active {
+        -webkit-text-fill-color: var(--color-neutral-100);
+        -webkit-box-shadow: 0 0 0 1000px var(--color-neutral-900) inset;
+        box-shadow: 0 0 0 1000px var(--color-neutral-900) inset;
+        caret-color: var(--color-neutral-100);
+    }
+}
+
 @keyframes fade-in {
     from {
         opacity: 0;
