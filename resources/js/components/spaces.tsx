@@ -7,6 +7,7 @@ import { Switch } from '@ui-sdk/react/switch';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ClientKey } from './clients';
 import { xsrfToken } from './csrf';
+import type { InboxEntrySummary } from './inbox';
 import { ConfirmAlert } from './overlays';
 import {
     ChevronLeftIcon,
@@ -50,6 +51,7 @@ export interface SpaceAccess {
     spaces: SpaceListing[];
     grants: SpaceGrantRow[];
     capabilities: SpaceCapability[];
+    recent: InboxEntrySummary[];
 }
 
 export interface Holder {
@@ -1146,7 +1148,7 @@ export function useConnectionSpaces(connection: Holder) {
         />
     );
 
-    return { section, step: stepView };
+    return { section, step: stepView, recent: access?.recent ?? [] };
 }
 
 function ConnectionSpaceSection({

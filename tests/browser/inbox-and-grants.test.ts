@@ -359,3 +359,64 @@ void test('non-notification attempts never offer the notification grant switch o
 
     await context.close();
 });
+
+void test('a connection sheet shows that connection’s own latest entries from Home, Connections, and a direct link', async () => {
+    const email = 'connection-latest@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Ana Ruiz');
+    const quiet = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude Desktop' });
+    const busy = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
+    const now = Math.floor(Date.now() / 1000);
+    const backup = installation.seedEntry(email, {
+        connectionId: quiet,
+        startedAt: now - 7200,
+        message: 'Nightly backup finished',
+    });
+    const builds = Array.from({ length: 21 }, (_, index) =>
+        installation.seedEntry(email, {
+            connectionId: busy,
+            startedAt: now - 3600 + index,
+            message: `Codex build ${index + 1} passed`,
+        }),
+    );
+    const dialog = page.getByRole('dialog');
+
+    async function latestShown(expected: number[]) {
+        await dialog.getByText('Latest in Inbox').waitFor();
+        const links = dialog.locator('a[href^="/inbox/"]');
+        await page.waitForFunction(
+            (count) => document.querySelectorAll('[role=dialog] a[href^="/inbox/"]').length === count,
+            expected.length,
+        );
+        const hrefs = await links.evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute('href')));
+        assert.deepEqual(
+            hrefs,
+            expected.map((id) => `/inbox/${id}`),
+        );
+    }
+
+    async function closeSheet() {
+        await dialog.getByRole('button', { name: 'Done' }).click();
+        await dialog.waitFor({ state: 'hidden' });
+    }
+
+    await page.reload();
+    await page.waitForSelector('main[data-screen=home]');
+    await page.locator(`[data-connection="${quiet}"]`).click();
+    await latestShown([backup]);
+    await closeSheet();
+
+    await page.goto('/connections');
+    await page.waitForSelector('main[data-screen=connections]');
+    await page.locator(`[data-connection="${quiet}"]`).click();
+    await latestShown([backup]);
+    await closeSheet();
+
+    await page.goto(`/connections/${busy}`);
+    await page.waitForSelector('main[data-screen=connections]');
+    await latestShown([builds[20], builds[19]]);
+    await closeSheet();
+    await page.locator(`[data-connection="${quiet}"]`).click();
+    await latestShown([backup]);
+
+    await context.close();
+});

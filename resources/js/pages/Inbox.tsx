@@ -114,11 +114,7 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
     const [loadingMore, setLoadingMore] = useState(false);
     const [loadMoreFailed, setLoadMoreFailed] = useState(false);
     const wide = useMedia('(min-width: 1024px)');
-    const { open: openConnection, sheet: connectionSheet } = useConnectionSheet(
-        connections,
-        refreshFailed,
-        entries.data,
-    );
+    const { open: openConnection, sheet: connectionSheet } = useConnectionSheet(connections, refreshFailed);
 
     const list = entries.data;
     const now = new Date(checkedAt);

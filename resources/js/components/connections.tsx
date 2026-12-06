@@ -3,14 +3,7 @@ import { Button } from '@ui-sdk/react/button';
 import { DialogClose, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { sameName, type ClientKey } from './clients';
-import {
-    BellIcon,
-    EntryHeadline,
-    NotificationPermissionControl,
-    StatusLine,
-    shortTime,
-    type InboxEntrySummary,
-} from './inbox';
+import { BellIcon, EntryHeadline, NotificationPermissionControl, StatusLine, shortTime } from './inbox';
 import { moveName, useSettled } from './list-motion';
 import { ConfirmAlert, ResponsiveSheet } from './overlays';
 import { useConnectionSpaces } from './spaces';
@@ -385,13 +378,11 @@ function RevokeAlert({
 
 function Detail({
     connection,
-    recentEntries,
     refreshFailed,
     onRevoke,
     onClose,
 }: {
     connection: Connection;
-    recentEntries: InboxEntrySummary[];
     refreshFailed: boolean;
     onRevoke: () => void;
     onClose: () => void;
@@ -402,8 +393,8 @@ function Detail({
     const ended = isEnded(connection);
     const connected = new Date(connection.connectedAt);
     const ends = new Date(connection.endsAt);
-    const latest = recentEntries.filter((entry) => entry.connection.id === connection.id).slice(0, 2);
     const spaces = useConnectionSpaces(connection);
+    const latest = spaces.recent;
     if (spaces.step) return spaces.step;
     return (
         <div className="mx-auto max-w-[420px]">
@@ -555,12 +546,7 @@ function revoke(id: number) {
     );
 }
 
-export function useConnectionSheet(
-    list: Connection[],
-    refreshFailed: boolean,
-    recentEntries: InboxEntrySummary[] = [],
-    initialOpenId: number | null = null,
-) {
+export function useConnectionSheet(list: Connection[], refreshFailed: boolean, initialOpenId: number | null = null) {
     const [openId, setOpenId] = useState<number | null>(initialOpenId);
     const [shownId, setShownId] = useState<number | null>(initialOpenId);
     const [holding, setHolding] = useState(initialOpenId !== null);
@@ -575,7 +561,6 @@ export function useConnectionSheet(
                 <Detail
                     key={shown.id}
                     connection={shown}
-                    recentEntries={recentEntries}
                     refreshFailed={refreshFailed}
                     onRevoke={() => revoke(shown.id)}
                     onClose={() => setOpenId(null)}
