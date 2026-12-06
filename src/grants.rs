@@ -378,11 +378,7 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
 }
 
 async fn owns_connection(owner_id: i64, connection_id: i64) -> laravel::Result<bool> {
-    Connection::query()
-        .use_write_connection()
-        .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
-        .exists()
-        .await
+    crate::agents::exists(owner_id, connection_id).await
 }
 
 async fn lock_open_target(owner_id: i64, connection_id: i64, scope: GrantScope) -> laravel::Result<Option<Change>> {

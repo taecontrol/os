@@ -176,29 +176,10 @@ pub async fn entry(owner_id: i64, entry_id: i64, now: Timestamp) -> laravel::Res
     let catalog = capabilities::catalog().await?;
     let live = live_spaces(owner_id, std::slice::from_ref(&row)).await?;
 
-    Ok(Some(EntryDetail {
-        id: row.id,
-        connection: EntryConnection {
-            id: connection.id,
-            name: connection.name.clone(),
-            client: connection.client.name(),
-            client_key: connection.client.key(),
-            liveness: connection.liveness(now),
-            notifications_allowed: allowed.get(&connection.id).copied().unwrap_or(false),
-        },
-        capability_title: title_of(&catalog, row.capability.as_deref()),
-        capability: row.capability,
-        status: Status::of(row.outcome, row.started_at, now),
-        reason: row.reason,
-        started_at: row.started_at,
-        finished_at: row.finished_at,
-        space: space_of(&live, row.space_id, row.space_name.as_deref()),
-        claims: EntryClaims {
-            purpose: row.claimed_purpose,
-            session: row.claimed_session,
-        },
+    Ok(Some(EntryDetail::from_parts(
+        project_common(row, &connection, &allowed, &catalog, &live, now),
         notification,
-    }))
+    )))
 }
 
 async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp) -> laravel::Result<Vec<EntrySummary>> {
@@ -226,31 +207,93 @@ async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp)
         .filter_map(|row| {
             let connection = connections.get(&row.connection_id)?;
             let notification = summaries.remove(&row.id);
-            Some(EntrySummary {
-                id: row.id,
-                connection: EntryConnection {
-                    id: connection.id,
-                    name: connection.name.clone(),
-                    client: connection.client.name(),
-                    client_key: connection.client.key(),
-                    liveness: connection.liveness(now),
-                    notifications_allowed: allowed.get(&connection.id).copied().unwrap_or(false),
-                },
-                capability_title: title_of(&catalog, row.capability.as_deref()),
-                capability: row.capability,
-                status: Status::of(row.outcome, row.started_at, now),
-                reason: row.reason,
-                started_at: row.started_at,
-                finished_at: row.finished_at,
-                space: space_of(&live, row.space_id, row.space_name.as_deref()),
-                claims: EntryClaims {
-                    purpose: row.claimed_purpose,
-                    session: row.claimed_session,
-                },
+            Some(EntrySummary::from_parts(
+                project_common(row, connection, &allowed, &catalog, &live, now),
                 notification,
-            })
+            ))
         })
         .collect())
+}
+
+struct CommonEntry {
+    id: i64,
+    connection: EntryConnection,
+    capability: Option<String>,
+    capability_title: Option<&'static str>,
+    status: Status,
+    reason: Option<Reason>,
+    started_at: Timestamp,
+    finished_at: Option<Timestamp>,
+    space: Option<EntrySpace>,
+    claims: EntryClaims,
+}
+
+impl EntrySummary {
+    fn from_parts(common: CommonEntry, notification: Option<notifications::Summary>) -> Self {
+        Self {
+            id: common.id,
+            connection: common.connection,
+            capability: common.capability,
+            capability_title: common.capability_title,
+            status: common.status,
+            reason: common.reason,
+            started_at: common.started_at,
+            finished_at: common.finished_at,
+            space: common.space,
+            claims: common.claims,
+            notification,
+        }
+    }
+}
+
+impl EntryDetail {
+    fn from_parts(common: CommonEntry, notification: Option<notifications::Detail>) -> Self {
+        Self {
+            id: common.id,
+            connection: common.connection,
+            capability: common.capability,
+            capability_title: common.capability_title,
+            status: common.status,
+            reason: common.reason,
+            started_at: common.started_at,
+            finished_at: common.finished_at,
+            space: common.space,
+            claims: common.claims,
+            notification,
+        }
+    }
+}
+
+fn project_common(
+    row: AuditEntry,
+    connection: &Connection,
+    allowed: &HashMap<i64, bool>,
+    catalog: &Catalog,
+    live: &HashMap<i64, String>,
+    now: Timestamp,
+) -> CommonEntry {
+    CommonEntry {
+        id: row.id,
+        connection: EntryConnection {
+            id: connection.id,
+            name: connection.name.clone(),
+            client: connection.client.name(),
+            client_key: connection.client.key(),
+            liveness: connection.liveness(now),
+            notifications_allowed: allowed.get(&connection.id).copied().unwrap_or(false),
+        },
+        capability_title: title_of(catalog, row.capability.as_deref()),
+        capability: row.capability,
+        status: Status::of(row.outcome, row.started_at, now),
+        reason: row.reason,
+        started_at: row.started_at,
+        finished_at: row.finished_at,
+        space: space_of(live, row.space_id, row.space_name.as_deref()),
+        claims: EntryClaims {
+            purpose: row.claimed_purpose,
+            session: row.claimed_session,
+        },
+    }
 }
 
 async fn live_spaces(owner_id: i64, rows: &[AuditEntry]) -> laravel::Result<HashMap<i64, String>> {

@@ -163,6 +163,30 @@ pub async fn revoke(owner_id: i64, connection_id: i64) -> laravel::Result<bool> 
     owned.use_write_connection().exists().await
 }
 
+pub async fn exists(owner_id: i64, connection_id: i64) -> laravel::Result<bool> {
+    Connection::query()
+        .use_write_connection()
+        .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
+        .exists()
+        .await
+}
+
+pub async fn active_names(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<String>> {
+    let connections = Connection::query()
+        .use_write_connection()
+        .filter(Connection::user_id.eq(owner_id))
+        .order_by(Connection::created_at.desc())
+        .order_by(Connection::id.desc())
+        .get()
+        .await?;
+
+    Ok(connections
+        .into_iter()
+        .filter(|connection| connection.liveness(now) == Liveness::Active)
+        .map(|connection| connection.name)
+        .collect())
+}
+
 pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<ConnectionRow>> {
     let connections = Connection::query()
         .use_write_connection()
