@@ -376,3 +376,94 @@ void test('rapid grant toggles, dropped responses, fresh connection reads, inlin
 
     await context.close();
 });
+
+void test('input focus rings stay rounded, unbroken, and visible in forced colors and dark mode', async () => {
+    const guest = await browser.newContext({ baseURL: plain.url, viewport: { width: 390, height: 844 } });
+    const loginPage = await guest.newPage();
+    await loginPage.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' });
+    await loginPage.goto('/login');
+    await loginPage.waitForSelector('main[data-screen=login]');
+    await loginPage.locator('input[name=email]').focus();
+    const loginEmailFocus = await loginPage.evaluate(() => {
+        const emailField = document.querySelector('input[name=email]')?.closest('[data-slot=field]');
+        const passwordField = document.querySelector('input[name=password]')?.closest('[data-slot=field]');
+        if (!emailField || !passwordField) return null;
+        const ring = getComputedStyle(emailField, '::after');
+        const nextDivider = getComputedStyle(passwordField, '::before');
+        return {
+            topLeft: ring.borderTopLeftRadius,
+            topRight: ring.borderTopRightRadius,
+            outlineStyle: ring.outlineStyle,
+            outlineWidth: ring.outlineWidth,
+            zIndex: ring.zIndex,
+            nextDividerDisplay: nextDivider.display,
+        };
+    });
+    assert.deepEqual(loginEmailFocus, {
+        topLeft: '10px',
+        topRight: '10px',
+        outlineStyle: 'solid',
+        outlineWidth: '2px',
+        zIndex: '10',
+        nextDividerDisplay: 'none',
+    });
+
+    await loginPage.locator('input[name=password]').focus();
+    const loginPasswordFocus = await loginPage.evaluate(() => {
+        const passwordField = document.querySelector('input[name=password]')?.closest('[data-slot=field]');
+        if (!passwordField) return null;
+        const ring = getComputedStyle(passwordField, '::after');
+        const divider = getComputedStyle(passwordField, '::before');
+        return {
+            bottomLeft: ring.borderBottomLeftRadius,
+            bottomRight: ring.borderBottomRightRadius,
+            outlineStyle: ring.outlineStyle,
+            dividerDisplay: divider.display,
+        };
+    });
+    assert.deepEqual(loginPasswordFocus, {
+        bottomLeft: '10px',
+        bottomRight: '10px',
+        outlineStyle: 'solid',
+        dividerDisplay: 'none',
+    });
+    await guest.close();
+
+    const email = 'spaces-focus@example.com';
+    const { context, page } = await plain.signedInPage(browser, email, 'Ada Lovelace');
+    await page.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' });
+    await page.goto('/spaces');
+    await page.getByRole('button', { name: 'New Space' }).click();
+    const sheet = page.getByRole('dialog');
+    const nameInput = sheet.getByPlaceholder('Personal, Work…');
+    await nameInput.waitFor();
+    await sheet.getByRole('button', { name: 'Create Space' }).click();
+    await sheet.getByText('Enter a name for this Space.').waitFor();
+    await sheet.getByRole('button', { name: 'Create Space' }).focus();
+    await page.keyboard.press('Shift+Tab');
+    const forcedOutline = await nameInput.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+            focused: document.activeElement === element,
+            outlineStyle: style.outlineStyle,
+            outlineWidth: style.outlineWidth,
+        };
+    });
+    assert.deepEqual(forcedOutline, {
+        focused: true,
+        outlineStyle: 'solid',
+        outlineWidth: '2px',
+    });
+
+    await page.emulateMedia({ forcedColors: 'none', colorScheme: 'dark' });
+    const darkInvalidRing = await nameInput.evaluate((element) => getComputedStyle(element).boxShadow);
+    await sheet.getByRole('button', { name: 'Cancel' }).click();
+    await sheet.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'New Space' }).click();
+    await nameInput.waitFor();
+    await nameInput.focus();
+    const darkValidRing = await nameInput.evaluate((element) => getComputedStyle(element).boxShadow);
+    assert.notEqual(darkInvalidRing, darkValidRing);
+
+    await context.close();
+});
