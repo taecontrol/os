@@ -150,6 +150,7 @@ impl Attempt for ReadNotes {
             return Finished::Failed(Failure::InvalidInput);
         };
         let within = ProbeNote::query()
+            .use_write_connection()
             .filter(ProbeNote::user_id.eq(admission.user_id) & ProbeNote::space_id.is_in(admission.space_ids()));
 
         let total = within.count().await;

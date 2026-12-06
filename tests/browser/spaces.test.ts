@@ -41,7 +41,10 @@ async function signedInPage(
 
 async function shot(page: Page, name: string) {
     const folder = process.env.OS_BROWSER_SHOTS;
-    if (folder) await page.screenshot({ path: join(folder, `${name}.png`) });
+    if (folder) {
+        await page.waitForTimeout(260);
+        await page.screenshot({ path: join(folder, `${name}.png`) });
+    }
 }
 
 async function until(check: () => boolean) {
@@ -57,11 +60,7 @@ void test('users create, rename, and delete Spaces, and duplicate names are refu
     const { context, page } = await signedInPage(installation, email, 'Ana Ruiz');
 
     await page.getByText('No Spaces yet').waitFor();
-    await page.getByRole('link', { name: /All Spaces/ }).click();
-    await page.waitForSelector('main[data-screen=spaces]');
-    await page.getByText('Separate what your agents can reach. New Spaces start closed.').waitFor();
-    await shot(page, 'spaces-empty');
-
+    await page.getByText('New Spaces start closed until you grant access.').waitFor();
     await page.getByRole('button', { name: 'New Space' }).click();
     const sheet = page.getByRole('dialog');
     await sheet.getByRole('heading', { name: 'New Space' }).waitFor();
@@ -70,6 +69,8 @@ void test('users create, rename, and delete Spaces, and duplicate names are refu
     await page.waitForURL(/\/spaces\/\d+$/);
     await page.getByRole('dialog').getByRole('heading', { name: 'Mamasan' }).waitFor();
     await page.getByRole('dialog').getByText('No connections').waitFor();
+    const renameBox = await page.getByRole('dialog').getByRole('button', { name: 'Rename' }).boundingBox();
+    assert.ok(renameBox && renameBox.height >= 44, `Rename height was ${renameBox?.height}`);
     await shot(page, 'space-detail-new');
     await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
@@ -110,7 +111,12 @@ void test('users create, rename, and delete Spaces, and duplicate names are refu
     await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
     await page.waitForURL(/\/spaces$/);
     await page.getByText('No Spaces yet').waitFor();
+    await shot(page, 'spaces-empty');
     assert.deepEqual(installation.spaceNames(email), []);
+
+    await page.goBack();
+    await page.waitForTimeout(400);
+    assert.equal(await page.getByRole('dialog').count(), 0);
 
     await context.close();
 });
@@ -270,6 +276,110 @@ void test('an OS without Space modules keeps Space CRUD and hides Space access',
     await page.getByRole('dialog').getByText('Send you notifications').waitFor();
     await page.waitForLoadState('networkidle');
     assert.equal(await page.getByRole('dialog').getByText('Space access').count(), 0);
+
+    await context.close();
+});
+
+void test('rapid grant toggles, dropped responses, fresh connection reads, inline create, and paused modules recover cleanly', async () => {
+    const email = 'spaces-recovery@example.com';
+    const { context, page } = await signedInPage(installation, email, 'Ana Ruiz');
+    const claude = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
+
+    await page.reload();
+    await page.locator(`[data-connection="${claude}"]`).click();
+    const sheet = page.getByRole('dialog');
+    await sheet.getByRole('button', { name: 'Create a Space' }).click();
+    await sheet.getByRole('heading', { name: 'New Space' }).waitFor();
+    await sheet.getByPlaceholder('Personal, Work…').fill('Mamasan');
+    await sheet.getByRole('button', { name: 'Create Space' }).click();
+    await sheet.getByRole('heading', { name: 'Mamasan' }).waitFor();
+
+    const writeSwitch = sheet.getByRole('switch', { name: 'Write notes in Mamasan for Claude on iPhone' });
+    const readSwitch = sheet.getByRole('switch', { name: 'Read notes in Mamasan for Claude on iPhone' });
+    await writeSwitch.click();
+    await readSwitch.click();
+    const mamasanId = Number(
+        installation.spaceNames(email).length > 0
+            ? await page.evaluate(async (cid) => {
+                  const res = await fetch(`/connections/${cid}/spaces`, { headers: { Accept: 'application/json' } });
+                  const data = (await res.json()) as { spaces: { id: number }[] };
+                  return data.spaces[0].id;
+              }, claude)
+            : 0,
+    );
+    await until(() => {
+        const grants = installation.spaceGrants(claude, mamasanId);
+        return grants.includes('probe.write') && grants.includes('probe.read');
+    });
+
+    await page.route(`**/connections/${claude}/spaces/${mamasanId}/grants/probe.write`, async (route) => {
+        if (route.request().method() === 'DELETE') {
+            await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        await route.continue();
+    });
+    await writeSwitch.click();
+    await readSwitch.click();
+    await until(() => installation.spaceGrants(claude, mamasanId).length === 0);
+    await page.unroute(`**/connections/${claude}/spaces/${mamasanId}/grants/probe.write`);
+
+    let droppedOnce = false;
+    await page.route(`**/connections/${claude}/spaces/${mamasanId}/grants/probe.write`, async (route) => {
+        if (!droppedOnce && route.request().method() === 'PUT') {
+            droppedOnce = true;
+            await route.fetch();
+            await route.abort('failed');
+            return;
+        }
+        await route.continue();
+    });
+    await writeSwitch.click();
+    await until(() => installation.spaceGrants(claude, mamasanId).includes('probe.write'));
+    await sheet.getByRole('switch', { name: 'Write notes in Mamasan for Claude on iPhone', checked: true }).waitFor();
+    await page.unroute(`**/connections/${claude}/spaces/${mamasanId}/grants/probe.write`);
+
+    await sheet.getByRole('button', { name: 'Done' }).click();
+    await sheet.getByRole('button', { name: /Mamasan.*Write notes/ }).waitFor();
+    await sheet.getByRole('button', { name: 'Done' }).click();
+    await sheet.waitFor({ state: 'hidden' });
+
+    await page.locator(`[data-connection="${claude}"]`).click();
+    await sheet.getByText('1 of 1').waitFor();
+    await sheet.getByRole('button', { name: 'Done' }).click();
+    await sheet.waitFor({ state: 'hidden' });
+
+    let failOnce = true;
+    await page.route(`**/connections/${claude}/spaces`, async (route) => {
+        if (failOnce) {
+            failOnce = false;
+            await route.abort('failed');
+            return;
+        }
+        await route.continue();
+    });
+    await page.locator(`[data-connection="${claude}"]`).click();
+    const tryAgain = sheet.getByRole('button', { name: 'Try again' });
+    await tryAgain.waitFor();
+    const retryBox = await tryAgain.boundingBox();
+    assert.ok(retryBox && retryBox.height >= 44, `Try again height was ${retryBox?.height}`);
+    await tryAgain.click();
+    await sheet.getByText('1 of 1').waitFor();
+    await page.unroute(`**/connections/${claude}/spaces`);
+    await sheet.getByRole('button', { name: 'Done' }).click();
+    await sheet.waitFor({ state: 'hidden' });
+
+    installation.setModule('probe', false);
+    try {
+        await page.reload();
+        await page.getByText('1 Space · paused').waitFor();
+        await page.goto('/spaces');
+        await page.getByRole('button', { name: /^Mamasan/ }).click();
+        await sheet.getByText('Turned off on this OS').waitFor();
+        assert.equal(await sheet.getByRole('button', { name: 'Give a connection access' }).count(), 0);
+        await shot(page, 'space-paused');
+    } finally {
+        installation.setModule('probe', true);
+    }
 
     await context.close();
 });

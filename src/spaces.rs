@@ -132,13 +132,24 @@ pub async fn rename(owner_id: i64, id: i64, name: &SpaceName) -> laravel::Result
         return Ok(Saved::Duplicate(other.name));
     }
 
-    update!(Space::query().filter(Space::id.eq(space.id) & Space::user_id.eq(owner_id)) {
+    match update!(Space::query().filter(Space::id.eq(space.id) & Space::user_id.eq(owner_id)) {
         name: name.as_str(),
         name_key: name.key(),
     })
-    .await?;
+    .await
+    {
+        Ok(_) => Ok(find(owner_id, id).await?.map_or(Saved::Missing, Saved::Saved)),
+        Err(error) => match named(owner_id, name).await? {
+            Some(other) if other.id != space.id => Ok(Saved::Duplicate(other.name)),
+            _ if is_unique_violation(&error) => Ok(Saved::Duplicate(name.as_str().to_owned())),
+            _ => Err(error),
+        },
+    }
+}
 
-    Ok(find(owner_id, id).await?.map_or(Saved::Missing, Saved::Saved))
+fn is_unique_violation(error: &laravel::Error) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("unique constraint") || text.contains("duplicate key") || text.contains("23505")
 }
 
 pub async fn delete(owner_id: i64, id: i64) -> laravel::Result<bool> {
@@ -208,12 +219,14 @@ pub async fn capabilities() -> laravel::Result<Vec<SpaceCapability>> {
 pub struct Summary {
     pub total: usize,
     pub open: usize,
+    pub paused: bool,
 }
 
 pub async fn summary(owner_id: i64, connections: &[ConnectionRow]) -> laravel::Result<Summary> {
     let spaces = list(owner_id).await?;
-    let on: HashSet<&str> = capabilities()
-        .await?
+    let space_capabilities = capabilities().await?;
+    let paused = !space_capabilities.is_empty() && space_capabilities.iter().all(|capability| !capability.on);
+    let on: HashSet<&str> = space_capabilities
         .into_iter()
         .filter(|capability| capability.on)
         .map(|capability| capability.key)
@@ -233,6 +246,7 @@ pub async fn summary(owner_id: i64, connections: &[ConnectionRow]) -> laravel::R
     Ok(Summary {
         total: spaces.len(),
         open: spaces.iter().filter(|space| open.contains(&space.id)).count(),
+        paused,
     })
 }
 

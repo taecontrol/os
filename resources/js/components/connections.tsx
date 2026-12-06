@@ -27,7 +27,7 @@ import {
     type InboxEntrySummary,
 } from './inbox';
 import { moveName, useMedia, useSettled } from './list-motion';
-import { prefetchSpaceAccess, useConnectionSpaces } from './spaces';
+import { useConnectionSpaces } from './spaces';
 import {
     ChevronRightIcon,
     ClientTile,
@@ -311,8 +311,6 @@ export function ConnectionRow({
     return (
         <Button
             onClick={onOpen}
-            onPointerDown={() => prefetchSpaceAccess(connection.id)}
-            onFocus={() => prefetchSpaceAccess(connection.id)}
             data-connection={connection.id}
             data-move=""
             style={moveName(`row-${connection.id}`)}

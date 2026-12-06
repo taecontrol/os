@@ -8,12 +8,13 @@ import {
     AlertDialogTitle,
 } from '@ui-sdk/react/alert-dialog';
 import { Button } from '@ui-sdk/react/button';
-import { DialogClose, DialogTitle } from '@ui-sdk/react/dialog';
+import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input } from '@ui-sdk/react/input';
 import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ClientKey } from './clients';
+import { useMedia } from './list-motion';
 import {
     ChevronLeftIcon,
     ChevronRightIcon,
@@ -21,7 +22,6 @@ import {
     LockIcon,
     Notice,
     PlusIcon,
-    ScreenLink,
     Spinner,
     card,
     focusRing,
@@ -69,12 +69,23 @@ export interface Holder {
 export interface SpacesSummary {
     total: number;
     open: number;
+    paused: boolean;
 }
 
 export const nameLimit = 64;
 const counterFrom = 48;
 const couldNotSave = 'Couldn’t save this change. Try again.';
 const pausedNote = 'Spaces are paused on this OS. Your Spaces and permissions are kept.';
+
+class MissingSpaceError extends Error {
+    constructor() {
+        super('This Space was deleted.');
+    }
+}
+
+export function isMissingSpaceError(error: unknown) {
+    return error instanceof MissingSpaceError;
+}
 
 export function hasEnded(liveness: Status) {
     return liveness === 'revoked' || liveness === 'ended';
@@ -120,26 +131,139 @@ export function allPaused(capabilities: SpaceCapability[]) {
     return capabilities.length > 0 && capabilities.every((capability) => !capability.on);
 }
 
-export function visit(method: 'post' | 'put' | 'delete', url: string, data: Record<string, string> = {}) {
-    return new Promise<void>((resolve, reject) => {
-        const options = {
-            preserveScroll: true,
-            preserveState: true,
+function xsrfToken() {
+    const cookie = document.cookie.split('; ').find((entry) => entry.startsWith('XSRF-TOKEN='));
+    return cookie ? decodeURIComponent(cookie.slice('XSRF-TOKEN='.length)) : '';
+}
+
+type JsonOutcome<T = unknown> =
+    | { kind: 'ok'; data: T | null }
+    | { kind: 'missing' }
+    | { kind: 'paused' }
+    | { kind: 'validation'; message: string }
+    | { kind: 'auth' }
+    | { kind: 'ambiguous' };
+
+function firstValidationMessage(payload: unknown): string {
+    if (typeof payload !== 'object' || payload === null) return couldNotSave;
+    const record = payload as { errors?: Record<string, unknown>; message?: unknown };
+    const errors = record.errors;
+    if (errors && typeof errors === 'object') {
+        for (const key of ['name', 'mode']) {
+            const value = errors[key];
+            if (typeof value === 'string' && value) return value;
+            if (Array.isArray(value) && typeof value[0] === 'string' && value[0]) return value[0];
+        }
+    }
+    if (typeof record.message === 'string' && record.message) return record.message;
+    return couldNotSave;
+}
+
+async function sendJson<T = unknown>(
+    method: 'POST' | 'PUT' | 'DELETE',
+    url: string,
+    body?: Record<string, string>,
+): Promise<JsonOutcome<T>> {
+    try {
+        const response = await fetch(url, {
+            method,
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-XSRF-TOKEN': xsrfToken(),
+            },
+            body: body ? JSON.stringify(body) : undefined,
+        });
+        if (response.status === 401 || response.status === 419) return { kind: 'auth' };
+        if (response.status === 404) return { kind: 'missing' };
+        if (response.status === 409) return { kind: 'paused' };
+        if (response.status === 422) {
+            const payload: unknown = await response.json().catch(() => null);
+            return { kind: 'validation', message: firstValidationMessage(payload) };
+        }
+        if (response.ok) {
+            if (response.status === 204) return { kind: 'ok', data: null };
+            const data = (await response.json().catch(() => null)) as T | null;
+            return { kind: 'ok', data };
+        }
+        return { kind: 'ambiguous' };
+    } catch {
+        return { kind: 'ambiguous' };
+    }
+}
+
+export function reloadPageProps(only?: string[]) {
+    return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const done = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            resolve(ok);
+        };
+        router.reload({
+            ...(only ? { only } : {}),
             onSuccess: () => {
                 router.flushAll();
-                resolve();
+                done(true);
             },
-            onError: (errors: Record<string, string>) => reject(new Error(errors.name ?? errors.mode ?? couldNotSave)),
+            onCancel: () => done(false),
             onHttpException: (response: { status: number }) => {
                 if (response.status === 401 || response.status === 419) return true;
-                reject(new Error(couldNotSave));
+                done(false);
                 return false;
             },
             onNetworkError: () => {
-                reject(new Error(couldNotSave));
+                done(false);
                 return false;
             },
-            onFinish: () => resolve(),
+        });
+    });
+}
+
+export function visit(
+    method: 'post' | 'put' | 'delete',
+    url: string,
+    data: Record<string, string> = {},
+    extra: { replace?: boolean } = {},
+) {
+    return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const ok = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+        };
+        const fail = (error: Error) => {
+            if (settled) return;
+            settled = true;
+            reject(error);
+        };
+        const options = {
+            preserveScroll: true,
+            preserveState: true,
+            replace: extra.replace,
+            onSuccess: () => {
+                router.flushAll();
+                ok();
+            },
+            onError: (errors: Record<string, string>) => fail(new Error(errors.name ?? errors.mode ?? couldNotSave)),
+            onHttpException: (response: { status: number }) => {
+                if (response.status === 401 || response.status === 419) return true;
+                if (response.status === 404) {
+                    fail(new MissingSpaceError());
+                    return false;
+                }
+                fail(new Error(couldNotSave));
+                return false;
+            },
+            onNetworkError: () => {
+                fail(new Error(couldNotSave));
+                return false;
+            },
+            onCancel: () => fail(new Error(couldNotSave)),
         };
         if (method === 'delete') router.delete(url, options);
         else if (method === 'put') router.put(url, data, options);
@@ -149,6 +273,42 @@ export function visit(method: 'post' | 'put' | 'delete', url: string, data: Reco
 
 function messageOf(error: unknown) {
     return error instanceof Error ? error.message : couldNotSave;
+}
+
+export function SpaceSheet({
+    open,
+    onOpenChange,
+    onClosed,
+    children,
+}: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    onClosed?: () => void;
+    children: ReactNode;
+}) {
+    const centered = useMedia('(min-width: 768px), (prefers-reduced-motion: reduce)');
+    return (
+        <Dialog
+            open={open}
+            presentation={centered ? 'dialog' : 'sheet'}
+            onOpenChange={onOpenChange}
+            onOpenChangeComplete={(next) => !next && onClosed?.()}
+        >
+            <DialogBackdrop data-fade={centered ? '' : undefined} className="fixed inset-0 bg-black/30" />
+            <DialogContent
+                initialFocus="content"
+                className="flex max-h-[calc(100dvh-24px)] flex-col bg-neutral-50 outline-none data-[presentation=dialog]:fixed data-[presentation=dialog]:top-1/2 data-[presentation=dialog]:left-1/2 data-[presentation=dialog]:w-[min(424px,calc(100vw-24px))] data-[presentation=dialog]:-translate-x-1/2 data-[presentation=dialog]:-translate-y-1/2 data-[presentation=dialog]:rounded-[18px] data-[presentation=dialog]:pt-2 data-[presentation=dialog]:pb-4 data-[presentation=dialog]:ring-1 data-[presentation=dialog]:ring-black/[0.08] data-[presentation=sheet]:w-full data-[presentation=sheet]:rounded-t-[16px] data-[presentation=sheet]:pt-2 data-[presentation=sheet]:pb-[calc(var(--safe-bottom)+16px)] dark:bg-neutral-900 dark:data-[presentation=dialog]:ring-white/[0.08]"
+            >
+                {centered ? null : (
+                    <div
+                        aria-hidden="true"
+                        className="mx-auto h-1 w-9 rounded-full bg-neutral-300 dark:bg-neutral-700"
+                    />
+                )}
+                <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">{children}</div>
+            </DialogContent>
+        </Dialog>
+    );
 }
 
 export function SheetLabel({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
@@ -208,11 +368,20 @@ function EmptyRow({ children }: { children: ReactNode }) {
     );
 }
 
-function DangerButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+function DangerButton({
+    onClick,
+    disabled,
+    children,
+}: {
+    onClick: () => void;
+    disabled?: boolean;
+    children: ReactNode;
+}) {
     return (
         <Button
             onClick={onClick}
-            className={`mt-4 h-11 w-full rounded-[10px] bg-white text-[16px] font-medium text-danger ring-1 ring-black/[0.07] transition-colors duration-150 hover:bg-neutral-50 active:bg-neutral-100 dark:bg-neutral-950/60 dark:text-danger-dark dark:ring-white/[0.07] dark:hover:bg-neutral-950 ${focusRing}`}
+            disabled={disabled}
+            className={`mt-4 h-11 w-full rounded-[10px] bg-white text-[16px] font-medium text-danger ring-1 ring-black/[0.07] transition-colors duration-150 hover:bg-neutral-50 active:bg-neutral-100 disabled:opacity-50 dark:bg-neutral-950/60 dark:text-danger-dark dark:ring-white/[0.07] dark:hover:bg-neutral-950 ${focusRing}`}
         >
             {children}
         </Button>
@@ -224,6 +393,15 @@ function Problem({ message }: { message: string | null }) {
     return (
         <div className="mt-3 animate-note-in">
             <Notice announce>{message}</Notice>
+        </div>
+    );
+}
+
+function PausedCard() {
+    return (
+        <div className={`px-4 py-3 ${card} dark:bg-neutral-950/60`}>
+            <p className="text-[15px] leading-[20px] font-medium">Turned off on this OS</p>
+            <p className={`mt-0.5 text-[13px] leading-[18px] ${muted}`}>{pausedNote}</p>
         </div>
     );
 }
@@ -257,7 +435,7 @@ export function ToggleRow({
                 disabled={disabled}
                 aria-disabled={busy || undefined}
                 onCheckedChange={(next) => {
-                    if (!busy) onChange(next);
+                    if (!busy && !disabled) onChange(next);
                 }}
                 aria-label={label}
                 className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md aria-disabled:cursor-wait disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
@@ -270,6 +448,8 @@ export function ToggleRow({
     );
 }
 
+type SyncState = 'idle' | 'confirming' | 'unconfirmed';
+
 export function PairEditor({
     space,
     connection,
@@ -278,8 +458,8 @@ export function PairEditor({
     context,
     backLabel,
     focus,
-    apply,
-    onRemove,
+    onSynced,
+    onMissing,
     onBack,
 }: {
     space: SpaceListing;
@@ -289,35 +469,132 @@ export function PairEditor({
     context: 'space' | 'connection';
     backLabel: string;
     focus: boolean;
-    apply: (capability: string, on: boolean) => Promise<void>;
-    onRemove: () => Promise<void>;
+    onSynced: () => Promise<boolean>;
+    onMissing: () => void;
     onBack: () => void;
 }) {
     const [pending, setPending] = useState<Record<string, boolean>>({});
+    const [sync, setSync] = useState<SyncState>('idle');
     const [problem, setProblem] = useState<string | null>(null);
     const [removing, setRemoving] = useState(false);
+    const queue = useRef<Promise<void>>(Promise.resolve());
+    const mounted = useRef(true);
     const ended = hasEnded(connection.liveness);
+    const paused = allPaused(capabilities);
+    const path = `/connections/${connection.id}/spaces/${space.id}`;
+
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+        };
+    }, []);
+
+    async function reconcile(): Promise<boolean> {
+        if (!mounted.current) return false;
+        setSync('confirming');
+        const ok = await onSynced();
+        if (!mounted.current) return false;
+        if (ok) {
+            setPending({});
+            setSync('idle');
+            return true;
+        }
+        setSync('unconfirmed');
+        return false;
+    }
 
     function change(capability: string, on: boolean) {
+        if (sync !== 'idle' || removing || ended) return;
         setProblem(null);
         setPending((current) => ({ ...current, [capability]: on }));
-        apply(capability, on)
-            .catch((error: unknown) => setProblem(messageOf(error)))
-            .finally(() =>
+
+        queue.current = queue.current.then(async () => {
+            if (!mounted.current) return;
+            const outcome = await sendJson(
+                on ? 'PUT' : 'DELETE',
+                `${path}/grants/${capability}`,
+                on ? { mode: 'allow' } : undefined,
+            );
+            if (!mounted.current) return;
+            if (outcome.kind === 'auth') {
+                window.location.reload();
+                return;
+            }
+            if (outcome.kind === 'missing') {
+                onMissing();
+                return;
+            }
+            if (outcome.kind === 'paused') {
+                router.flushAll();
+                await reconcile();
+                return;
+            }
+            if (outcome.kind === 'validation') {
+                setProblem(outcome.message);
                 setPending((current) => {
                     const next = { ...current };
                     delete next[capability];
                     return next;
-                }),
-            );
+                });
+                return;
+            }
+            if (outcome.kind === 'ok') {
+                router.flushAll();
+                const ok = await onSynced();
+                if (!mounted.current) return;
+                if (ok) {
+                    setPending((current) => {
+                        const next = { ...current };
+                        delete next[capability];
+                        return next;
+                    });
+                } else {
+                    setSync('unconfirmed');
+                }
+                return;
+            }
+            await reconcile();
+        });
     }
 
     function remove() {
+        if (sync !== 'idle' || removing || ended) return;
         setProblem(null);
         setRemoving(true);
-        onRemove()
-            .catch((error: unknown) => setProblem(messageOf(error)))
-            .finally(() => setRemoving(false));
+
+        queue.current = queue.current.then(async () => {
+            if (!mounted.current) return;
+            const outcome = await sendJson('DELETE', path);
+            if (!mounted.current) return;
+            setRemoving(false);
+            if (outcome.kind === 'auth') {
+                window.location.reload();
+                return;
+            }
+            if (outcome.kind === 'missing') {
+                onMissing();
+                return;
+            }
+            if (outcome.kind === 'paused') {
+                router.flushAll();
+                await reconcile();
+                return;
+            }
+            if (outcome.kind === 'validation') {
+                setProblem(outcome.message);
+                return;
+            }
+            if (outcome.kind === 'ok') {
+                router.flushAll();
+                const ok = await onSynced();
+                if (!mounted.current) return;
+                if (ok) onBack();
+                else setSync('unconfirmed');
+                return;
+            }
+            await reconcile();
+        });
     }
 
     return (
@@ -348,25 +625,52 @@ export function PairEditor({
                 </div>
             ) : null}
             <SheetLabel>Permissions</SheetLabel>
-            <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
-                {capabilities.map((capability) => (
-                    <ToggleRow
-                        key={capability.key}
-                        title={capability.title}
-                        label={`${capability.title} in ${space.name} for ${connection.name}`}
-                        checked={pending[capability.key] ?? granted.includes(capability.key)}
-                        busy={capability.key in pending}
-                        disabled={ended || removing}
-                        note={capability.on ? undefined : 'Turned off on this OS'}
-                        onChange={(on) => change(capability.key, on)}
-                    />
-                ))}
-            </div>
-            <Problem message={problem} />
-            {granted.length > 0 && !ended ? (
-                <DangerButton onClick={remove}>{removing ? 'Removing…' : 'Remove access'}</DangerButton>
+            {paused ? (
+                <PausedCard />
+            ) : (
+                <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
+                    {capabilities.map((capability) => (
+                        <ToggleRow
+                            key={capability.key}
+                            title={capability.title}
+                            label={`${capability.title} in ${space.name} for ${connection.name}`}
+                            checked={pending[capability.key] ?? granted.includes(capability.key)}
+                            busy={capability.key in pending || sync === 'confirming'}
+                            disabled={ended || removing || !capability.on || sync !== 'idle'}
+                            note={
+                                sync === 'unconfirmed'
+                                    ? 'Status unknown'
+                                    : capability.on
+                                      ? undefined
+                                      : 'Turned off on this OS'
+                            }
+                            onChange={(on) => change(capability.key, on)}
+                        />
+                    ))}
+                </div>
+            )}
+            {sync === 'unconfirmed' ? (
+                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-[10px] bg-[oklch(0.97_0.035_85)] px-3 py-2.5 text-[14px] leading-[19px] text-[oklch(0.4_0.08_70)] dark:bg-[oklch(0.25_0.04_80)] dark:text-[oklch(0.88_0.08_85)]">
+                    <p role="alert" className="min-w-0 flex-1 text-pretty">
+                        Couldn’t confirm whether this changed. Check again when OS is reachable.
+                    </p>
+                    <Button
+                        onClick={() => void reconcile()}
+                        className={`min-h-11 rounded-lg bg-black/[0.07] px-3.5 text-[14px] font-semibold hover:bg-black/[0.12] dark:bg-white/[0.12] dark:hover:bg-white/[0.18] ${focusRing}`}
+                    >
+                        Check again
+                    </Button>
+                </div>
             ) : null}
-            <DialogClose className={`${quietButton} mt-2`}>Done</DialogClose>
+            <Problem message={problem} />
+            {granted.length > 0 && !ended && !paused && sync === 'idle' ? (
+                <DangerButton onClick={remove} disabled={removing}>
+                    {removing ? 'Removing…' : 'Remove access'}
+                </DangerButton>
+            ) : null}
+            <Button type="button" onClick={onBack} className={`${quietButton} mt-2`}>
+                Done
+            </Button>
         </div>
     );
 }
@@ -508,11 +812,15 @@ export function SpaceDetail({
     grants,
     capabilities,
     connections,
+    onMissing,
+    onDeleted,
 }: {
     space: SpaceListing;
     grants: SpaceGrantRow[];
     capabilities: SpaceCapability[];
     connections: Holder[];
+    onMissing: () => void;
+    onDeleted: () => void;
 }) {
     const [step, setStep] = useState<SpaceStep>({ kind: 'detail' });
     const [moved, setMoved] = useState(false);
@@ -526,6 +834,7 @@ export function SpaceDetail({
     const candidates = connections.filter(
         (connection) => !hasEnded(connection.liveness) && !holders.some((holder) => holder.id === connection.id),
     );
+    const paused = allPaused(capabilities);
 
     if (step.kind === 'rename') {
         return (
@@ -536,13 +845,24 @@ export function SpaceDetail({
                 submitLabel="Save"
                 backLabel={space.name}
                 focus
-                onSubmit={(name) => visit('put', `/spaces/${space.id}`, { name }).then(() => go({ kind: 'detail' }))}
+                onSubmit={(name) =>
+                    visit('put', `/spaces/${space.id}`, { name }).then(
+                        () => go({ kind: 'detail' }),
+                        (error: unknown) => {
+                            if (isMissingSpaceError(error)) {
+                                onMissing();
+                                return;
+                            }
+                            throw error;
+                        },
+                    )
+                }
                 onCancel={() => go({ kind: 'detail' })}
             />
         );
     }
 
-    if (step.kind === 'pick') {
+    if (step.kind === 'pick' && !paused) {
         return (
             <div className="mx-auto max-w-[420px]">
                 <BackRow label={space.name} onBack={() => go({ kind: 'detail' })} />
@@ -570,7 +890,9 @@ export function SpaceDetail({
                     ))}
                 </div>
                 <p className={`mt-1.5 px-1 text-[13px] leading-[18px] ${muted}`}>Ended connections aren’t shown.</p>
-                <DialogClose className={`${quietButton} mt-4`}>Done</DialogClose>
+                <Button type="button" onClick={() => go({ kind: 'detail' })} className={`${quietButton} mt-4`}>
+                    Cancel
+                </Button>
             </div>
         );
     }
@@ -587,18 +909,8 @@ export function SpaceDetail({
                     context="space"
                     backLabel={space.name}
                     focus
-                    apply={(capability, on) =>
-                        visit(
-                            on ? 'put' : 'delete',
-                            `/connections/${connection.id}/spaces/${space.id}/grants/${capability}`,
-                            on ? { mode: 'allow' } : {},
-                        )
-                    }
-                    onRemove={() =>
-                        visit('delete', `/connections/${connection.id}/spaces/${space.id}`).then(() =>
-                            go({ kind: 'detail' }),
-                        )
-                    }
+                    onSynced={() => reloadPageProps(['spaces', 'grants', 'capabilities', 'connections', 'checkedAt'])}
+                    onMissing={onMissing}
                     onBack={() => go({ kind: 'detail' })}
                 />
             );
@@ -616,47 +928,52 @@ export function SpaceDetail({
                 </StepHeading>
                 <Button
                     onClick={() => go({ kind: 'rename' })}
-                    className={`flex h-9 shrink-0 items-center rounded-full bg-neutral-200/80 px-3.5 text-[15px] font-medium text-neutral-900 hover:bg-neutral-200 active:bg-neutral-300 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700 ${focusRing}`}
+                    className={`-my-1.5 -mr-1.5 flex min-h-11 shrink-0 items-center rounded-full px-1.5 ${focusRing}`}
                 >
-                    Rename
+                    <span className="flex h-8 items-center rounded-full bg-neutral-200/80 px-3.5 text-[14px] font-medium text-neutral-900 hover:bg-neutral-200 active:bg-neutral-300 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700">
+                        Rename
+                    </span>
                 </Button>
             </div>
-            {allPaused(capabilities) ? (
-                <div className="mt-4">
-                    <Notice tone="quiet">{pausedNote}</Notice>
-                </div>
-            ) : null}
             {capabilities.length > 0 ? (
                 <>
                     <SheetLabel>Who has access</SheetLabel>
-                    <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
-                        {holders.length === 0 ? <EmptyRow>No connections</EmptyRow> : null}
-                        {holders.map((holder) => (
-                            <Button
-                                key={holder.id}
-                                onClick={() => go({ kind: 'pair', connectionId: holder.id })}
-                                className={`${groupRowButton} ${insetDivider} flex min-h-14 items-center gap-3 px-4 py-2 not-first:before:left-[64px]`}
-                            >
-                                <ClientTile client={holder.clientKey} quiet={holder.liveness !== 'active'} />
-                                <span className="min-w-0 flex-1 text-[16px] leading-[21px] font-medium [overflow-wrap:anywhere]">
-                                    {holder.name}
-                                    {holder.liveness === 'blocked' ? (
-                                        <span className={`font-normal ${muted}`}> (blocked)</span>
-                                    ) : null}
-                                </span>
-                                <span className={`shrink-0 text-[15px] ${muted}`}>
-                                    {accessLabel(grantedKeys(grants, holder.id, space.id), capabilities)}
-                                </span>
-                                <ChevronRightIcon />
-                            </Button>
-                        ))}
-                        {candidates.length > 0 ? (
-                            <ActionRow onClick={() => go({ kind: 'pick' })}>Give a connection access</ActionRow>
-                        ) : null}
-                    </div>
-                    {connections.every((connection) => hasEnded(connection.liveness)) ? (
-                        <p className={`mt-1.5 px-1 text-[13px] leading-[18px] ${muted}`}>Connect an agent first.</p>
-                    ) : null}
+                    {paused ? (
+                        <PausedCard />
+                    ) : (
+                        <>
+                            <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
+                                {holders.length === 0 ? <EmptyRow>No connections</EmptyRow> : null}
+                                {holders.map((holder) => (
+                                    <Button
+                                        key={holder.id}
+                                        onClick={() => go({ kind: 'pair', connectionId: holder.id })}
+                                        className={`${groupRowButton} ${insetDivider} flex min-h-14 items-center gap-3 px-4 py-2 not-first:before:left-[64px]`}
+                                    >
+                                        <ClientTile client={holder.clientKey} quiet={holder.liveness !== 'active'} />
+                                        <span className="min-w-0 flex-1 text-[16px] leading-[21px] font-medium [overflow-wrap:anywhere]">
+                                            {holder.name}
+                                            {holder.liveness === 'blocked' ? (
+                                                <span className={`font-normal ${muted}`}> (blocked)</span>
+                                            ) : null}
+                                        </span>
+                                        <span className={`shrink-0 text-[15px] ${muted}`}>
+                                            {accessLabel(grantedKeys(grants, holder.id, space.id), capabilities)}
+                                        </span>
+                                        <ChevronRightIcon />
+                                    </Button>
+                                ))}
+                                {candidates.length > 0 ? (
+                                    <ActionRow onClick={() => go({ kind: 'pick' })}>Give a connection access</ActionRow>
+                                ) : null}
+                            </div>
+                            {connections.every((connection) => hasEnded(connection.liveness)) ? (
+                                <p className={`mt-1.5 px-1 text-[13px] leading-[18px] ${muted}`}>
+                                    Connect an agent first.
+                                </p>
+                            ) : null}
+                        </>
+                    )}
                 </>
             ) : null}
             <Problem message={problem} />
@@ -668,63 +985,57 @@ export function SpaceDetail({
                 onOpenChange={setDeleting}
                 onDelete={() => {
                     setProblem(null);
-                    visit('delete', `/spaces/${space.id}`).catch((error: unknown) => setProblem(messageOf(error)));
+                    visit('delete', `/spaces/${space.id}`, {}, { replace: true }).then(
+                        () => onDeleted(),
+                        (error: unknown) => {
+                            if (isMissingSpaceError(error)) {
+                                onMissing();
+                                return;
+                            }
+                            setProblem(messageOf(error));
+                        },
+                    );
                 }}
             />
         </div>
     );
 }
 
-const accessCache = new Map<number, { at: number; read: Promise<SpaceAccess> }>();
-const accessFreshFor = 10_000;
-
-function fetchAccess(connectionId: number) {
-    const read = fetch(`/connections/${connectionId}/spaces`, {
+async function fetchAccess(connectionId: number): Promise<SpaceAccess> {
+    const response = await fetch(`/connections/${connectionId}/spaces`, {
         headers: { Accept: 'application/json' },
         credentials: 'same-origin',
-    }).then((response) => {
-        if (!response.ok) throw new Error('Couldn’t load Space access.');
-        return response.json() as Promise<SpaceAccess>;
+        cache: 'no-store',
     });
-    accessCache.set(connectionId, { at: performance.now(), read });
-    read.catch(() => accessCache.delete(connectionId));
-    return read;
+    if (!response.ok) throw new Error('Couldn’t load Space access.');
+    return (await response.json()) as SpaceAccess;
 }
 
-export function prefetchSpaceAccess(connectionId: number) {
-    const cached = accessCache.get(connectionId);
-    if (cached && performance.now() - cached.at < accessFreshFor) return;
-    void fetchAccess(connectionId).catch(() => undefined);
-}
-
-function readAccess(connectionId: number, fresh: boolean) {
-    const cached = accessCache.get(connectionId);
-    if (!fresh && cached && performance.now() - cached.at < accessFreshFor) return cached.read;
-    return fetchAccess(connectionId);
-}
-
-type ConnectionStep = { kind: 'pick' } | { kind: 'pair'; spaceId: number };
+type ConnectionStep = { kind: 'pick' } | { kind: 'create' } | { kind: 'pair'; spaceId: number };
 
 export function useConnectionSpaces(connection: Holder) {
     const [access, setAccess] = useState<SpaceAccess | null>(null);
     const [failed, setFailed] = useState(false);
     const [step, setStep] = useState<ConnectionStep | null>(null);
     const [returned, setReturned] = useState(false);
+    const [notice, setNotice] = useState<string | null>(null);
     const id = connection.id;
 
-    function load(fresh: boolean) {
-        return readAccess(id, fresh).then(
-            (read) => {
-                setAccess(read);
-                setFailed(false);
-            },
-            () => setFailed(true),
-        );
+    async function load(): Promise<boolean> {
+        try {
+            const read = await fetchAccess(id);
+            setAccess(read);
+            setFailed(false);
+            return true;
+        } catch {
+            setFailed(true);
+            return false;
+        }
     }
 
     useEffect(() => {
         let current = true;
-        readAccess(id, false).then(
+        fetchAccess(id).then(
             (read) => {
                 if (!current) return;
                 setAccess(read);
@@ -742,10 +1053,48 @@ export function useConnectionSpaces(connection: Holder) {
         setStep(null);
     };
 
+    const handleMissing = () => {
+        setNotice('This Space was deleted.');
+        setStep(null);
+        router.flushAll();
+        void load();
+    };
+
     let stepView: ReactNode = null;
     if (step && access) {
         const reached = access.spaces.filter((space) => grantedKeys(access.grants, id, space.id).length > 0);
-        if (step.kind === 'pick') {
+        if (step.kind === 'create') {
+            stepView = (
+                <NameForm
+                    title="New Space"
+                    initial=""
+                    hint="Starts closed to all connections."
+                    submitLabel="Create Space"
+                    backLabel={connection.name}
+                    focus
+                    onSubmit={async (name) => {
+                        const outcome = await sendJson<SpaceListing>('POST', '/spaces', { name });
+                        if (outcome.kind === 'auth') {
+                            window.location.reload();
+                            return;
+                        }
+                        if (outcome.kind === 'validation') throw new Error(outcome.message);
+                        if (outcome.kind !== 'ok' || !outcome.data) throw new Error(couldNotSave);
+                        router.flushAll();
+                        const created = outcome.data;
+                        const loaded = await load();
+                        if (!loaded) {
+                            setAccess((current) =>
+                                current ? { ...current, spaces: [...current.spaces, created] } : current,
+                            );
+                        }
+                        setNotice(null);
+                        setStep({ kind: 'pair', spaceId: created.id });
+                    }}
+                    onCancel={back}
+                />
+            );
+        } else if (step.kind === 'pick') {
             const open = access.spaces.filter((space) => !reached.some((held) => held.id === space.id));
             stepView = (
                 <div className="mx-auto max-w-[420px]">
@@ -767,13 +1116,14 @@ export function useConnectionSpaces(connection: Holder) {
                             </Button>
                         ))}
                     </div>
-                    <DialogClose className={`${quietButton} mt-4`}>Done</DialogClose>
+                    <Button type="button" onClick={back} className={`${quietButton} mt-4`}>
+                        Cancel
+                    </Button>
                 </div>
             );
         } else {
             const space = access.spaces.find((candidate) => candidate.id === step.spaceId);
             if (space) {
-                const path = `/connections/${id}/spaces/${space.id}`;
                 stepView = (
                     <PairEditor
                         space={space}
@@ -783,18 +1133,8 @@ export function useConnectionSpaces(connection: Holder) {
                         context="connection"
                         backLabel={connection.name}
                         focus
-                        apply={(capability, on) =>
-                            visit(
-                                on ? 'put' : 'delete',
-                                `${path}/grants/${capability}`,
-                                on ? { mode: 'allow' } : {},
-                            ).finally(() => load(true))
-                        }
-                        onRemove={() =>
-                            visit('delete', path)
-                                .finally(() => load(true))
-                                .then(back)
-                        }
+                        onSynced={load}
+                        onMissing={handleMissing}
                         onBack={back}
                     />
                 );
@@ -807,10 +1147,21 @@ export function useConnectionSpaces(connection: Holder) {
             connection={connection}
             access={access}
             failed={failed}
+            notice={notice}
             focusReturn={returned}
-            onRetry={() => void load(true)}
-            onPick={() => setStep({ kind: 'pick' })}
-            onOpen={(spaceId) => setStep({ kind: 'pair', spaceId })}
+            onRetry={() => void load()}
+            onCreate={() => {
+                setNotice(null);
+                setStep({ kind: 'create' });
+            }}
+            onPick={() => {
+                setNotice(null);
+                setStep({ kind: 'pick' });
+            }}
+            onOpen={(spaceId) => {
+                setNotice(null);
+                setStep({ kind: 'pair', spaceId });
+            }}
         />
     );
 
@@ -821,16 +1172,20 @@ function ConnectionSpaceSection({
     connection,
     access,
     failed,
+    notice,
     focusReturn,
     onRetry,
+    onCreate,
     onPick,
     onOpen,
 }: {
     connection: Holder;
     access: SpaceAccess | null;
     failed: boolean;
+    notice: string | null;
     focusReturn: boolean;
     onRetry: () => void;
+    onCreate: () => void;
     onPick: () => void;
     onOpen: (spaceId: number) => void;
 }) {
@@ -848,7 +1203,7 @@ function ConnectionSpaceSection({
                     </p>
                     <Button
                         onClick={onRetry}
-                        className={`min-h-9 rounded-lg bg-black/[0.07] px-3 text-[14px] font-semibold hover:bg-black/[0.12] dark:bg-white/[0.12] dark:hover:bg-white/[0.18] ${focusRing}`}
+                        className={`min-h-11 rounded-lg bg-black/[0.07] px-3.5 text-[14px] font-semibold hover:bg-black/[0.12] dark:bg-white/[0.12] dark:hover:bg-white/[0.18] ${focusRing}`}
                     >
                         Try again
                     </Button>
@@ -865,13 +1220,17 @@ function ConnectionSpaceSection({
             <SheetLabel aside={ended || paused ? undefined : `${reached.length} of ${access.spaces.length}`}>
                 Space access
             </SheetLabel>
+            {notice ? (
+                <div className="mb-3 animate-note-in">
+                    <Notice tone="quiet" announce>
+                        {notice}
+                    </Notice>
+                </div>
+            ) : null}
             {ended ? (
                 <p className={`px-1 text-[13px] leading-[18px] ${muted}`}>Ended connections can’t access Spaces.</p>
             ) : paused ? (
-                <div className={`px-4 py-3 ${card} dark:bg-neutral-950/60`}>
-                    <p className="text-[15px] leading-[20px] font-medium">Turned off on this OS</p>
-                    <p className={`mt-0.5 text-[13px] leading-[18px] ${muted}`}>{pausedNote}</p>
-                </div>
+                <PausedCard />
             ) : (
                 <>
                     <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
@@ -895,16 +1254,7 @@ function ConnectionSpaceSection({
                             </Button>
                         ))}
                         {access.spaces.length === 0 ? (
-                            <Button
-                                render={<ScreenLink href="/spaces" screen="Spaces" change="enter" />}
-                                className={`${groupRowButton} ${insetDivider} flex min-h-12 items-center gap-3 px-4 py-2 not-first:before:left-4`}
-                            >
-                                <span className="grid size-7 shrink-0 place-items-center rounded-[7px] bg-neutral-200/80 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200">
-                                    <PlusIcon />
-                                </span>
-                                <span className="flex-1 text-[16px] font-medium">Create a Space</span>
-                                <ChevronRightIcon />
-                            </Button>
+                            <ActionRow onClick={onCreate}>Create a Space</ActionRow>
                         ) : reached.length < access.spaces.length ? (
                             <ActionRow onClick={onPick}>Give access to a Space</ActionRow>
                         ) : null}

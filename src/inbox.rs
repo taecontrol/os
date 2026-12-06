@@ -260,6 +260,7 @@ async fn live_spaces(owner_id: i64, rows: &[AuditEntry]) -> laravel::Result<Hash
     }
 
     Ok(Space::query()
+        .use_write_connection()
         .filter(Space::user_id.eq(owner_id) & Space::id.is_in(ids))
         .get()
         .await?

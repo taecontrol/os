@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use laravel::db::{self, Condition, values};
+use laravel::db::{self, Condition, Driver, col, values};
 use laravel::model::update;
 use serde::Serialize;
 
@@ -163,6 +163,7 @@ pub async fn set(
     }
 
     db::transaction_with_attempts(3, async |_| {
+        sqlite_write_lock().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
         }
@@ -216,6 +217,7 @@ pub async fn remove(
     }
 
     db::transaction_with_attempts(3, async |_| {
+        sqlite_write_lock().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
         }
@@ -236,15 +238,31 @@ pub async fn remove(
 }
 
 pub async fn clear_space(owner_id: i64, connection_id: i64, space: SpaceId) -> laravel::Result<Change> {
+    let catalog = capabilities::catalog().await?;
+    let space_capabilities: Vec<&'static str> = catalog
+        .all()
+        .iter()
+        .filter(|capability| matches!(capability.scope(), Scope::Space(_)))
+        .map(|capability| capability.key().as_str())
+        .collect();
     let scope = GrantScope::Space(space);
 
     db::transaction_with_attempts(3, async |_| {
+        sqlite_write_lock().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
         }
+        if space_capabilities.is_empty() {
+            return Ok(Change::Applied);
+        }
 
         Grant::query()
-            .filter(Grant::user_id.eq(owner_id) & Grant::connection_id.eq(connection_id) & scope.rows())
+            .filter(
+                Grant::user_id.eq(owner_id)
+                    & Grant::connection_id.eq(connection_id)
+                    & Grant::capability.is_in(space_capabilities.clone())
+                    & scope.rows(),
+            )
             .delete()
             .await?;
 
@@ -304,6 +322,7 @@ pub(crate) async fn in_spaces_locked(
 
 pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result<Vec<Capability>> {
     let Some(connection) = Connection::query()
+        .use_write_connection()
         .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(user_id))
         .first()
         .await?
@@ -317,6 +336,7 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
     }
 
     let rows = Grant::query()
+        .use_write_connection()
         .filter(
             Grant::user_id.eq(user_id)
                 & Grant::connection_id.eq(connection_id)
@@ -354,6 +374,17 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
         })
         .copied()
         .collect())
+}
+
+pub(crate) async fn sqlite_write_lock() -> laravel::Result<()> {
+    if db::default_connection()?.driver() == Driver::Sqlite {
+        db::table("grants")
+            .filter(col("id").eq(-1_i64))
+            .update(values! { id: -1_i64 })
+            .await?;
+    }
+
+    Ok(())
 }
 
 async fn owns_connection(owner_id: i64, connection_id: i64) -> laravel::Result<bool> {

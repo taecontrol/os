@@ -1,10 +1,12 @@
 use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use laravel::validation::invalid;
+use laravel::validation::{ValidRequest, invalid};
+use serde_json::json;
 
 use crate::agents;
 use crate::grants;
+use crate::http::handlers::space_grants;
 use crate::models::User;
 use crate::spaces::{self, Saved, SpaceName};
 
@@ -28,12 +30,16 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
 
 pub async fn store(
     Authenticated(user): Authenticated<User>,
-    Valid(input): Valid<SpaceForm>,
-) -> laravel::Result<Redirect> {
-    let name = named(input)?;
+    input: ValidRequest<SpaceForm>,
+) -> laravel::Result<Response> {
+    let json = space_grants::wants_json(input.request());
+    let name = named(input.name.as_deref())?;
 
     match spaces::create(user.id, &name).await? {
-        Saved::Saved(space) => Ok(Redirect::to(format!("/spaces/{}", space.id))),
+        Saved::Saved(space) if json => {
+            Ok((StatusCode::CREATED, Json(json!({ "id": space.id, "name": space.name }))).into_response())
+        }
+        Saved::Saved(space) => Ok(Redirect::to(format!("/spaces/{}", space.id)).into_response()),
         Saved::Duplicate(existing) => duplicate(&existing),
         Saved::Missing => laravel::abort!(404),
     }
@@ -47,7 +53,7 @@ pub async fn update(
     if spaces::find(user.id, id).await?.is_none() {
         laravel::abort!(404);
     }
-    let name = named(input)?;
+    let name = named(input.name.as_deref())?;
 
     match spaces::rename(user.id, id, &name).await? {
         Saved::Saved(_) => Ok(Redirect::back()),
@@ -82,8 +88,8 @@ async fn screen(user: &User, selected: Option<i64>) -> laravel::Result<Page> {
     .with_header("cache-control", "private, no-store"))
 }
 
-fn named(input: SpaceForm) -> laravel::Result<SpaceName> {
-    match SpaceName::parse(input.name.as_deref().unwrap_or_default()) {
+fn named(raw: Option<&str>) -> laravel::Result<SpaceName> {
+    match SpaceName::parse(raw.unwrap_or_default()) {
         Ok(name) => Ok(name),
         Err(problem) => {
             invalid!(name => problem.explanation());
@@ -91,6 +97,6 @@ fn named(input: SpaceForm) -> laravel::Result<SpaceName> {
     }
 }
 
-fn duplicate(existing: &str) -> laravel::Result<Redirect> {
+fn duplicate<T>(existing: &str) -> laravel::Result<T> {
     invalid!(name => format!("You already have a Space named “{existing}”."));
 }

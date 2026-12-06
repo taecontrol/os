@@ -1,6 +1,7 @@
 import { Head, router } from '@inertiajs/react';
 import { Avatar, AvatarFallback } from '@ui-sdk/react/avatar';
 import { Button } from '@ui-sdk/react/button';
+import { useState } from 'react';
 import {
     ConnectionRow,
     FirstConnection,
@@ -18,7 +19,7 @@ import {
 import { InboxRow, type InboxEntrySummary } from '../components/inbox';
 import { moveName } from '../components/list-motion';
 import { screenChange } from '../components/motion';
-import type { SpacesSummary } from '../components/spaces';
+import { NameForm, SpaceSheet, visit, type SpacesSummary } from '../components/spaces';
 import { Breakable } from '../components/sheet';
 import { ThisDevice, leaveThisDevice } from '../components/this-device';
 import {
@@ -56,9 +57,10 @@ function initials(name: string) {
     return (first + last).toUpperCase();
 }
 
-function spacesLine({ total, open }: SpacesSummary) {
+function spacesLine({ total, open, paused }: SpacesSummary) {
     if (total === 0) return 'No Spaces yet';
     const count = total === 1 ? '1 Space' : `${total} Spaces`;
+    if (paused) return `${count} · paused`;
     return `${count} · ${open === 0 ? 'all closed' : `${open} open`}`;
 }
 
@@ -89,6 +91,7 @@ function signOut() {
 }
 
 function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl, clients, pushKey, spaces }: Props) {
+    const [creatingSpace, setCreatingSpace] = useState(false);
     const { refreshFailed } = useFreshConnections();
     const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed, recentEntries);
     const rows = useRows(connections, holding);
@@ -138,18 +141,39 @@ function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl
                 </div>
                 <SectionLabel>Spaces</SectionLabel>
                 <div className={`overflow-hidden ${card}`}>
-                    <Button
-                        render={<ScreenLink href="/spaces" screen="Spaces" change="enter" />}
-                        className={`${groupRowButton} flex min-h-12 items-center gap-3 px-4 py-2.5 tight:px-3`}
-                    >
-                        <span className="min-w-0 flex-1">
-                            <span className="block text-[16px] leading-[21px] font-medium">All Spaces</span>
-                            <span className={`block text-[13px] leading-[18px] tabular-nums ${muted}`}>
-                                {spacesLine(spaces)}
+                    {spaces.total === 0 ? (
+                        <>
+                            <div className="px-4 py-3.5">
+                                <p className="text-[16px] leading-[21px] font-medium">No Spaces yet</p>
+                                <p className={`mt-0.5 text-[13px] leading-[18px] text-pretty ${muted}`}>
+                                    New Spaces start closed until you grant access.
+                                </p>
+                            </div>
+                            <Button
+                                onClick={() => setCreatingSpace(true)}
+                                className={`${groupRowButton} ${insetDivider} flex min-h-12 items-center gap-3 px-4 py-2 not-first:before:left-4 tight:px-3`}
+                            >
+                                <span className="grid size-7 shrink-0 place-items-center rounded-[7px] bg-neutral-200/80 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200">
+                                    <PlusIcon />
+                                </span>
+                                <span className="flex-1 text-[16px] font-medium">New Space</span>
+                                <ChevronRightIcon />
+                            </Button>
+                        </>
+                    ) : (
+                        <Button
+                            render={<ScreenLink href="/spaces" screen="Spaces" change="enter" />}
+                            className={`${groupRowButton} flex min-h-12 items-center gap-3 px-4 py-2.5 tight:px-3`}
+                        >
+                            <span className="min-w-0 flex-1">
+                                <span className="block text-[16px] leading-[21px] font-medium">All Spaces</span>
+                                <span className={`block text-[13px] leading-[18px] tabular-nums ${muted}`}>
+                                    {spacesLine(spaces)}
+                                </span>
                             </span>
-                        </span>
-                        <ChevronRightIcon />
-                    </Button>
+                            <ChevronRightIcon />
+                        </Button>
+                    )}
                 </div>
                 <SectionLabel>Connections</SectionLabel>
                 {connections.length === 0 ? (
@@ -214,6 +238,19 @@ function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl
                     </Button>
                 </div>
                 {sheet}
+                <SpaceSheet open={creatingSpace} onOpenChange={setCreatingSpace}>
+                    {creatingSpace ? (
+                        <NameForm
+                            title="New Space"
+                            initial=""
+                            hint="Starts closed to all connections."
+                            submitLabel="Create Space"
+                            focus={false}
+                            onSubmit={(name) => visit('post', '/spaces', { name }).then(() => setCreatingSpace(false))}
+                            onCancel={() => setCreatingSpace(false)}
+                        />
+                    ) : null}
+                </SpaceSheet>
             </Page>
         </>
     );

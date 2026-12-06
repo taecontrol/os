@@ -1016,6 +1016,7 @@ async fn every_grant_reader_ignores_rows_of_the_wrong_scope(app: Application) ->
 
 #[laravel::test(app = with_probe)]
 async fn users_grant_and_remove_space_access_per_capability(app: Application) -> laravel::Result<()> {
+    modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("space-grants@example.com").await?;
     let active = support::connection(&owner, Client::ClaudeAi, 30).await?;
     let blocked = support::connection(&owner, Client::ClaudeCode, 30).await?;
@@ -1089,8 +1090,8 @@ async fn users_grant_and_remove_space_access_per_capability(app: Application) ->
     assert_eq!(
         access["capabilities"],
         json!([
-            { "key": "probe.read", "title": "Read notes", "on": false },
-            { "key": "probe.write", "title": "Write notes", "on": false },
+            { "key": "probe.read", "title": "Read notes", "on": true },
+            { "key": "probe.write", "title": "Write notes", "on": true },
         ])
     );
 
@@ -1209,7 +1210,7 @@ async fn home_counts_spaces_and_those_open_to_active_connections(app: Applicatio
         let home = app.get("/").with_cookies_from(&signed_in).await;
         home.assert_inertia().prop("spaces").cloned().unwrap_or_default()
     };
-    assert_eq!(summary().await, json!({ "total": 0, "open": 0 }));
+    assert_eq!(summary().await, json!({ "total": 0, "open": 0, "paused": true }));
 
     let active = support::connection(&owner, Client::ClaudeAi, 30).await?;
     let blocked = support::connection(&owner, Client::ClaudeCode, 30).await?;
@@ -1218,10 +1219,10 @@ async fn home_counts_spaces_and_those_open_to_active_connections(app: Applicatio
     space(&owner, "Closed").await?;
     allow(&owner, &active, probe::WRITE, mamasan).await;
     allow(&owner, &blocked, probe::READ, personal).await;
-    assert_eq!(summary().await, json!({ "total": 3, "open": 0 }));
+    assert_eq!(summary().await, json!({ "total": 3, "open": 0, "paused": true }));
 
     modules::turn(probe::KEY, Switch::On).await?;
-    assert_eq!(summary().await, json!({ "total": 3, "open": 1 }));
+    assert_eq!(summary().await, json!({ "total": 3, "open": 1, "paused": false }));
 
     Ok(())
 }
@@ -1307,10 +1308,10 @@ async fn space_deletion_serializes_with_the_gate_and_with_grant_changes(app: App
     app.assert_database_missing("grants", json!({ "space_id": written_first.get() }))
         .await;
 
+    an_admission_waits_for_a_space_delete_and_then_refuses(&app, &owner, &issued).await?;
+    a_grant_change_waits_for_a_space_delete_and_then_finds_it_missing(&owner, &issued).await?;
     if db::default_connection()?.driver() == Driver::Postgres {
         a_space_delete_waits_for_an_admission_holding_its_grant(&owner, &issued).await?;
-        an_admission_waits_for_a_space_delete_and_then_refuses(&app, &owner, &issued).await?;
-        a_grant_change_waits_for_a_space_delete_and_then_finds_it_missing(&owner, &issued).await?;
         a_space_delete_waits_for_a_grant_change_and_then_removes_its_grant(&owner, &issued).await?;
     }
 
@@ -1439,6 +1440,119 @@ async fn a_space_delete_waits_for_a_grant_change_and_then_removes_its_grant(
     granting.commit().await?;
     assert!(deleting.await.expect("the delete finished")?);
     assert_eq!(Grant::query().filter(Grant::space_id.eq(id)).count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_probe)]
+async fn paused_modules_refuse_web_space_grant_changes_and_clear_space_ignores_wrong_scope(
+    app: Application,
+) -> laravel::Result<()> {
+    modules::turn(probe::KEY, Switch::On).await?;
+    let owner = support::user("paused-and-scope@example.com").await?;
+    let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
+    let target = space(&owner, "Mamasan").await?;
+    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
+    let now = laravel::now().timestamp();
+
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
+    allow(&owner, &issued, probe::READ, target).await;
+    db::table("grants")
+        .insert(laravel::db::values! {
+            user_id: owner.id,
+            connection_id: issued.connection_id,
+            capability: notifications::SEND.as_str(),
+            mode: GrantMode::Allow,
+            space_id: target.get(),
+            created_at: now,
+            updated_at: now,
+        })
+        .await?;
+
+    let cleared = grants::clear_space(owner.id, issued.connection_id, target).await?;
+    assert_eq!(cleared, Change::Applied);
+    app.assert_database_missing(
+        "grants",
+        json!({
+            "user_id": owner.id,
+            "connection_id": issued.connection_id,
+            "capability": probe::READ.as_str(),
+            "space_id": target.get(),
+        }),
+    )
+    .await;
+    app.assert_database_has(
+        "grants",
+        json!({
+            "user_id": owner.id,
+            "connection_id": issued.connection_id,
+            "capability": notifications::SEND.as_str(),
+            "space_id": target.get(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        grants::notifications_allowed_by_connection(owner.id)
+            .await?
+            .get(&issued.connection_id),
+        Some(&true)
+    );
+
+    modules::turn(probe::KEY, Switch::Off).await?;
+    let put_paused = app
+        .put(format!(
+            "/connections/{}/spaces/{}/grants/probe.read",
+            issued.connection_id,
+            target.get()
+        ))
+        .with_cookies_from(&signed_in)
+        .json(json!({ "mode": "allow" }))
+        .await;
+    assert_eq!(put_paused.status(), 409);
+
+    let delete_paused = app
+        .delete(format!(
+            "/connections/{}/spaces/{}/grants/probe.read",
+            issued.connection_id,
+            target.get()
+        ))
+        .with_cookies_from(&signed_in)
+        .await;
+    delete_paused.assert_redirect();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn concurrent_renames_to_the_same_name_never_return_server_error(app: Application) -> laravel::Result<()> {
+    let owner = support::user("rename-race@example.com").await?;
+    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
+    let first = space(&owner, "First").await?;
+    let second = space(&owner, "Second").await?;
+
+    for round in 0..8 {
+        let target = format!("Shared {round}");
+        let url_a = format!("/spaces/{}", first.get());
+        let url_b = format!("/spaces/{}", second.get());
+        let (a, b) = tokio::join!(
+            app.put(&url_a)
+                .with_cookies_from(&signed_in)
+                .json(json!({ "name": target })),
+            app.put(&url_b)
+                .with_cookies_from(&signed_in)
+                .json(json!({ "name": target })),
+        );
+        let mut statuses = [a.status().as_u16(), b.status().as_u16()];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [302, 422]);
+    }
 
     Ok(())
 }

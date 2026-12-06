@@ -24,6 +24,12 @@ pub async fn index(Authenticated(user): Authenticated<User>, Params(id): Params<
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     Params((connection_id, space_id)): Params<(i64, i64)>,
-) -> laravel::Result<Redirect> {
-    space_grants::respond(grants::clear_space(user.id, connection_id, SpaceId::new(space_id)).await?)
+    request: Request,
+) -> laravel::Result<Response> {
+    let json = space_grants::wants_json(&request);
+
+    space_grants::respond(
+        grants::clear_space(user.id, connection_id, SpaceId::new(space_id)).await?,
+        json,
+    )
 }

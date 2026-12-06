@@ -85,6 +85,10 @@ export class Installation {
         rmSync(this.folder, { recursive: true, force: true });
     }
 
+    setModule(key: string, on: boolean) {
+        this.run(on ? 'module:on' : 'module:off', key);
+    }
+
     async createUser(browser: Browser, email: string, name: string) {
         await this.choosePassword(browser, this.run('user:create', email, name));
     }
