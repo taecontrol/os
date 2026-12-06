@@ -648,6 +648,189 @@ async fn a_module_tool_cannot_declare_its_own_space_argument() {
         ),
         "{composed_error}"
     );
+
+    struct ClaimsSpaceByPattern;
+    impl Attempt for ClaimsSpaceByPattern {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for ClaimsSpaceByPattern {
+        const NAME: &'static str = "claim_space_pattern";
+        const TITLE: &'static str = "Claim a Space";
+        const ACTION: &'static str = "claim a Space";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            let input_schema = mcp::json_object(json!({
+                "type": "object",
+                "patternProperties": {
+                    "^space$": { "type": "string" }
+                }
+            }));
+            Tool::new(Self::NAME, "Claims space via patternProperties.", input_schema)
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let patterned = Module::new("patterned", "Patterned").capability(
+        Capability::in_spaces("patterned.claim", "Claim a Space", &[GrantMode::Allow])
+            .tool::<ClaimsSpaceByPattern>(app::capabilities::Naming::Required),
+    );
+    let patterned_error = app::testing::configure_shipping(vec![patterned])
+        .with_env("MODULES", "patterned")
+        .create()
+        .boot()
+        .await
+        .expect_err("booting fails");
+    let patterned_error = format!("{patterned_error:#}");
+    assert!(
+        patterned_error.contains(
+            "tool `claim_space_pattern` of capability `patterned.claim` declares its own `space` argument, which belongs to OS"
+        ),
+        "{patterned_error}"
+    );
+
+    struct ClaimsSpaceViaRootRef;
+    impl Attempt for ClaimsSpaceViaRootRef {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for ClaimsSpaceViaRootRef {
+        const NAME: &'static str = "claim_space_root_ref";
+        const TITLE: &'static str = "Claim a Space";
+        const ACTION: &'static str = "claim a Space";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            let input_schema = mcp::json_object(json!({
+                "type": "object",
+                "allOf": [{ "$ref": "#/$defs/WithSpace" }],
+                "$defs": {
+                    "WithSpace": {
+                        "type": "object",
+                        "properties": { "space": { "type": "string" } }
+                    }
+                }
+            }));
+            Tool::new(Self::NAME, "Claims space via root $ref.", input_schema)
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let root_ref = Module::new("rootref", "RootRef").capability(
+        Capability::in_spaces("rootref.claim", "Claim a Space", &[GrantMode::Allow])
+            .tool::<ClaimsSpaceViaRootRef>(app::capabilities::Naming::Required),
+    );
+    let root_ref_error = app::testing::configure_shipping(vec![root_ref])
+        .with_env("MODULES", "rootref")
+        .create()
+        .boot()
+        .await
+        .expect_err("booting fails");
+    let root_ref_error = format!("{root_ref_error:#}");
+    assert!(
+        root_ref_error.contains(
+            "tool `claim_space_root_ref` of capability `rootref.claim` declares its own `space` argument, which belongs to OS"
+        ),
+        "{root_ref_error}"
+    );
+
+    struct NestedSpaceInDefs;
+    impl Attempt for NestedSpaceInDefs {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for NestedSpaceInDefs {
+        const NAME: &'static str = "nested_space_in_defs";
+        const TITLE: &'static str = "Record metadata";
+        const ACTION: &'static str = "record metadata";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            let input_schema = mcp::json_object(json!({
+                "type": "object",
+                "properties": {
+                    "metadata": { "$ref": "#/$defs/Metadata" }
+                },
+                "patternProperties": {
+                    "^meta_": { "type": "string" }
+                },
+                "$defs": {
+                    "Metadata": {
+                        "type": "object",
+                        "properties": { "space": { "type": "string" } }
+                    }
+                }
+            }));
+            Tool::new(Self::NAME, "Uses space inside nested $defs only.", input_schema)
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let nested_capability: Capability = Capability::in_spaces("nested.record", "Record metadata", &[GrantMode::Allow])
+        .tool::<NestedSpaceInDefs>(app::capabilities::Naming::Required)
+        .into();
+    let nested_schema = nested_capability.tools()[0].describe().input_schema;
+    assert_eq!(nested_schema["properties"]["space"]["type"], "integer");
+    assert_eq!(nested_schema["properties"]["metadata"]["$ref"], "#/$defs/Metadata");
+    assert!(
+        nested_schema["required"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == "space"))
+    );
+
+    let nested = Module::new("nested", "Nested").capability(nested_capability);
+    app::testing::configure_shipping(vec![nested])
+        .with_env("MODULES", "nested")
+        .create()
+        .boot()
+        .await
+        .expect("nested $defs space field and non-matching patternProperties should boot");
 }
 
 #[laravel::test(app = support::with_probe)]

@@ -3104,6 +3104,7 @@ dependencies = [
  "http",
  "laravel-rust",
  "mimalloc",
+ "regex",
  "ring",
  "rmcp",
  "serde",

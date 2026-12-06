@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -411,14 +412,26 @@ fn is_well_formed_tool_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
-fn schema_declares_space(value: &Value) -> bool {
-    let Some(object) = value.as_object() else {
+fn schema_declares_space(root: &Value) -> bool {
+    let mut visited = HashSet::new();
+    node_declares_space(root, root, &mut visited)
+}
+
+fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>) -> bool {
+    let Some(object) = node.as_object() else {
         return false;
     };
     if object
         .get("properties")
         .and_then(Value::as_object)
         .is_some_and(|properties| properties.contains_key(SPACE_ARGUMENT))
+    {
+        return true;
+    }
+    if object
+        .get("patternProperties")
+        .and_then(Value::as_object)
+        .is_some_and(|patterns| patterns.keys().any(|pattern| pattern_matches_space(pattern)))
     {
         return true;
     }
@@ -445,7 +458,26 @@ fn schema_declares_space(value: &Value) -> bool {
     if object
         .get("dependentSchemas")
         .and_then(Value::as_object)
-        .is_some_and(|deps| deps.contains_key(SPACE_ARGUMENT) || deps.values().any(schema_declares_space))
+        .is_some_and(|deps| {
+            deps.contains_key(SPACE_ARGUMENT)
+                || deps
+                    .values()
+                    .any(|branch| node_declares_space(root, branch, visited))
+        })
+    {
+        return true;
+    }
+    if object
+        .get("dependencies")
+        .and_then(Value::as_object)
+        .is_some_and(|deps| {
+            deps.contains_key(SPACE_ARGUMENT)
+                || deps.values().any(|value| match value {
+                    Value::Array(items) => items.iter().any(|item| item.as_str() == Some(SPACE_ARGUMENT)),
+                    Value::Object(_) => node_declares_space(root, value, visited),
+                    _ => false,
+                })
+        })
     {
         return true;
     }
@@ -453,24 +485,81 @@ fn schema_declares_space(value: &Value) -> bool {
         if object
             .get(key)
             .and_then(Value::as_array)
-            .is_some_and(|branches| branches.iter().any(schema_declares_space))
+            .is_some_and(|branches| {
+                branches
+                    .iter()
+                    .any(|branch| node_declares_space(root, branch, visited))
+            })
         {
             return true;
         }
     }
     for key in ["not", "if", "then", "else"] {
-        if object.get(key).is_some_and(schema_declares_space) {
-            return true;
-        }
-    }
-    for key in ["$defs", "definitions"] {
         if object
             .get(key)
-            .and_then(Value::as_object)
-            .is_some_and(|defs| defs.values().any(schema_declares_space))
+            .is_some_and(|branch| node_declares_space(root, branch, visited))
         {
             return true;
         }
     }
+    if object.contains_key("$dynamicRef") {
+        return true;
+    }
+    if let Some(reference) = object.get("$ref").and_then(Value::as_str)
+        && visited.insert(reference.to_owned())
+    {
+        let Some(target) = resolve_local_pointer(root, reference) else {
+            return true;
+        };
+        if node_declares_space(root, target, visited) {
+            return true;
+        }
+    }
     false
+}
+
+fn pattern_matches_space(pattern: &str) -> bool {
+    match Regex::new(pattern) {
+        Ok(regex) => regex.is_match(SPACE_ARGUMENT),
+        Err(_) => true,
+    }
+}
+
+fn resolve_local_pointer<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    if reference.is_empty() || reference == "#" {
+        return Some(root);
+    }
+    let fragment = reference.strip_prefix('#')?;
+    if !fragment.starts_with('/') {
+        return None;
+    }
+    let pointer = decode_uri_fragment(fragment)?;
+    root.pointer(&pointer)
+}
+
+fn decode_uri_fragment(fragment: &str) -> Option<String> {
+    let bytes = fragment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_nibble(*bytes.get(index + 1)?)?;
+            let low = hex_nibble(*bytes.get(index + 2)?)?;
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }

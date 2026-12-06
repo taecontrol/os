@@ -14,6 +14,7 @@ form_urlencoded = "1"
 http = "1"
 laravel-rust = { version = "0.1", features = ["database-postgres", "database-sqlite", "redis", "sqs"] }
 mimalloc = "0.1"
+regex = "1"
 ring = "0.17"
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }
