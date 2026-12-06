@@ -3,14 +3,7 @@ import { Button } from '@ui-sdk/react/button';
 import { DialogClose, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { sameName, type ClientKey } from './clients';
-import {
-    BellIcon,
-    EntryHeadline,
-    NotificationPermissionControl,
-    StatusLine,
-    shortTime,
-    type InboxEntrySummary,
-} from './inbox';
+import { BellIcon, EntryHeadline, NotificationPermissionControl, StatusLine, shortTime } from './inbox';
 import { moveName, useSettled } from './list-motion';
 import { ConfirmAlert, ResponsiveSheet } from './overlays';
 import { useConnectionSpaces } from './spaces';
@@ -363,18 +356,21 @@ function RevokeAlert({
     onOpenChange,
     onRevoke,
     onClosed,
+    finalFocus,
 }: {
     connection: Connection;
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onRevoke: () => void;
     onClosed: () => void;
+    finalFocus: () => HTMLElement | null;
 }) {
     return (
         <ConfirmAlert
             open={open}
             onOpenChange={onOpenChange}
             onClosed={onClosed}
+            finalFocus={finalFocus}
             title={`Revoke “${connection.name}”?`}
             description={`${connection.client}’s next request to OS will fail. To use it again, connect again from ${connection.client}.`}
             confirmLabel="Revoke"
@@ -385,25 +381,28 @@ function RevokeAlert({
 
 function Detail({
     connection,
-    recentEntries,
     refreshFailed,
     onRevoke,
     onClose,
 }: {
     connection: Connection;
-    recentEntries: InboxEntrySummary[];
     refreshFailed: boolean;
     onRevoke: () => void;
     onClose: () => void;
 }) {
     const [asking, setAsking] = useState(false);
     const done = useRef<HTMLButtonElement>(null);
+    const revokeConfirmed = useRef(false);
     const now = new Date();
     const ended = isEnded(connection);
     const connected = new Date(connection.connectedAt);
     const ends = new Date(connection.endsAt);
-    const latest = recentEntries.filter((entry) => entry.connection.id === connection.id).slice(0, 2);
-    const spaces = useConnectionSpaces(connection);
+    const checkedAt = (usePage().props as { checkedAt?: string | number }).checkedAt;
+    const spaces = useConnectionSpaces(
+        connection,
+        `${connection.liveness}:${connection.notificationsAllowed}:${checkedAt ?? ''}`,
+    );
+    const latest = spaces.recent;
     if (spaces.step) return spaces.step;
     return (
         <div className="mx-auto max-w-[420px]">
@@ -517,7 +516,10 @@ function Detail({
                     </p>
                 ) : (
                     <Button
-                        onClick={() => setAsking(true)}
+                        onClick={() => {
+                            revokeConfirmed.current = false;
+                            setAsking(true);
+                        }}
                         className={`h-11 w-full rounded-[10px] bg-white text-[16px] font-medium text-danger ring-1 ring-black/[0.07] transition-colors duration-150 hover:bg-neutral-50 active:bg-neutral-100 dark:bg-neutral-950/60 dark:text-danger-dark dark:ring-white/[0.07] dark:hover:bg-neutral-950 ${focusRing}`}
                     >
                         Revoke connection
@@ -531,12 +533,12 @@ function Detail({
                 connection={connection}
                 open={asking && !ended}
                 onOpenChange={setAsking}
-                onRevoke={onRevoke}
-                onClosed={() => {
-                    if (!done.current?.ownerDocument.activeElement?.closest('[data-slot=dialog-content]'))
-                        done.current?.focus();
-                    done.current?.scrollIntoView({ block: 'nearest' });
+                onRevoke={() => {
+                    revokeConfirmed.current = true;
+                    onRevoke();
                 }}
+                finalFocus={() => (revokeConfirmed.current ? done.current : null)}
+                onClosed={() => done.current?.scrollIntoView({ block: 'nearest' })}
             />
         </div>
     );
@@ -555,12 +557,7 @@ function revoke(id: number) {
     );
 }
 
-export function useConnectionSheet(
-    list: Connection[],
-    refreshFailed: boolean,
-    recentEntries: InboxEntrySummary[] = [],
-    initialOpenId: number | null = null,
-) {
+export function useConnectionSheet(list: Connection[], refreshFailed: boolean, initialOpenId: number | null = null) {
     const [openId, setOpenId] = useState<number | null>(initialOpenId);
     const [shownId, setShownId] = useState<number | null>(initialOpenId);
     const [holding, setHolding] = useState(initialOpenId !== null);
@@ -575,7 +572,6 @@ export function useConnectionSheet(
                 <Detail
                     key={shown.id}
                     connection={shown}
-                    recentEntries={recentEntries}
                     refreshFailed={refreshFailed}
                     onRevoke={() => revoke(shown.id)}
                     onClose={() => setOpenId(null)}

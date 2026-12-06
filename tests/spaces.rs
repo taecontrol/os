@@ -1063,6 +1063,7 @@ async fn users_grant_and_remove_space_access_per_capability(app: Application) ->
             { "key": "probe.write", "title": "Write notes", "on": true },
         ])
     );
+    assert_eq!(access["recent"], json!([]));
 
     let page = app.get("/spaces").with_cookies_from(&signed_in).await;
     let page = page.assert_inertia();

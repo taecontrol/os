@@ -7,6 +7,7 @@ import { Switch } from '@ui-sdk/react/switch';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ClientKey } from './clients';
 import { xsrfToken } from './csrf';
+import type { InboxEntrySummary } from './inbox';
 import { ConfirmAlert } from './overlays';
 import {
     ChevronLeftIcon,
@@ -50,6 +51,7 @@ export interface SpaceAccess {
     spaces: SpaceListing[];
     grants: SpaceGrantRow[];
     capabilities: SpaceCapability[];
+    recent: InboxEntrySummary[];
 }
 
 export interface Holder {
@@ -987,7 +989,7 @@ async function fetchAccess(connectionId: number): Promise<SpaceAccess> {
 
 type ConnectionStep = { kind: 'pick' } | { kind: 'create' } | { kind: 'pair'; spaceId: number };
 
-export function useConnectionSpaces(connection: Holder) {
+export function useConnectionSpaces(connection: Holder, refreshKey?: string) {
     const [access, setAccess] = useState<SpaceAccess | null>(null);
     const [failed, setFailed] = useState(false);
     const [step, setStep] = useState<ConnectionStep | null>(null);
@@ -1020,7 +1022,7 @@ export function useConnectionSpaces(connection: Holder) {
         return () => {
             current = false;
         };
-    }, [id]);
+    }, [id, refreshKey]);
 
     const back = () => {
         setReturned(true);
@@ -1146,7 +1148,7 @@ export function useConnectionSpaces(connection: Holder) {
         />
     );
 
-    return { section, step: stepView };
+    return { section, step: stepView, recent: access?.recent ?? [] };
 }
 
 function ConnectionSpaceSection({

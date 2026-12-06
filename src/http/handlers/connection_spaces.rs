@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::grants;
 use crate::http::handlers::space_grants;
+use crate::inbox;
 use crate::models::User;
 use crate::spaces::{self, SpaceId};
 
@@ -16,6 +17,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Params(id): Params<
         "spaces": spaces::listed(user.id).await?,
         "grants": grants,
         "capabilities": spaces::capabilities().await?,
+        "recent": inbox::recent_for_connection(user.id, id, laravel::now().timestamp()).await?,
     });
 
     Ok(Json::<Value>(access).with_header("cache-control", "private, no-store"))

@@ -4,7 +4,6 @@ use laravel::prelude::*;
 
 use crate::agents;
 use crate::clients::Client;
-use crate::inbox;
 use crate::models::User;
 use crate::oauth;
 
@@ -16,7 +15,6 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         props! {
             account => user.id,
             connections => agents::connections(user.id, now).await?,
-            recentEntries => inbox::page(user.id, None, 20, now).await?.data,
             selectedConnectionId => Option::<i64>::None,
             checkedAt => now,
             mcpUrl => oauth::resource(),
@@ -37,7 +35,6 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
         props! {
             account => user.id,
             connections => agents::connections(user.id, now).await?,
-            recentEntries => inbox::recent_for_connection(user.id, id, now).await?,
             selectedConnectionId => Some(id),
             checkedAt => now,
             mcpUrl => oauth::resource(),

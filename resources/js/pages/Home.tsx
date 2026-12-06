@@ -94,7 +94,7 @@ function signOut() {
 function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl, clients, pushKey, spaces }: Props) {
     const [creatingSpace, setCreatingSpace] = useState(false);
     const { refreshFailed } = useFreshConnections();
-    const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed, recentEntries);
+    const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed);
     const rows = useRows(connections, holding);
     const now = new Date(checkedAt);
     const endedToday = rows.ended.filter((connection) => daysBetween(endedAt(connection), now) === 0);

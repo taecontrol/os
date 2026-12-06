@@ -183,7 +183,7 @@ pub async fn subscribe(user: &User, subscription: Subscription<'_>) -> laravel::
 }
 
 pub async fn holds(owner_id: i64, endpoint: &str) -> laravel::Result<bool> {
-    owned(owner_id, endpoint).exists().await
+    owned(owner_id, endpoint).use_write_connection().exists().await
 }
 
 pub async fn remove(owner_id: i64, endpoint: &str) -> laravel::Result<()> {
@@ -244,6 +244,7 @@ pub async fn deliver(owner_id: i64, message: &Message<'_>, budget: Duration) -> 
         .map_err(|_| Undeliverable::Unavailable)?;
 
     let subscriptions = PushSubscription::query()
+        .use_write_connection()
         .filter(PushSubscription::user_id.eq(owner_id))
         .order_by(PushSubscription::id.asc())
         .get()

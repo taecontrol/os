@@ -16,4 +16,4 @@ pub use grant::{Grant, GrantMode};
 pub use notification::Notification;
 pub use push_subscription::PushSubscription;
 pub use space::Space;
-pub use user::{User, UserFactory};
+pub use user::{PrimaryUsers, User, UserFactory};

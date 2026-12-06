@@ -1,10 +1,10 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::validation::PasswordRule;
-use laravel::{Application, inertia, model};
+use laravel::{Application, inertia};
 
 use crate::http::handlers::passwords;
 use crate::http::middleware::{HandleInertiaRequests, guard_mcp_origin};
-use crate::models::User;
+use crate::models::PrimaryUsers;
 use crate::modules::{Module, Modules};
 use crate::routes;
 
@@ -20,10 +20,11 @@ pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))
         .with_services(|app| {
+            app.instance(PrimaryUsers);
             app.instance(PasswordRule::min(passwords::MIN_LENGTH).max(passwords::MAX_LENGTH));
         })
         .with_auth(|auth, _| {
-            auth.session::<model::Users<User>>();
+            auth.session::<PrimaryUsers>();
         })
         .with_routing(|routing, _| {
             routing

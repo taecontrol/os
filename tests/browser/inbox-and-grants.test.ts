@@ -359,3 +359,115 @@ void test('non-notification attempts never offer the notification grant switch o
 
     await context.close();
 });
+
+void test('a connection sheet shows that connection’s own latest entries from Home, Connections, and a direct link', async () => {
+    const email = 'connection-latest@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Ana Ruiz');
+    const quiet = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude Desktop' });
+    const busy = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
+    const now = Math.floor(Date.now() / 1000);
+    const backup = installation.seedEntry(email, {
+        connectionId: quiet,
+        startedAt: now - 7200,
+        message: 'Nightly backup finished',
+    });
+    const builds = Array.from({ length: 21 }, (_, index) =>
+        installation.seedEntry(email, {
+            connectionId: busy,
+            startedAt: now - 3600 + index,
+            message: `Codex build ${index + 1} passed`,
+        }),
+    );
+    const dialog = page.getByRole('dialog');
+
+    async function latestShown(expected: number[]) {
+        await dialog.getByText('Latest in Inbox').waitFor();
+        const links = dialog.locator('a[href^="/inbox/"]');
+        await page.waitForFunction(
+            (count) => document.querySelectorAll('[role=dialog] a[href^="/inbox/"]').length === count,
+            expected.length,
+        );
+        const hrefs = await links.evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute('href')));
+        assert.deepEqual(
+            hrefs,
+            expected.map((id) => `/inbox/${id}`),
+        );
+    }
+
+    async function closeSheet() {
+        await dialog.getByRole('button', { name: 'Done' }).click();
+        await dialog.waitFor({ state: 'hidden' });
+    }
+
+    await page.reload();
+    await page.waitForSelector('main[data-screen=home]');
+    await page.locator(`[data-connection="${quiet}"]`).click();
+    await latestShown([backup]);
+    await closeSheet();
+
+    await page.goto('/connections');
+    await page.waitForSelector('main[data-screen=connections]');
+    await page.locator(`[data-connection="${quiet}"]`).click();
+    await latestShown([backup]);
+    await closeSheet();
+
+    await page.goto(`/connections/${busy}`);
+    await page.waitForSelector('main[data-screen=connections]');
+    await latestShown([builds[20], builds[19]]);
+    await closeSheet();
+    await page.locator(`[data-connection="${quiet}"]`).click();
+    await latestShown([backup]);
+
+    const newer = installation.seedEntry(email, {
+        connectionId: quiet,
+        startedAt: now + 60,
+        message: 'Morning summary ready',
+    });
+    const notifySwitch = dialog.getByRole('switch', { name: 'Allow Claude Desktop to send you notifications' });
+    await notifySwitch.click();
+    await latestShown([newer, backup]);
+
+    await context.close();
+});
+
+void test('keyboard focus stays on Done in the connection sheet when a revocation answers after its alert closes', async () => {
+    const email = 'revoke-focus@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Iris Vega', {
+        width: 1280,
+        height: 800,
+    });
+    const codex = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
+    await page.route(`**/connections/${codex}/revocation`, async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await route.continue();
+    });
+    const focused = () =>
+        page.evaluate(() => ({
+            text: document.activeElement === document.body ? '<body>' : document.activeElement?.textContent?.trim(),
+            inSheet: Boolean(document.activeElement?.closest('[role=dialog]')),
+        }));
+
+    await page.goto(`/connections/${codex}`);
+    const sheet = page.getByRole('dialog', { name: 'Codex CLI' });
+    const alert = page.getByRole('alertdialog');
+    const revokeConnection = sheet.getByRole('button', { name: 'Revoke connection' });
+
+    await revokeConnection.focus();
+    await page.keyboard.press('Enter');
+    await alert.getByRole('button', { name: 'Cancel' }).focus();
+    await page.keyboard.press('Enter');
+    await alert.waitFor({ state: 'hidden' });
+    assert.deepEqual(await focused(), { text: 'Revoke connection', inSheet: true });
+
+    await page.keyboard.press('Enter');
+    await alert.getByRole('button', { name: 'Revoke' }).focus();
+    const answered = page.waitForResponse(`**/connections/${codex}/revocation`);
+    await page.keyboard.press('Enter');
+    await alert.waitFor({ state: 'hidden' });
+    await answered;
+    await revokeConnection.waitFor({ state: 'detached' });
+    await sheet.getByText('This connection can’t be used again.', { exact: false }).waitFor();
+    assert.deepEqual(await focused(), { text: 'Done', inSheet: true });
+
+    await context.close();
+});

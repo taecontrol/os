@@ -110,5 +110,9 @@ async fn address(typed: &str, console: &mut Console) -> laravel::Result<Option<S
 }
 
 async fn find(email: &str) -> laravel::Result<Option<User>> {
-    User::first_where(User::email.eq(email)).await
+    User::query()
+        .use_write_connection()
+        .filter(User::email.eq(email))
+        .first()
+        .await
 }

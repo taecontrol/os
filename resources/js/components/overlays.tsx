@@ -55,6 +55,7 @@ export function ConfirmAlert({
     description,
     confirmLabel,
     onConfirm,
+    finalFocus,
 }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
@@ -63,6 +64,7 @@ export function ConfirmAlert({
     description: ReactNode;
     confirmLabel: string;
     onConfirm: () => void;
+    finalFocus?: () => HTMLElement | null;
 }) {
     return (
         <AlertDialog
@@ -71,7 +73,10 @@ export function ConfirmAlert({
             onOpenChangeComplete={onClosed ? (next) => !next && onClosed() : undefined}
         >
             <AlertDialogBackdrop className="fixed inset-0 bg-black/40" />
-            <AlertDialogContent className="fixed top-1/2 left-1/2 w-[min(300px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-white text-center shadow-[0_20px_50px_-12px_oklch(0_0_0/0.35)] dark:bg-neutral-900 dark:ring-1 dark:ring-white/[0.08]">
+            <AlertDialogContent
+                finalFocus={finalFocus}
+                className="fixed top-1/2 left-1/2 w-[min(300px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-white text-center shadow-[0_20px_50px_-12px_oklch(0_0_0/0.35)] dark:bg-neutral-900 dark:ring-1 dark:ring-white/[0.08]"
+            >
                 <div className="px-5 pt-5 pb-4">
                     <AlertDialogTitle className="text-[17px] leading-[22px] font-semibold text-balance [overflow-wrap:anywhere]">
                         {title}

@@ -44,19 +44,27 @@ pub async fn edit(request: Request) -> laravel::Result<Page> {
 }
 
 pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
-    let Some(mut user) = linked_user(&request).await? else {
+    let Some(linked) = linked_user(&request).await? else {
         return Ok(dead_link().into_response());
     };
     let chosen: ChosenPassword = request.validate().await?;
 
-    db::transaction(async |_| {
-        update!(user {
+    let chosen_by = db::transaction(async |_| {
+        let link_unused = User::query().filter(User::id.eq(linked.id) & User::password.eq(&linked.password));
+        let written = update!(link_unused {
             password: &chosen.password
         })
         .await?;
-        push::forget_every_device(user.id).await
+        if written == 0 {
+            return Ok(None);
+        }
+        push::forget_every_device(linked.id).await?;
+        User::find(linked.id).await
     })
     .await?;
+    let Some(user) = chosen_by else {
+        return Ok(dead_link().into_response());
+    };
     auth.login(&user).remember(true).await?;
 
     Ok(redirect!(home::show).into_response())
@@ -69,7 +77,12 @@ async fn linked_user(request: &Request) -> laravel::Result<Option<User>> {
     let Some(id) = request.route("user").and_then(|id| id.parse::<i64>().ok()) else {
         return Ok(None);
     };
-    let Some(user) = User::find(id).await? else {
+    let Some(user) = User::query()
+        .use_write_connection()
+        .filter(User::id.eq(id))
+        .first()
+        .await?
+    else {
         return Ok(None);
     };
 
