@@ -18,28 +18,10 @@ use laravel::testing::prelude::*;
 use rmcp::model::{CallToolResult, JsonObject, Tool};
 use serde_json::Value;
 use support::probe::{self, ProbeNote};
-
-fn with_probe() -> Application {
-    app::testing::configure_shipping(vec![probe::module()])
-        .with_env("MODULES", "probe")
-        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
-        .create()
-}
+use support::{latest_entry, structured};
 
 fn race_app() -> Application {
-    let (connection, url) = match std::env::var("DATABASE_URL") {
-        Ok(url) if url.starts_with("postgres") => {
-            let base = url.rsplit_once('/').map_or(url.as_str(), |(base, _)| base);
-            ("postgres", format!("{base}/os_spaces_race"))
-        }
-        _ => ("sqlite", "sqlite://storage/app/spaces-race.sqlite?mode=rwc".to_owned()),
-    };
-    app::testing::shipping(vec![probe::module()])
-        .with_env("MODULES", "probe")
-        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
-        .with_env("DB_CONNECTION", connection)
-        .with_env("DATABASE_URL", url)
-        .create()
+    support::race_app("spaces")
 }
 
 async fn space(owner: &User, name: &str) -> laravel::Result<SpaceId> {
@@ -64,24 +46,11 @@ async fn allow(owner: &User, issued: &Issued, capability: app::capabilities::Cap
     assert_eq!(change, Change::Applied);
 }
 
-fn structured(response: &Value) -> &Value {
-    &response["result"]["structuredContent"]
-}
-
 fn text(response: &Value) -> String {
     response["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_default()
         .to_owned()
-}
-
-async fn latest_entry(owner: &User) -> laravel::Result<AuditEntry> {
-    let entry = AuditEntry::query()
-        .filter(AuditEntry::user_id.eq(owner.id))
-        .order_by(AuditEntry::id.desc())
-        .first()
-        .await?;
-    Ok(entry.expect("the attempt left an audit entry"))
 }
 
 async fn notes_in(owner: &User, space: SpaceId) -> laravel::Result<Vec<ProbeNote>> {
@@ -257,7 +226,7 @@ async fn users_create_rename_and_delete_their_own_spaces(app: Application) -> la
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn no_user_can_see_or_change_another_users_spaces(app: Application) -> laravel::Result<()> {
     let alice = support::user("spaces-alice@example.com").await?;
     let bob = support::user("spaces-bob@example.com").await?;
@@ -342,7 +311,7 @@ async fn no_user_can_see_or_change_another_users_spaces(app: Application) -> lar
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn the_schema_scopes_grants_and_space_owned_rows_to_their_user(_app: Application) -> laravel::Result<()> {
     let owner = support::user("schema@example.com").await?;
     let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
@@ -507,7 +476,7 @@ async fn space_foreign_key_cascades(driver: Driver, table: &str) -> laravel::Res
         .any(|definition| definition.contains("(user_id, space_id) REFERENCES spaces(user_id, id) ON DELETE CASCADE")))
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn core_owns_the_space_argument_of_every_space_tool(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("schema-injection@example.com").await?;
@@ -608,7 +577,7 @@ async fn a_module_tool_cannot_declare_its_own_space_argument() {
     );
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn a_granted_write_lands_in_its_space_and_the_audit_records_the_verified_space(
     app: Application,
 ) -> laravel::Result<()> {
@@ -657,7 +626,7 @@ async fn a_granted_write_lands_in_its_space_and_the_audit_records_the_verified_s
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn every_unverifiable_space_is_refused_identically_without_leaking_it(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("uniform@example.com").await?;
@@ -711,7 +680,7 @@ async fn every_unverifiable_space_is_refused_identically_without_leaking_it(app:
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn list_spaces_appears_only_for_connections_that_reach_a_space_on_an_enabled_module(
     app: Application,
 ) -> laravel::Result<()> {
@@ -778,7 +747,7 @@ async fn list_spaces_appears_only_for_connections_that_reach_a_space_on_an_enabl
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn an_optional_space_read_filters_in_sql_before_counting_and_never_widens(
     app: Application,
 ) -> laravel::Result<()> {
@@ -844,7 +813,7 @@ async fn an_optional_space_read_filters_in_sql_before_counting_and_never_widens(
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn every_grant_reader_ignores_rows_of_the_wrong_scope(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("scope-shape@example.com").await?;
@@ -1014,7 +983,7 @@ async fn every_grant_reader_ignores_rows_of_the_wrong_scope(app: Application) ->
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn users_grant_and_remove_space_access_per_capability(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("space-grants@example.com").await?;
@@ -1121,7 +1090,7 @@ async fn users_grant_and_remove_space_access_per_capability(app: Application) ->
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn renaming_keeps_access_and_deleting_cascades_but_keeps_inbox_history(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("lifecycle@example.com").await?;
@@ -1202,7 +1171,7 @@ async fn renaming_keeps_access_and_deleting_cascades_but_keeps_inbox_history(app
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn home_counts_spaces_and_those_open_to_active_connections(app: Application) -> laravel::Result<()> {
     let owner = support::user("home-spaces@example.com").await?;
     let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
@@ -1227,7 +1196,7 @@ async fn home_counts_spaces_and_those_open_to_active_connections(app: Applicatio
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn deleting_a_user_deletes_their_spaces_grants_and_space_data(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("leaving@example.com").await?;
@@ -1444,7 +1413,7 @@ async fn a_space_delete_waits_for_a_grant_change_and_then_removes_its_grant(
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn paused_modules_refuse_web_space_grant_changes_and_clear_space_ignores_wrong_scope(
     app: Application,
 ) -> laravel::Result<()> {
