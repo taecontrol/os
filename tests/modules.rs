@@ -519,10 +519,11 @@ async fn refusals_follow_the_agreed_precedence_over_module_state(app: Applicatio
 }
 
 #[laravel::test(app = support::with_probe)]
-async fn an_unreadable_modules_table_lets_no_agent_action_run(app: Application) -> laravel::Result<()> {
+async fn an_unreadable_modules_table_fails_every_module_surface_closed(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
-    let owner = support::user("unreadable-gate@example.com").await?;
+    let owner = support::user("unreadable@example.com").await?;
     let issued = granted(&owner, Client::ClaudeAi).await?;
+    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
     let before = entry_count(&owner).await?;
 
     db::query!("DROP TABLE modules").statement().await?;
@@ -542,17 +543,6 @@ async fn an_unreadable_modules_table_lets_no_agent_action_run(app: Application) 
     .await;
     assert_eq!(listed["error"]["code"], -32603);
 
-    Ok(())
-}
-
-#[laravel::test(app = support::with_probe)]
-async fn an_unreadable_modules_table_blocks_module_writes(app: Application) -> laravel::Result<()> {
-    modules::turn(probe::KEY, Switch::On).await?;
-    let owner = support::user("unreadable-web@example.com").await?;
-    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
-
-    db::query!("DROP TABLE modules").statement().await?;
-
     let blocked = app
         .post("/probe/notes")
         .with_cookies_from(&signed_in)
@@ -560,23 +550,7 @@ async fn an_unreadable_modules_table_blocks_module_writes(app: Application) -> l
         .await;
     assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
 
-    Ok(())
-}
-
-#[laravel::test(app = support::with_probe)]
-async fn an_unreadable_modules_table_skips_module_jobs(app: Application) -> laravel::Result<()> {
-    modules::turn(probe::KEY, Switch::On).await?;
-
-    db::query!("DROP TABLE modules").statement().await?;
-
     app.job(SweepNotes).await.assert_deleted();
-
-    Ok(())
-}
-
-#[laravel::test(app = support::with_probe)]
-async fn an_unreadable_modules_table_fails_the_operator_commands(app: Application) -> laravel::Result<()> {
-    db::query!("DROP TABLE modules").statement().await?;
 
     app.command("module:list")
         .await
