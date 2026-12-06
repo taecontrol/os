@@ -17,13 +17,7 @@ use laravel::db::{self, Driver, values};
 use laravel::testing::prelude::*;
 use serde_json::Value;
 use support::probe::{self, ProbeNote, SweepNotes, WriteNote};
-
-fn with_probe() -> Application {
-    app::testing::configure_shipping(vec![probe::module()])
-        .with_env("MODULES", "probe")
-        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
-        .create()
-}
+use support::{latest_entry, structured};
 
 fn shipped_but_not_installed() -> Application {
     app::testing::configure_shipping(vec![probe::module()])
@@ -32,23 +26,7 @@ fn shipped_but_not_installed() -> Application {
 }
 
 fn race_app() -> Application {
-    let (connection, url) = race_database();
-    app::testing::shipping(vec![probe::module()])
-        .with_env("MODULES", "probe")
-        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
-        .with_env("DB_CONNECTION", connection)
-        .with_env("DATABASE_URL", url)
-        .create()
-}
-
-fn race_database() -> (&'static str, String) {
-    match std::env::var("DATABASE_URL") {
-        Ok(url) if url.starts_with("postgres") => {
-            let base = url.rsplit_once('/').map_or(url.as_str(), |(base, _)| base);
-            ("postgres", format!("{base}/os_modules_race"))
-        }
-        _ => ("sqlite", "sqlite://storage/app/modules-race.sqlite?mode=rwc".to_owned()),
-    }
+    support::race_app("modules")
 }
 
 async fn work(owner_id: i64) -> laravel::Result<SpaceId> {
@@ -94,19 +72,6 @@ async fn write(app: &Application, token: &str, body: &str) -> (StatusCode, Value
 
 async fn write_in(app: &Application, token: &str, space: SpaceId, body: &str) -> (StatusCode, Value) {
     support::call_tool(app, token, probe::TOOL, json!({ "body": body, "space": space.get() })).await
-}
-
-fn structured(response: &Value) -> &Value {
-    &response["result"]["structuredContent"]
-}
-
-async fn latest_entry(owner: &User) -> laravel::Result<AuditEntry> {
-    let entry = AuditEntry::query()
-        .filter(AuditEntry::user_id.eq(owner.id))
-        .order_by(AuditEntry::id.desc())
-        .first()
-        .await?;
-    Ok(entry.expect("the attempt left an audit entry"))
 }
 
 async fn entry_count(owner: &User) -> laravel::Result<u64> {
@@ -225,7 +190,7 @@ async fn modules_this_os_cannot_install_stop_it_from_booting() {
     );
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn an_installed_module_starts_off_until_the_operator_turns_it_on(app: Application) -> laravel::Result<()> {
     let owner = support::user("starts-off@example.com").await?;
     let issued = granted(&owner, Client::ClaudeAi).await?;
@@ -268,7 +233,7 @@ async fn an_installed_module_starts_off_until_the_operator_turns_it_on(app: Appl
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn a_granted_connection_sees_and_runs_the_tool_once_the_module_is_on(app: Application) -> laravel::Result<()> {
     app.command("module:on probe")
         .await
@@ -315,7 +280,7 @@ async fn a_granted_connection_sees_and_runs_the_tool_once_the_module_is_on(app: 
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_and_core(
     app: Application,
 ) -> laravel::Result<()> {
@@ -362,7 +327,7 @@ async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_a
     let blocked_write = app
         .post("/probe/notes")
         .with_cookies_from(&signed_in)
-        .json(json!({ "body": "Typed while off" }))
+        .json(json!({ "body": "Typed while off", "space": work(owner.id).await?.get() }))
         .await;
     assert_eq!(blocked_write.status(), StatusCode::CONFLICT);
 
@@ -412,7 +377,7 @@ async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_a
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn turning_a_module_back_on_restores_suspended_grants_but_not_removed_ones(
     app: Application,
 ) -> laravel::Result<()> {
@@ -514,7 +479,7 @@ fn the_gate_decides_liveness_then_grant_then_module_then_approval() {
     }
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn refusals_follow_the_agreed_precedence_over_module_state(app: Application) -> laravel::Result<()> {
     let owner = support::user("precedence@example.com").await?;
     let ungranted = support::connection(&owner, Client::ClaudeAi, 30).await?;
@@ -550,52 +515,15 @@ async fn refusals_follow_the_agreed_precedence_over_module_state(app: Applicatio
     assert_eq!(invalid.reason, Some(Reason::InvalidInput));
     assert!(notes_of(&owner).await?.is_empty());
 
-    modules::turn(probe::KEY, Switch::Off).await?;
-    let revoked = granted(&owner, Client::ClaudeAi).await?;
-    let blocked = granted(&owner, Client::ClaudeCode).await?;
-    let expiring = support::connection(&owner, Client::Codex, 7).await?;
-    let space = work(owner.id).await?;
-    grants::set(
-        owner.id,
-        expiring.connection_id,
-        probe::WRITE,
-        GrantScope::Space(space),
-        GrantMode::Allow,
-    )
-    .await?;
-    app::agents::revoke(owner.id, revoked.connection_id).await?;
-    let before = entry_count(&owner).await?;
-
-    assert_eq!(write(&app, &revoked.token, "x").await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(write(&app, &blocked.token, "x").await.0, StatusCode::UNAUTHORIZED);
-    app.travel(8.days());
-    assert_eq!(write(&app, &expiring.token, "x").await.0, StatusCode::UNAUTHORIZED);
-
-    let liveness = AuditEntry::query()
-        .filter(AuditEntry::user_id.eq(owner.id))
-        .order_by(AuditEntry::id.asc())
-        .get()
-        .await?;
-    let liveness = &liveness[before as usize..];
-    let reasons: Vec<Option<Reason>> = liveness.iter().map(|entry| entry.reason).collect();
-    assert_eq!(
-        reasons,
-        vec![
-            Some(Reason::ConnectionRevoked),
-            Some(Reason::ClientBlocked),
-            Some(Reason::ConnectionExpired)
-        ]
-    );
-    assert!(liveness.iter().all(|entry| entry.capability.is_none()));
-
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
-async fn an_unreadable_modules_table_lets_no_agent_action_run(app: Application) -> laravel::Result<()> {
+#[laravel::test(app = support::with_probe)]
+async fn an_unreadable_modules_table_fails_every_module_surface_closed(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
-    let owner = support::user("unreadable-gate@example.com").await?;
+    let owner = support::user("unreadable@example.com").await?;
     let issued = granted(&owner, Client::ClaudeAi).await?;
+    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
     let before = entry_count(&owner).await?;
 
     db::query!("DROP TABLE modules").statement().await?;
@@ -615,41 +543,15 @@ async fn an_unreadable_modules_table_lets_no_agent_action_run(app: Application) 
     .await;
     assert_eq!(listed["error"]["code"], -32603);
 
-    Ok(())
-}
-
-#[laravel::test(app = with_probe)]
-async fn an_unreadable_modules_table_blocks_module_writes(app: Application) -> laravel::Result<()> {
-    modules::turn(probe::KEY, Switch::On).await?;
-    let owner = support::user("unreadable-web@example.com").await?;
-    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
-
-    db::query!("DROP TABLE modules").statement().await?;
-
     let blocked = app
         .post("/probe/notes")
         .with_cookies_from(&signed_in)
-        .json(json!({ "body": "Must not save" }))
+        .json(json!({ "body": "Must not save", "space": work(owner.id).await?.get() }))
         .await;
     assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
-
-    Ok(())
-}
-
-#[laravel::test(app = with_probe)]
-async fn an_unreadable_modules_table_skips_module_jobs(app: Application) -> laravel::Result<()> {
-    modules::turn(probe::KEY, Switch::On).await?;
-
-    db::query!("DROP TABLE modules").statement().await?;
+    assert!(notes_of(&owner).await?.is_empty());
 
     app.job(SweepNotes).await.assert_deleted();
-
-    Ok(())
-}
-
-#[laravel::test(app = with_probe)]
-async fn an_unreadable_modules_table_fails_the_operator_commands(app: Application) -> laravel::Result<()> {
-    db::query!("DROP TABLE modules").statement().await?;
 
     app.command("module:list")
         .await
@@ -660,7 +562,7 @@ async fn an_unreadable_modules_table_fails_the_operator_commands(app: Applicatio
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn repeating_on_or_off_succeeds_without_changing_anything(app: Application) -> laravel::Result<()> {
     app.command("module:off probe")
         .await
@@ -699,7 +601,7 @@ async fn repeating_on_or_off_succeeds_without_changing_anything(app: Application
     Ok(())
 }
 
-#[laravel::test(app = with_probe)]
+#[laravel::test(app = support::with_probe)]
 async fn turning_off_reports_actions_that_are_still_running(app: Application) -> laravel::Result<()> {
     modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("still-running@example.com").await?;

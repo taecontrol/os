@@ -19,7 +19,8 @@ import {
 import { InboxRow, type InboxEntrySummary } from '../components/inbox';
 import { moveName } from '../components/list-motion';
 import { screenChange } from '../components/motion';
-import { NameForm, SpaceSheet, visit, type SpacesSummary } from '../components/spaces';
+import { ResponsiveSheet } from '../components/overlays';
+import { NameForm, visit, type SpacesSummary } from '../components/spaces';
 import { Breakable } from '../components/sheet';
 import { ThisDevice, leaveThisDevice } from '../components/this-device';
 import {
@@ -238,7 +239,7 @@ function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl
                     </Button>
                 </div>
                 {sheet}
-                <SpaceSheet open={creatingSpace} onOpenChange={setCreatingSpace}>
+                <ResponsiveSheet open={creatingSpace} onOpenChange={setCreatingSpace}>
                     {creatingSpace ? (
                         <NameForm
                             title="New Space"
@@ -250,7 +251,7 @@ function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl
                             onCancel={() => setCreatingSpace(false)}
                         />
                     ) : null}
-                </SpaceSheet>
+                </ResponsiveSheet>
             </Page>
         </>
     );

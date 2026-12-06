@@ -4,7 +4,7 @@ pub mod probe;
 
 use app::agents::{self, Approval, Issued};
 use app::clients::Client;
-use app::models::User;
+use app::models::{AuditEntry, User};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::model::create;
@@ -26,6 +26,32 @@ pub const OTHER_PHONE_SECRET: &str = "ZGVmZ2hpamtsbW5vcHFycw";
 pub fn with_agents() -> Application {
     app::testing::configure()
         .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
+        .create()
+}
+
+pub fn with_probe() -> Application {
+    app::testing::configure_shipping(vec![probe::module()])
+        .with_env("MODULES", "probe")
+        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
+        .create()
+}
+
+pub fn race_app(database: &str) -> Application {
+    let (connection, url) = match std::env::var("DATABASE_URL") {
+        Ok(url) if url.starts_with("postgres") => {
+            let base = url.rsplit_once('/').map_or(url.as_str(), |(base, _)| base);
+            ("postgres", format!("{base}/os_{database}_race"))
+        }
+        _ => (
+            "sqlite",
+            format!("sqlite://storage/app/{database}-race.sqlite?mode=rwc"),
+        ),
+    };
+    app::testing::shipping(vec![probe::module()])
+        .with_env("MODULES", "probe")
+        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
+        .with_env("DB_CONNECTION", connection)
+        .with_env("DATABASE_URL", url)
         .create()
 }
 
@@ -254,15 +280,18 @@ pub async fn rpc(app: &Application, token: &str, body: Value) -> (StatusCode, Va
 pub async fn tool_names(app: &Application, token: &str) -> Vec<String> {
     let (status, json) = rpc(app, token, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
     assert_eq!(status, StatusCode::OK);
-    json["result"]["tools"]
+    let tools = json["result"]["tools"]
         .as_array()
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
-                .collect()
+        .unwrap_or_else(|| panic!("tools/list answers with a tools array: {json}"));
+    tools
+        .iter()
+        .map(|tool| {
+            tool["name"]
+                .as_str()
+                .unwrap_or_else(|| panic!("every listed tool has a name: {tool}"))
+                .to_owned()
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 pub async fn call_tool(app: &Application, token: &str, name: &str, arguments: Value) -> (StatusCode, Value) {
@@ -277,4 +306,17 @@ pub async fn call_tool(app: &Application, token: &str, name: &str, arguments: Va
         }),
     )
     .await
+}
+
+pub fn structured(response: &Value) -> &Value {
+    &response["result"]["structuredContent"]
+}
+
+pub async fn latest_entry(owner: &User) -> laravel::Result<AuditEntry> {
+    let entry = AuditEntry::query()
+        .filter(AuditEntry::user_id.eq(owner.id))
+        .order_by(AuditEntry::id.desc())
+        .first()
+        .await?;
+    Ok(entry.expect("the attempt left an audit entry"))
 }

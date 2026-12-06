@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use laravel::db::{self, col};
 use laravel::model::create;
 use rmcp::model::{CallToolResult, JsonObject, Tool, ToolAnnotations};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -334,22 +335,19 @@ pub async fn summaries(owner_id: i64, entry_ids: &[i64]) -> laravel::Result<Hash
         return Ok(HashMap::new());
     }
 
-    let rows = Notification::query()
-        .filter(Notification::user_id.eq(owner_id) & Notification::audit_entry_id.is_in(entry_ids.to_vec()))
+    let rows: Vec<(i64, String, bool)> = db::table("notifications")
+        .select((
+            "audit_entry_id",
+            "message",
+            db::raw!("details IS NOT NULL").alias("has_details"),
+        ))
+        .filter(col("user_id").eq(owner_id) & col("audit_entry_id").is_in(entry_ids.to_vec()))
         .get()
         .await?;
 
     Ok(rows
         .into_iter()
-        .map(|row| {
-            (
-                row.audit_entry_id,
-                Summary {
-                    message: row.message,
-                    has_details: row.details.is_some(),
-                },
-            )
-        })
+        .map(|(audit_entry_id, message, has_details)| (audit_entry_id, Summary { message, has_details }))
         .collect())
 }
 

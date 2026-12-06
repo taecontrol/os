@@ -1,5 +1,6 @@
 import { Link, router, type InertiaLinkProps } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
+import { SwitchThumb } from '@ui-sdk/react/switch';
 import { useEffect, useState, type ReactNode } from 'react';
 import { clients, type ClientKey } from './clients';
 import { moveName } from './list-motion';
@@ -401,6 +402,14 @@ export function LockIcon() {
             <rect x="4.25" y="8.75" width="11.5" height="8" rx="2" />
             <path d="M6.75 8.75V6.5a3.25 3.25 0 0 1 6.5 0v2.25" />
         </Icon>
+    );
+}
+
+export function SwitchTrack() {
+    return (
+        <span className="flex h-[28px] w-[46px] items-center rounded-full bg-[#898989] p-[3px] transition-colors duration-200 group-aria-checked:bg-[#187848] dark:bg-[#636363] dark:group-aria-checked:bg-[#258c56]">
+            <SwitchThumb className="size-[22px] rounded-full bg-white shadow-[0_1px_3px_#0003] transition-transform duration-200 group-aria-checked:translate-x-[18px]" />
+        </span>
     );
 }
 

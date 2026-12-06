@@ -38,7 +38,7 @@
 
 **Attempt**: an agent call that names a catalog capability, or an authentication check that finds a revoked, expired, or blocked connection.
 
-**Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused, and holds pending `ask` approvals.
+**Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused. Pending `ask` approvals will also land here once approvals are built (#20).
 
 **Push subscription**: the push address and encryption keys a phone's browser issues for OS, held under the user who turned notifications on for that phone. Only that user's tap creates one; turning off, signing out on that phone, a new password, and deleting the user remove it. The address and its keys are secrets.
 

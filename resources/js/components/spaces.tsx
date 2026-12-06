@@ -1,20 +1,13 @@
 import { router } from '@inertiajs/react';
-import {
-    AlertDialog,
-    AlertDialogBackdrop,
-    AlertDialogClose,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogTitle,
-} from '@ui-sdk/react/alert-dialog';
 import { Button } from '@ui-sdk/react/button';
-import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
+import { DialogClose, DialogTitle } from '@ui-sdk/react/dialog';
 import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input } from '@ui-sdk/react/input';
-import { Switch, SwitchThumb } from '@ui-sdk/react/switch';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Switch } from '@ui-sdk/react/switch';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ClientKey } from './clients';
-import { useMedia } from './list-motion';
+import { xsrfToken } from './csrf';
+import { ConfirmAlert } from './overlays';
 import {
     ChevronLeftIcon,
     ChevronRightIcon,
@@ -23,6 +16,7 @@ import {
     Notice,
     PlusIcon,
     Spinner,
+    SwitchTrack,
     card,
     focusRing,
     groupRowButton,
@@ -72,7 +66,7 @@ export interface SpacesSummary {
     paused: boolean;
 }
 
-export const nameLimit = 64;
+const nameLimit = 64;
 const counterFrom = 48;
 const couldNotSave = 'Couldn’t save this change. Try again.';
 const pausedNote = 'Spaces are paused on this OS. Your Spaces and permissions are kept.';
@@ -83,11 +77,11 @@ class MissingSpaceError extends Error {
     }
 }
 
-export function isMissingSpaceError(error: unknown) {
+function isMissingSpaceError(error: unknown) {
     return error instanceof MissingSpaceError;
 }
 
-export function hasEnded(liveness: Status) {
+function hasEnded(liveness: Status) {
     return liveness === 'revoked' || liveness === 'ended';
 }
 
@@ -95,45 +89,72 @@ function reaching(grant: SpaceGrantRow) {
     return grant.mode === 'allow' || grant.mode === 'ask';
 }
 
-export function grantedKeys(grants: SpaceGrantRow[], connectionId: number, spaceId: number) {
-    return grants
-        .filter((grant) => grant.connectionId === connectionId && grant.spaceId === spaceId && reaching(grant))
-        .map((grant) => grant.capability);
+export interface SpaceGrantIndex {
+    keys: (connectionId: number, spaceId: number) => string[];
+    holders: (spaceId: number) => Holder[];
+    isOpen: (spaceId: number) => boolean;
 }
 
-export function accessLabel(keys: string[], capabilities: SpaceCapability[]) {
+export function indexSpaceGrants(
+    grants: SpaceGrantRow[],
+    connections: Holder[],
+    capabilities: SpaceCapability[],
+): SpaceGrantIndex {
+    const byPair = new Map<string, string[]>();
+    const spacesByConnection = new Map<number, Set<number>>();
+    const openSpaces = new Set<number>();
+    const on = new Set(capabilities.filter((capability) => capability.on).map((capability) => capability.key));
+    const activeIds = new Set(
+        connections.filter((connection) => connection.liveness === 'active').map((connection) => connection.id),
+    );
+
+    for (const grant of grants) {
+        if (!reaching(grant)) continue;
+        const pairKey = `${grant.connectionId}:${grant.spaceId}`;
+        const list = byPair.get(pairKey);
+        if (list) list.push(grant.capability);
+        else byPair.set(pairKey, [grant.capability]);
+
+        let connectionSpaces = spacesByConnection.get(grant.connectionId);
+        if (!connectionSpaces) {
+            connectionSpaces = new Set();
+            spacesByConnection.set(grant.connectionId, connectionSpaces);
+        }
+        connectionSpaces.add(grant.spaceId);
+
+        if (activeIds.has(grant.connectionId) && on.has(grant.capability)) {
+            openSpaces.add(grant.spaceId);
+        }
+    }
+
+    const holdersBySpace = new Map<number, Holder[]>();
+    for (const connection of connections) {
+        if (hasEnded(connection.liveness)) continue;
+        const spaceIds = spacesByConnection.get(connection.id);
+        if (!spaceIds) continue;
+        for (const spaceId of spaceIds) {
+            const list = holdersBySpace.get(spaceId);
+            if (list) list.push(connection);
+            else holdersBySpace.set(spaceId, [connection]);
+        }
+    }
+
+    return {
+        keys: (connectionId, spaceId) => byPair.get(`${connectionId}:${spaceId}`) ?? [],
+        holders: (spaceId) => holdersBySpace.get(spaceId) ?? [],
+        isOpen: (spaceId) => openSpaces.has(spaceId),
+    };
+}
+
+function accessLabel(keys: string[], capabilities: SpaceCapability[]) {
     const held = capabilities.filter((capability) => keys.includes(capability.key));
     if (capabilities.length > 1 && held.length === capabilities.length) return 'Full access';
     if (held.length === 1) return held[0].title;
     return `${held.length} of ${capabilities.length}`;
 }
 
-export function holdersOf(spaceId: number, grants: SpaceGrantRow[], connections: Holder[]) {
-    return connections.filter(
-        (connection) => !hasEnded(connection.liveness) && grantedKeys(grants, connection.id, spaceId).length > 0,
-    );
-}
-
-export function isOpen(
-    spaceId: number,
-    grants: SpaceGrantRow[],
-    connections: Holder[],
-    capabilities: SpaceCapability[],
-) {
-    const on = new Set(capabilities.filter((capability) => capability.on).map((capability) => capability.key));
-    return connections.some(
-        (connection) =>
-            connection.liveness === 'active' && grantedKeys(grants, connection.id, spaceId).some((key) => on.has(key)),
-    );
-}
-
 export function allPaused(capabilities: SpaceCapability[]) {
     return capabilities.length > 0 && capabilities.every((capability) => !capability.on);
-}
-
-function xsrfToken() {
-    const cookie = document.cookie.split('; ').find((entry) => entry.startsWith('XSRF-TOKEN='));
-    return cookie ? decodeURIComponent(cookie.slice('XSRF-TOKEN='.length)) : '';
 }
 
 type JsonOutcome<T = unknown> =
@@ -195,7 +216,7 @@ async function sendJson<T = unknown>(
     }
 }
 
-export function reloadPageProps(only?: string[]) {
+function reloadPageProps(only?: string[]) {
     return new Promise<boolean>((resolve) => {
         let settled = false;
         const done = (ok: boolean) => {
@@ -275,43 +296,7 @@ function messageOf(error: unknown) {
     return error instanceof Error ? error.message : couldNotSave;
 }
 
-export function SpaceSheet({
-    open,
-    onOpenChange,
-    onClosed,
-    children,
-}: {
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
-    onClosed?: () => void;
-    children: ReactNode;
-}) {
-    const centered = useMedia('(min-width: 768px), (prefers-reduced-motion: reduce)');
-    return (
-        <Dialog
-            open={open}
-            presentation={centered ? 'dialog' : 'sheet'}
-            onOpenChange={onOpenChange}
-            onOpenChangeComplete={(next) => !next && onClosed?.()}
-        >
-            <DialogBackdrop data-fade={centered ? '' : undefined} className="fixed inset-0 bg-black/30" />
-            <DialogContent
-                initialFocus="content"
-                className="flex max-h-[calc(100dvh-24px)] flex-col bg-neutral-50 outline-none data-[presentation=dialog]:fixed data-[presentation=dialog]:top-1/2 data-[presentation=dialog]:left-1/2 data-[presentation=dialog]:w-[min(424px,calc(100vw-24px))] data-[presentation=dialog]:-translate-x-1/2 data-[presentation=dialog]:-translate-y-1/2 data-[presentation=dialog]:rounded-[18px] data-[presentation=dialog]:pt-2 data-[presentation=dialog]:pb-4 data-[presentation=dialog]:ring-1 data-[presentation=dialog]:ring-black/[0.08] data-[presentation=sheet]:w-full data-[presentation=sheet]:rounded-t-[16px] data-[presentation=sheet]:pt-2 data-[presentation=sheet]:pb-[calc(var(--safe-bottom)+16px)] dark:bg-neutral-900 dark:data-[presentation=dialog]:ring-white/[0.08]"
-            >
-                {centered ? null : (
-                    <div
-                        aria-hidden="true"
-                        className="mx-auto h-1 w-9 rounded-full bg-neutral-300 dark:bg-neutral-700"
-                    />
-                )}
-                <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">{children}</div>
-            </DialogContent>
-        </Dialog>
-    );
-}
-
-export function SheetLabel({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
+function SheetLabel({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
     return (
         <div className="mt-5 mb-1.5 flex items-baseline justify-between gap-3 px-1">
             <p className={`text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>{children}</p>
@@ -440,9 +425,7 @@ export function ToggleRow({
                 aria-label={label}
                 className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md aria-disabled:cursor-wait disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
             >
-                <span className="flex h-[28px] w-[46px] items-center rounded-full bg-[#898989] p-[3px] transition-colors duration-200 group-aria-checked:bg-[#187848] dark:bg-[#636363] dark:group-aria-checked:bg-[#258c56]">
-                    <SwitchThumb className="size-[22px] rounded-full bg-white shadow-[0_1px_3px_#0003] transition-transform duration-200 group-aria-checked:translate-x-[18px]" />
-                </span>
+                <SwitchTrack />
             </Switch>
         </div>
     );
@@ -461,7 +444,7 @@ function enqueuePair(key: string, work: () => Promise<void>) {
     });
 }
 
-export function PairEditor({
+function PairEditor({
     space,
     connection,
     capabilities,
@@ -784,31 +767,14 @@ function DeleteSpaceAlert({
     onDelete: () => void;
 }) {
     return (
-        <AlertDialog open={open} onOpenChange={onOpenChange}>
-            <AlertDialogBackdrop className="fixed inset-0 bg-black/40" />
-            <AlertDialogContent className="fixed top-1/2 left-1/2 w-[min(300px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-white text-center shadow-[0_20px_50px_-12px_oklch(0_0_0/0.35)] dark:bg-neutral-900 dark:ring-1 dark:ring-white/[0.08]">
-                <div className="px-5 pt-5 pb-4">
-                    <AlertDialogTitle className="text-[17px] leading-[22px] font-semibold text-balance [overflow-wrap:anywhere]">
-                        Delete “{space.name}”?
-                    </AlertDialogTitle>
-                    <AlertDialogDescription className={`mt-1.5 text-[14px] leading-[19px] text-pretty ${muted}`}>
-                        Permanently deletes everything in this Space and removes agent access. Inbox history is kept.
-                    </AlertDialogDescription>
-                </div>
-                <div className="grid grid-cols-2 border-t border-neutral-200 dark:border-neutral-800">
-                    <AlertDialogClose className="h-12 text-[17px] text-neutral-900 outline-none hover:bg-neutral-50 focus-visible:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800 dark:focus-visible:bg-neutral-800">
-                        Cancel
-                    </AlertDialogClose>
-                    <AlertDialogClose
-                        value="confirm"
-                        onClick={onDelete}
-                        className="h-12 border-l border-neutral-200 text-[17px] font-semibold text-danger outline-none hover:bg-neutral-50 focus-visible:bg-neutral-100 dark:border-neutral-800 dark:text-danger-dark dark:hover:bg-neutral-800 dark:focus-visible:bg-neutral-800"
-                    >
-                        Delete
-                    </AlertDialogClose>
-                </div>
-            </AlertDialogContent>
-        </AlertDialog>
+        <ConfirmAlert
+            open={open}
+            onOpenChange={onOpenChange}
+            title={`Delete “${space.name}”?`}
+            description="Permanently deletes everything in this Space and removes agent access. Inbox history is kept."
+            confirmLabel="Delete"
+            onConfirm={onDelete}
+        />
     );
 }
 
@@ -816,14 +782,14 @@ type SpaceStep = { kind: 'detail' } | { kind: 'rename' } | { kind: 'pick' } | { 
 
 export function SpaceDetail({
     space,
-    grants,
+    index,
     capabilities,
     connections,
     onMissing,
     onDeleted,
 }: {
     space: SpaceListing;
-    grants: SpaceGrantRow[];
+    index: SpaceGrantIndex;
     capabilities: SpaceCapability[];
     connections: Holder[];
     onMissing: () => void;
@@ -837,9 +803,10 @@ export function SpaceDetail({
         setMoved(true);
         setStep(next);
     };
-    const holders = holdersOf(space.id, grants, connections);
+    const holders = index.holders(space.id);
+    const holderIds = new Set(holders.map((holder) => holder.id));
     const candidates = connections.filter(
-        (connection) => !hasEnded(connection.liveness) && !holders.some((holder) => holder.id === connection.id),
+        (connection) => !hasEnded(connection.liveness) && !holderIds.has(connection.id),
     );
     const paused = allPaused(capabilities);
 
@@ -912,7 +879,7 @@ export function SpaceDetail({
                     space={space}
                     connection={connection}
                     capabilities={capabilities}
-                    granted={grantedKeys(grants, connection.id, space.id)}
+                    granted={index.keys(connection.id, space.id)}
                     context="space"
                     backLabel={space.name}
                     focus
@@ -965,7 +932,7 @@ export function SpaceDetail({
                                             ) : null}
                                         </span>
                                         <span className={`shrink-0 text-[15px] ${muted}`}>
-                                            {accessLabel(grantedKeys(grants, holder.id, space.id), capabilities)}
+                                            {accessLabel(index.keys(holder.id, space.id), capabilities)}
                                         </span>
                                         <ChevronRightIcon />
                                     </Button>
@@ -1067,9 +1034,14 @@ export function useConnectionSpaces(connection: Holder) {
         void load();
     };
 
+    const index = useMemo(
+        () => (access ? indexSpaceGrants(access.grants, [connection], access.capabilities) : null),
+        [access, connection],
+    );
+
     let stepView: ReactNode = null;
-    if (step && access) {
-        const reached = access.spaces.filter((space) => grantedKeys(access.grants, id, space.id).length > 0);
+    if (step && access && index) {
+        const reached = access.spaces.filter((space) => index.keys(id, space.id).length > 0);
         if (step.kind === 'create') {
             stepView = (
                 <NameForm
@@ -1102,7 +1074,8 @@ export function useConnectionSpaces(connection: Holder) {
                 />
             );
         } else if (step.kind === 'pick') {
-            const open = access.spaces.filter((space) => !reached.some((held) => held.id === space.id));
+            const reachedIds = new Set(reached.map((held) => held.id));
+            const open = access.spaces.filter((space) => !reachedIds.has(space.id));
             stepView = (
                 <div className="mx-auto max-w-[420px]">
                     <BackRow label={connection.name} onBack={back} />
@@ -1136,7 +1109,7 @@ export function useConnectionSpaces(connection: Holder) {
                         space={space}
                         connection={connection}
                         capabilities={access.capabilities}
-                        granted={grantedKeys(access.grants, id, space.id)}
+                        granted={index.keys(id, space.id)}
                         context="connection"
                         backLabel={connection.name}
                         focus
@@ -1153,6 +1126,7 @@ export function useConnectionSpaces(connection: Holder) {
         <ConnectionSpaceSection
             connection={connection}
             access={access}
+            index={index}
             failed={failed}
             notice={notice}
             focusReturn={returned}
@@ -1178,6 +1152,7 @@ export function useConnectionSpaces(connection: Holder) {
 function ConnectionSpaceSection({
     connection,
     access,
+    index,
     failed,
     notice,
     focusReturn,
@@ -1188,6 +1163,7 @@ function ConnectionSpaceSection({
 }: {
     connection: Holder;
     access: SpaceAccess | null;
+    index: SpaceGrantIndex | null;
     failed: boolean;
     notice: string | null;
     focusReturn: boolean;
@@ -1218,9 +1194,9 @@ function ConnectionSpaceSection({
             </>
         );
     }
-    if (!access || access.capabilities.length === 0) return null;
+    if (!access || !index || access.capabilities.length === 0) return null;
     const ended = hasEnded(connection.liveness);
-    const reached = access.spaces.filter((space) => grantedKeys(access.grants, connection.id, space.id).length > 0);
+    const reached = access.spaces.filter((space) => index.keys(connection.id, space.id).length > 0);
     const paused = allPaused(access.capabilities);
     return (
         <div ref={label}>
@@ -1252,10 +1228,7 @@ function ConnectionSpaceSection({
                                     {space.name}
                                 </span>
                                 <span className={`shrink-0 text-[15px] ${muted}`}>
-                                    {accessLabel(
-                                        grantedKeys(access.grants, connection.id, space.id),
-                                        access.capabilities,
-                                    )}
+                                    {accessLabel(index.keys(connection.id, space.id), access.capabilities)}
                                 </span>
                                 <ChevronRightIcon />
                             </Button>

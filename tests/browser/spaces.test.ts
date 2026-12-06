@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { type Browser, type Page, chromium } from 'playwright';
-import { Installation, password } from './installation.ts';
+import { Installation } from './installation.ts';
 
 let browser: Browser;
 let installation: Installation;
@@ -20,24 +20,6 @@ after(async () => {
     await installation?.stop();
     await plain?.stop();
 });
-
-async function signedInPage(
-    on: Installation,
-    email: string,
-    name: string,
-    viewport: { width: number; height: number } = { width: 390, height: 844 },
-) {
-    await on.createUser(browser, email, name);
-    const context = await browser.newContext({ baseURL: on.url, viewport });
-    const page = await context.newPage();
-    page.setDefaultTimeout(20_000);
-    await page.goto('/login');
-    await page.fill('input[name=email]', email);
-    await page.fill('input[name=password]', password);
-    await page.press('input[name=password]', 'Enter');
-    await page.waitForSelector('main[data-screen=home]');
-    return { context, page };
-}
 
 async function shot(page: Page, name: string) {
     const folder = process.env.OS_BROWSER_SHOTS;
@@ -57,7 +39,7 @@ async function until(check: () => boolean) {
 
 void test('users create, rename, and delete Spaces, and duplicate names are refused', async () => {
     const email = 'spaces-crud@example.com';
-    const { context, page } = await signedInPage(installation, email, 'Ana Ruiz');
+    const { context, page } = await installation.signedInPage(browser, email, 'Ana Ruiz');
 
     await page.getByText('No Spaces yet').waitFor();
     await page.getByText('New Spaces start closed until you grant access.').waitFor();
@@ -123,7 +105,7 @@ void test('users create, rename, and delete Spaces, and duplicate names are refu
 
 void test('users give a connection access to a Space and remove it from the Space', async () => {
     const email = 'spaces-access@example.com';
-    const { context, page } = await signedInPage(installation, email, 'Ana Ruiz');
+    const { context, page } = await installation.signedInPage(browser, email, 'Ana Ruiz');
     const claude = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
     installation.seedConnection(email, { client: 'codex', name: 'Old laptop', revoked: true });
     const mamasan = installation.seedSpace(email, 'Mamasan');
@@ -168,7 +150,7 @@ void test('users give a connection access to a Space and remove it from the Spac
 
 void test('the connection sheet lists Space access and grants a Space per capability', async () => {
     const email = 'spaces-connection@example.com';
-    const { context, page } = await signedInPage(installation, email, 'Ana Ruiz');
+    const { context, page } = await installation.signedInPage(browser, email, 'Ana Ruiz');
     const claude = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
     const ended = installation.seedConnection(email, { client: 'codex', name: 'Old laptop', revoked: true });
     const mamasan = installation.seedSpace(email, 'Mamasan');
@@ -206,7 +188,7 @@ void test('the connection sheet lists Space access and grants a Space per capabi
 
 void test('the Inbox names the Space of each verified attempt and marks deleted Spaces', async () => {
     const email = 'spaces-inbox@example.com';
-    const { context, page } = await signedInPage(installation, email, 'Ana Ruiz');
+    const { context, page } = await installation.signedInPage(browser, email, 'Ana Ruiz');
     const claude = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
     const mamasan = installation.seedSpace(email, 'Mamasan');
     const now = Math.floor(Date.now() / 1000);
@@ -259,7 +241,7 @@ void test('the Inbox names the Space of each verified attempt and marks deleted 
 
 void test('an OS without Space modules keeps Space CRUD and hides Space access', async () => {
     const email = 'spaces-plain@example.com';
-    const { context, page } = await signedInPage(plain, email, 'Ana Ruiz');
+    const { context, page } = await plain.signedInPage(browser, email, 'Ana Ruiz');
     const claude = plain.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
 
     await page.goto('/spaces');
@@ -282,7 +264,7 @@ void test('an OS without Space modules keeps Space CRUD and hides Space access',
 
 void test('rapid grant toggles, dropped responses, fresh connection reads, inline create, and paused modules recover cleanly', async () => {
     const email = 'spaces-recovery@example.com';
-    const { context, page } = await signedInPage(installation, email, 'Ana Ruiz');
+    const { context, page } = await installation.signedInPage(browser, email, 'Ana Ruiz');
     const claude = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
 
     await page.reload();
@@ -298,15 +280,7 @@ void test('rapid grant toggles, dropped responses, fresh connection reads, inlin
     const readSwitch = sheet.getByRole('switch', { name: 'Read notes in Mamasan for Claude on iPhone' });
     await writeSwitch.click();
     await readSwitch.click();
-    const mamasanId = Number(
-        installation.spaceNames(email).length > 0
-            ? await page.evaluate(async (cid) => {
-                  const res = await fetch(`/connections/${cid}/spaces`, { headers: { Accept: 'application/json' } });
-                  const data = (await res.json()) as { spaces: { id: number }[] };
-                  return data.spaces[0].id;
-              }, claude)
-            : 0,
-    );
+    const mamasanId = installation.spaceId(email, 'Mamasan');
     await until(() => {
         const grants = installation.spaceGrants(claude, mamasanId);
         return grants.includes('probe.write') && grants.includes('probe.read');

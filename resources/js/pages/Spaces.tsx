@@ -1,14 +1,13 @@
 import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RefreshFailed, useFreshScreen, type Connection } from '../components/connections';
+import { ResponsiveSheet } from '../components/overlays';
 import {
     NameForm,
     SpaceDetail,
-    SpaceSheet,
     allPaused,
-    holdersOf,
-    isOpen,
+    indexSpaceGrants,
     visit,
     type SpaceCapability,
     type SpaceGrantRow,
@@ -52,9 +51,13 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
     const { refreshFailed } = useFreshScreen();
     const [creating, setCreating] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
+    const index = useMemo(
+        () => indexSpaceGrants(grants, connections, capabilities),
+        [grants, connections, capabilities],
+    );
     const shown = selectedSpaceId !== null ? spaces.find((space) => space.id === selectedSpaceId) : undefined;
-    const open = spaces.filter((space) => isOpen(space.id, grants, connections, capabilities));
-    const closed = spaces.filter((space) => !open.includes(space));
+    const open = spaces.filter((space) => index.isOpen(space.id));
+    const closed = spaces.filter((space) => !index.isOpen(space.id));
 
     function hide() {
         router.replace({
@@ -91,7 +94,7 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
     }
 
     const row = (space: SpaceListing) => {
-        const holders = holdersOf(space.id, grants, connections);
+        const holders = index.holders(space.id);
         return (
             <Button
                 key={space.id}
@@ -193,20 +196,20 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
                         ) : null}
                     </>
                 )}
-                <SpaceSheet open={shown !== undefined} onOpenChange={(next) => !next && hide()}>
+                <ResponsiveSheet open={shown !== undefined} onOpenChange={(next) => !next && hide()}>
                     {shown ? (
                         <SpaceDetail
                             key={shown.id}
                             space={shown}
-                            grants={grants}
+                            index={index}
                             capabilities={capabilities}
                             connections={connections}
                             onMissing={handleMissing}
                             onDeleted={() => setNotice(null)}
                         />
                     ) : null}
-                </SpaceSheet>
-                <SpaceSheet open={creating} onOpenChange={setCreating}>
+                </ResponsiveSheet>
+                <ResponsiveSheet open={creating} onOpenChange={setCreating}>
                     {creating ? (
                         <NameForm
                             title="New Space"
@@ -218,7 +221,7 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
                             onCancel={() => setCreating(false)}
                         />
                     ) : null}
-                </SpaceSheet>
+                </ResponsiveSheet>
             </Page>
         </>
     );

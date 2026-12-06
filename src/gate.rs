@@ -214,7 +214,7 @@ pub async fn run<A: Attempt>(
     }
 
     let stage = db::transaction_with_attempts(3, async |_| {
-        grants::sqlite_write_lock().await?;
+        crate::config::database::reserve_sqlite_writer().await?;
         let Some(connection) = Connection::query()
             .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(user_id))
             .shared_lock()

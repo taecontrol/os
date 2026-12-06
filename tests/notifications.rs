@@ -72,44 +72,8 @@ fn with_push_key() -> Application {
         .create()
 }
 
-async fn mcp_call(app: &Application, token: &str, body: Value) -> (StatusCode, Value) {
-    let response = app
-        .post("/mcp")
-        .token(token)
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .body(body.to_string())
-        .await;
-    let status = response.status();
-    let json = if status == StatusCode::OK {
-        response.json()
-    } else {
-        Value::Null
-    };
-    (status, json)
-}
-
-async fn list_tools(app: &Application, token: &str) -> Value {
-    let (status, json) = mcp_call(app, token, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
-    assert_eq!(status, StatusCode::OK);
-    json
-}
-
 async fn call_send(app: &Application, token: &str, arguments: Value) -> (StatusCode, Value) {
-    mcp_call(
-        app,
-        token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": {
-                "name": "send_notification",
-                "arguments": arguments
-            }
-        }),
-    )
-    .await
+    support::call_tool(app, token, "send_notification", arguments).await
 }
 
 #[laravel::test(app = with_push_key)]
@@ -119,8 +83,7 @@ async fn mcp_tools_list_reflects_grants_and_fails_closed_when_grants_unavailable
     let owner = support::user("tools-list@example.com").await?;
     let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
 
-    let empty = list_tools(&app, &issued.token).await;
-    assert_eq!(empty["result"]["tools"], json!([]));
+    assert!(support::tool_names(&app, &issued.token).await.is_empty());
     assert_eq!(
         AuditEntry::query()
             .filter(AuditEntry::user_id.eq(owner.id))
@@ -137,16 +100,19 @@ async fn mcp_tools_list_reflects_grants_and_fails_closed_when_grants_unavailable
         GrantMode::Allow,
     )
     .await?;
-    let allowed = list_tools(&app, &issued.token).await;
-    assert_eq!(allowed["result"]["tools"][0]["name"], "send_notification");
+    assert_eq!(
+        support::tool_names(&app, &issued.token).await,
+        vec!["send_notification"]
+    );
 
     db::query!("UPDATE grants SET mode = 'ask'").update().await?;
-    let ask = list_tools(&app, &issued.token).await;
-    assert_eq!(ask["result"]["tools"][0]["name"], "send_notification");
+    assert_eq!(
+        support::tool_names(&app, &issued.token).await,
+        vec!["send_notification"]
+    );
 
     db::query!("UPDATE grants SET mode = 'deny'").update().await?;
-    let denied = list_tools(&app, &issued.token).await;
-    assert_eq!(denied["result"]["tools"], json!([]));
+    assert!(support::tool_names(&app, &issued.token).await.is_empty());
 
     grants::remove(
         owner.id,
@@ -155,11 +121,15 @@ async fn mcp_tools_list_reflects_grants_and_fails_closed_when_grants_unavailable
         GrantScope::Installation,
     )
     .await?;
-    let removed = list_tools(&app, &issued.token).await;
-    assert_eq!(removed["result"]["tools"], json!([]));
+    assert!(support::tool_names(&app, &issued.token).await.is_empty());
 
     db::query!("DROP TABLE grants").statement().await?;
-    let failed = list_tools(&app, &issued.token).await;
+    let (_, failed) = support::rpc(
+        &app,
+        &issued.token,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await;
     assert_eq!(failed["error"]["code"], -32603);
 
     Ok(())
@@ -344,7 +314,6 @@ async fn resubscribing_increments_revision_and_spares_subscription_from_stale_41
 
     let owner_clone = owner.clone();
     let endpoint_clone = endpoint.clone();
-    let (transport, _) = FakeTransport::new(move |_| Answer::Gone);
     struct RenewingTransport {
         owner: app::models::User,
         endpoint: String,
@@ -367,7 +336,6 @@ async fn resubscribing_increments_revision_and_spares_subscription_from_stale_41
             })
         }
     }
-    let _ = transport;
     app.swap_as::<dyn PushTransport>(Arc::new(RenewingTransport {
         owner: owner_clone,
         endpoint: endpoint_clone,
@@ -488,17 +456,7 @@ async fn refusals_failures_invalid_input_and_fail_closed_gate_behave_as_agreed(
     let (_, unreachable) = call_send(&app, &issued.token, json!({ "message": "Apple 503" })).await;
     assert_eq!(unreachable["result"]["structuredContent"]["reason"], "unreachable");
 
-    let (_, unknown_tool) = mcp_call(
-        &app,
-        &issued.token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 9,
-            "method": "tools/call",
-            "params": { "name": "unknown_tool", "arguments": {} }
-        }),
-    )
-    .await;
+    let (_, unknown_tool) = support::call_tool(&app, &issued.token, "unknown_tool", json!({})).await;
     assert_eq!(unknown_tool["error"]["code"], -32602);
 
     let (fail_closed_transport, fail_closed_recorded) = FakeTransport::new(|_| Answer::Accepted);

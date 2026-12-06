@@ -17,6 +17,7 @@ async fn a_user_can_allow_and_remove_notification_grants_on_active_and_blocked_c
     app::agents::revoke(owner.id, revoked.connection_id).await?;
 
     let initial = support::listed(&app, &signed_in).await;
+    assert_eq!(initial.len(), 3);
     assert!(initial.iter().all(|row| row["notificationsAllowed"] == false));
 
     let url = format!("/connections/{}/grants/notifications.send", active.connection_id);

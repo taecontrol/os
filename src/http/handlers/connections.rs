@@ -28,7 +28,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
 pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
-    if agents::connection(user.id, id, now).await?.is_none() {
+    if !agents::exists(user.id, id).await? {
         laravel::abort!(404);
     }
 

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents;
 use crate::clients::Callback;
-use crate::models::{Liveness, User};
+use crate::models::User;
 use crate::oauth::{AuthorizationRequest, Refusal};
 
 pub const LIFETIMES: [i16; 3] = [7, 30, 90];
@@ -79,12 +79,7 @@ async fn consent(user: &User, authorization: &AuthorizationRequest) -> laravel::
         Callback::Web(host) => Destination::Web(host),
         Callback::ThisComputer(authority) => Destination::ThisComputer(authority),
     };
-    let names_in_use: Vec<String> = agents::connections(user.id, laravel::now().timestamp())
-        .await?
-        .into_iter()
-        .filter(|row| row.liveness() == Liveness::Active)
-        .map(|row| row.name().to_owned())
-        .collect();
+    let names_in_use = agents::active_names(user.id, laravel::now().timestamp()).await?;
 
     Ok(inertia::render(
         "oauth/Consent",
