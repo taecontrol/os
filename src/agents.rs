@@ -84,6 +84,7 @@ pub async fn authenticate(bearer: Option<&str>) -> Result<Agent, Refusal> {
     let now = laravel::now().timestamp();
 
     let connection = Connection::query()
+        .use_write_connection()
         .join(
             "agent_tokens",
             AgentToken::connection_id.eq(Connection::id) & AgentToken::user_id.eq(Connection::user_id),

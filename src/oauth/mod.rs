@@ -218,7 +218,11 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
     }
 
     let now = laravel::now().timestamp();
-    let Some(found) = AuthorizationCode::first_where(AuthorizationCode::hash.eq(agents::fingerprint(code))).await?
+    let Some(found) = AuthorizationCode::query()
+        .use_write_connection()
+        .filter(AuthorizationCode::hash.eq(agents::fingerprint(code)))
+        .first()
+        .await?
     else {
         return Ok(Err(TokenError::InvalidGrant));
     };
@@ -266,9 +270,12 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
 }
 
 async fn refuse_replay(code: &AuthorizationCode) -> laravel::Result<Result<Issued, TokenError>> {
-    let redeemed = AuthorizationCode::find(code.id)
+    let redeemed = AuthorizationCode::query()
+        .use_write_connection()
+        .filter(AuthorizationCode::id.eq(code.id))
+        .value(AuthorizationCode::connection_id)
         .await?
-        .and_then(|code| code.connection_id);
+        .flatten();
     if let Some(connection_id) = redeemed {
         agents::revoke(code.user_id, connection_id).await?;
     }

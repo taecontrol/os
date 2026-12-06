@@ -77,7 +77,12 @@ async fn linked_user(request: &Request) -> laravel::Result<Option<User>> {
     let Some(id) = request.route("user").and_then(|id| id.parse::<i64>().ok()) else {
         return Ok(None);
     };
-    let Some(user) = User::find(id).await? else {
+    let Some(user) = User::query()
+        .use_write_connection()
+        .filter(User::id.eq(id))
+        .first()
+        .await?
+    else {
         return Ok(None);
     };
 
