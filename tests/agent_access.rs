@@ -1,12 +1,21 @@
 mod support;
 
 use app::clients::Client;
+use app::models::{Outcome, Reason};
 use laravel::testing::prelude::*;
 use sha2::{Digest, Sha256};
 use support::{
-    CALLBACK, PASSWORD, VERIFIER, access_token, approval, authorization, authorize, callback, connect, connection,
-    discover, exchange, listed, mcp, refused_with, sign_in, user, with_agents,
+    CALLBACK, PASSWORD, VERIFIER, access_token, approval, authorization, authorization_for, authorize, callback,
+    callback_for, connect, connection, discover, exchange, exchange_for, latest_entry, listed, mcp, refused_with,
+    sign_in, user, with_agents,
 };
+
+const CURSOR_AGENTS_CALLBACK: &str = "https://www.cursor.com/agents/mcp/oauth/callback";
+const CURSOR_BOT_CALLBACK: &str = "https://www.cursor.com/bot/mcp/oauth/callback";
+
+fn with_cursor() -> Application {
+    app::testing::configure().with_env("ALLOWED_CLIENTS", "cursor").create()
+}
 
 fn sorted(fields: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut fields: Vec<_> = fields
@@ -138,6 +147,163 @@ async fn consent_seen_by_one_account_asks_the_account_that_posts_it(app: Applica
         .component("oauth/Consent")
         .equals("email", "bea@example.com");
     app.assert_database_empty("authorization_codes").await;
+
+    Ok(())
+}
+
+#[laravel::test(app = with_cursor)]
+async fn cursor_connects_through_its_web_callbacks_and_refuses_other_destinations(
+    app: Application,
+) -> laravel::Result<()> {
+    user("ana@example.com").await?;
+    let ana = sign_in(&app, "ana@example.com", PASSWORD).await;
+    let endpoints = discover(&app).await;
+
+    for (redirect_uri, other_uri, state) in [
+        (CURSOR_AGENTS_CALLBACK, CURSOR_BOT_CALLBACK, "agents-state"),
+        (CURSOR_BOT_CALLBACK, CURSOR_AGENTS_CALLBACK, "bot-state"),
+    ] {
+        let consent = app
+            .get(authorization_for(
+                &endpoints,
+                Client::Cursor,
+                redirect_uri,
+                &[("state", state)],
+            ))
+            .with_cookies_from(&ana)
+            .await;
+        consent
+            .assert_inertia()
+            .component("oauth/Consent")
+            .equals("client", "Cursor")
+            .equals("clientKey", "cursor")
+            .equals("destination", json!({ "kind": "web", "label": "www.cursor.com" }));
+
+        let (action, form) = approval(&consent);
+        let approved = app.post(&action).with_cookies_from(&ana).form(form).await;
+        assert_eq!(approved.status(), StatusCode::SEE_OTHER);
+        let returned = callback_for(&approved, redirect_uri);
+        assert!(returned.contains(&("iss".to_owned(), endpoints.issuer.clone())));
+        assert!(returned.contains(&("state".to_owned(), state.to_owned())));
+        let code = returned
+            .into_iter()
+            .find_map(|(field, value)| (field == "code").then_some(value))
+            .expect("approving Cursor returns an authorization code");
+
+        let mismatched = exchange_for(&app, Client::Cursor, other_uri, &code, VERIFIER, &[]).await;
+        assert!(refused_with(&mismatched, "invalid_grant"));
+
+        let token = access_token(&exchange_for(&app, Client::Cursor, redirect_uri, &code, VERIFIER, &[]).await);
+        assert_eq!(mcp(&app, &token).await, StatusCode::OK);
+    }
+
+    let consent = app
+        .get(authorization_for(
+            &endpoints,
+            Client::Cursor,
+            CURSOR_AGENTS_CALLBACK,
+            &[("state", "deny-state")],
+        ))
+        .with_cookies_from(&ana)
+        .await;
+    let (action, mut form) = approval(&consent);
+    for (field, value) in &mut form {
+        if field == "decision" {
+            *value = "deny".to_owned();
+        }
+    }
+    let denied = app.post(&action).with_cookies_from(&ana).form(form).await;
+    assert_eq!(denied.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        callback_for(&denied, CURSOR_AGENTS_CALLBACK),
+        sorted(&[
+            ("error", "access_denied"),
+            ("iss", &endpoints.issuer),
+            ("state", "deny-state"),
+        ])
+    );
+
+    for bad_uri in [
+        "https://grok.com/connectors-oauth-exchange-code/",
+        "http://localhost:8787/callback",
+        "http://127.0.0.1:8787/callback",
+        "https://www.cursor.com/agents/mcp/oauth/callback/",
+        "https://www.cursor.com/agents/mcp/oauth/callback?extra=1",
+        "http://www.cursor.com/agents/mcp/oauth/callback",
+    ] {
+        app.get(authorization_for(&endpoints, Client::Cursor, bad_uri, &[]))
+            .with_cookies_from(&ana)
+            .await
+            .assert_bad_request()
+            .assert_inertia()
+            .component("oauth/Refused");
+    }
+
+    app.assert_database_count("connections", 2).await;
+    let rows = listed(&app, &ana).await;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row["clientKey"] == "cursor" && row["liveness"] == "active")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = with_agents)]
+async fn cursor_is_refused_and_its_connections_are_blocked_when_not_allowed(app: Application) -> laravel::Result<()> {
+    let owner = user("ana@example.com").await?;
+    let ana = sign_in(&app, "ana@example.com", PASSWORD).await;
+    let endpoints = discover(&app).await;
+
+    app.get(authorization_for(
+        &endpoints,
+        Client::Cursor,
+        CURSOR_AGENTS_CALLBACK,
+        &[],
+    ))
+    .with_cookies_from(&ana)
+    .await
+    .assert_bad_request()
+    .assert_inertia()
+    .component("oauth/Refused");
+
+    let token_attempt = exchange_for(
+        &app,
+        Client::Cursor,
+        CURSOR_AGENTS_CALLBACK,
+        "os_ac_synthetic_code",
+        VERIFIER,
+        &[],
+    )
+    .await;
+    assert!(refused_with(&token_attempt, "invalid_client"));
+
+    let blocked = connection(&owner, Client::Cursor, 30).await?;
+    let rows = listed(&app, &ana).await;
+    let row = rows.iter().find(|row| row["id"] == blocked.connection_id);
+    assert_eq!(row.map(|row| &row["clientKey"]), Some(&json!("cursor")));
+    assert_eq!(row.map(|row| &row["liveness"]), Some(&json!("blocked")));
+
+    let denied = app
+        .post("/mcp")
+        .token(&blocked.token)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .await;
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        denied
+            .header("www-authenticate")
+            .unwrap_or_default()
+            .contains("invalid_token")
+    );
+
+    let entry = latest_entry(&owner).await?;
+    assert_eq!(entry.connection_id, blocked.connection_id);
+    assert_eq!(entry.outcome, Some(Outcome::Refused));
+    assert_eq!(entry.reason, Some(Reason::ClientBlocked));
 
     Ok(())
 }
