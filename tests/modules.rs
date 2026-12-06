@@ -135,7 +135,7 @@ async fn the_shipped_binary_installs_no_modules_and_refuses_unknown_or_core_name
 async fn modules_this_os_cannot_install_stop_it_from_booting() {
     let unknown = boot_error(app::testing::configure().with_env("MODULES", "probe")).await;
     assert!(
-        unknown.contains("MODULES names `probe`, but this OS ships no modules"),
+        unknown.contains("MODULES names `probe`, which this OS doesn't ship; shipped modules: notes"),
         "{unknown}"
     );
 

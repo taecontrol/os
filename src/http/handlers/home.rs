@@ -6,6 +6,7 @@ use crate::agents;
 use crate::clients::Client;
 use crate::inbox;
 use crate::models::User;
+use crate::modules::notes;
 use crate::oauth;
 use crate::push::PushKey;
 use crate::spaces;
@@ -29,6 +30,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, push_key: Inject<Pus
             mcpUrl => oauth::resource(),
             clients => Client::catalog(),
             pushKey => push_key.public(),
+            notes => notes::pages::home(&user).await?,
         },
     )
     .with_header("cache-control", "private, no-store"))

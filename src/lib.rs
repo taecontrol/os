@@ -18,4 +18,4 @@ pub mod routes;
 pub mod spaces;
 pub mod testing;
 
-pub use app::{configure, configure_shipping, create};
+pub use app::{configure, configure_shipping, create, shipped};

@@ -18,6 +18,8 @@ use crate::config::modules::InstalledModules;
 use crate::gate::Availability;
 use crate::models::AuditEntry;
 
+pub mod notes;
+
 pub const KEY_MAX_CHARS: usize = 32;
 const STILL_RUNNING_SECONDS: i64 = 120;
 
@@ -318,10 +320,10 @@ pub async fn turn(key: ModuleKey, switch: Switch) -> laravel::Result<Turned> {
     .await
 }
 
-async fn switch_checked(key: ModuleKey) -> laravel::Result<Switch> {
+pub async fn installed_switch(key: ModuleKey) -> laravel::Result<Option<Switch>> {
     let installed = laravel::resolve::<Installed>().await?;
     if !installed.modules.iter().any(|module| module.key == key) {
-        return Ok(Switch::Off);
+        return Ok(None);
     }
 
     let enabled: Option<bool> = db::table("modules")
@@ -330,7 +332,11 @@ async fn switch_checked(key: ModuleKey) -> laravel::Result<Switch> {
         .value("enabled")
         .await?;
 
-    Ok(Switch::of(enabled))
+    Ok(Some(Switch::of(enabled)))
+}
+
+async fn switch_checked(key: ModuleKey) -> laravel::Result<Switch> {
+    Ok(installed_switch(key).await?.unwrap_or(Switch::Off))
 }
 
 pub async fn is_on(key: ModuleKey) -> bool {
