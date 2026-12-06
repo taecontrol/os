@@ -35,6 +35,8 @@ export type EntryReason =
     | 'no_recipients'
     | 'unreachable'
     | 'timed_out'
+    | 'not_found'
+    | 'version_conflict'
     | 'internal';
 
 export interface EntryConnection {
@@ -72,6 +74,8 @@ export interface InboxEntrySummary {
     connection: EntryConnection;
     capability: string | null;
     capabilityTitle: string | null;
+    tool: string | null;
+    toolTitle: string | null;
     status: EntryStatus;
     reason: EntryReason | null;
     startedAt: string;
@@ -86,6 +90,8 @@ export interface InboxEntryDetail {
     connection: EntryConnection;
     capability: string | null;
     capabilityTitle: string | null;
+    tool: string | null;
+    toolTitle: string | null;
     status: EntryStatus;
     reason: EntryReason | null;
     startedAt: string;
@@ -168,6 +174,10 @@ export function shortReason(reason: EntryReason | null, isNotification = true) {
             return 'Notifications not set up';
         case 'invalid_input':
             return 'OS couldn’t accept the request';
+        case 'not_found':
+            return 'Item not found';
+        case 'version_conflict':
+            return 'Changed before this ran';
         case 'internal':
             return 'Something went wrong';
         default:
@@ -193,7 +203,7 @@ export function rowHeadline(entry: InboxEntrySummary | InboxEntryDetail) {
         return { text: `${entry.connection.name} tried to reach OS`, authoredByOs: true };
     }
     if (entry.capability !== notificationCapability) {
-        return { text: entry.capabilityTitle ?? entry.capability, authoredByOs: true };
+        return { text: entry.toolTitle ?? entry.capabilityTitle ?? entry.tool ?? entry.capability, authoredByOs: true };
     }
     if (entry.reason === 'invalid_input') {
         return { text: 'A notification OS couldn’t accept', authoredByOs: true };
@@ -317,6 +327,16 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
                 body: isNotification
                     ? `${entry.connection.name} sent notification parameters that didn’t pass OS’s checks, so nothing was sent.`
                     : `${entry.connection.name} sent parameters that didn’t pass OS’s checks, so nothing happened.`,
+            };
+        case 'not_found':
+            return {
+                title: 'Item not found',
+                body: 'OS couldn’t find that item in the Space this connection named, so nothing changed.',
+            };
+        case 'version_conflict':
+            return {
+                title: 'Changed before this ran',
+                body: 'The item changed after this connection last read it, so OS stopped to avoid overwriting newer edits.',
             };
         case 'internal':
             return {

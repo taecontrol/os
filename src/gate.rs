@@ -7,7 +7,7 @@ use rmcp::model::JsonObject;
 use serde::Serialize;
 
 use crate::agents::Agent;
-use crate::capabilities::{self, Capability, CapabilityKey, Naming, Owner, SPACE_ARGUMENT, Scope};
+use crate::capabilities::{self, Capability, CapabilityKey, Naming, Owner, Reach, SPACE_ARGUMENT, Scope, Tool};
 use crate::grants::{self, GrantScope, SpaceGrant};
 use crate::models::{AuditEntry, Connection, GrantMode, Liveness, Outcome, Reason, Space};
 use crate::modules::{self, Switch};
@@ -54,11 +54,11 @@ pub enum Target {
 }
 
 impl Target {
-    pub fn of(scope: Scope, arguments: &mut JsonObject) -> Self {
-        let Scope::Space(naming) = scope else {
-            return match scope {
-                Scope::Discovery => Self::Discovery,
-                Scope::Installation | Scope::Space(_) => Self::Installation,
+    pub fn of(reach: Reach, arguments: &mut JsonObject) -> Self {
+        let Reach::Space(naming) = reach else {
+            return match reach {
+                Reach::Discovery => Self::Discovery,
+                Reach::Installation | Reach::Space(_) => Self::Installation,
             };
         };
 
@@ -80,28 +80,45 @@ pub struct GrantedSpace {
     pub capabilities: Vec<CapabilityKey>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdmittedTarget {
+    Installation,
+    One(GrantedSpace),
+    EveryAllowed(Vec<GrantedSpace>),
+    Discovery(Vec<GrantedSpace>),
+}
+
 #[derive(Clone, Debug)]
 pub struct Admission {
     pub entry: EntryId,
     pub user_id: i64,
+    pub connection_id: i64,
     pub connection_name: String,
-    spaces: Vec<GrantedSpace>,
+    target: AdmittedTarget,
 }
 
 impl Admission {
+    pub const fn target(&self) -> &AdmittedTarget {
+        &self.target
+    }
+
     pub fn space(&self) -> Option<&GrantedSpace> {
-        match self.spaces.as_slice() {
-            [only] => Some(only),
-            _ => None,
+        match &self.target {
+            AdmittedTarget::One(only) => Some(only),
+            AdmittedTarget::Installation | AdmittedTarget::EveryAllowed(_) | AdmittedTarget::Discovery(_) => None,
         }
     }
 
     pub fn space_ids(&self) -> Vec<i64> {
-        self.spaces.iter().map(|space| space.id.get()).collect()
+        self.spaces().iter().map(|space| space.id.get()).collect()
     }
 
     pub fn spaces(&self) -> &[GrantedSpace] {
-        &self.spaces
+        match &self.target {
+            AdmittedTarget::Installation => &[],
+            AdmittedTarget::One(only) => std::slice::from_ref(only),
+            AdmittedTarget::EveryAllowed(spaces) | AdmittedTarget::Discovery(spaces) => spaces.as_slice(),
+        }
     }
 }
 
@@ -143,6 +160,8 @@ pub enum Failure {
     NoRecipients,
     Unreachable,
     TimedOut,
+    NotFound,
+    VersionConflict,
     Internal,
 }
 
@@ -154,6 +173,8 @@ impl Failure {
             Self::NoRecipients => Reason::NoRecipients,
             Self::Unreachable => Reason::Unreachable,
             Self::TimedOut => Reason::TimedOut,
+            Self::NotFound => Reason::NotFound,
+            Self::VersionConflict => Reason::VersionConflict,
             Self::Internal => Reason::Internal,
         }
     }
@@ -186,7 +207,7 @@ pub trait Attempt: Send + 'static {
     fn perform(self, admission: Admission) -> impl Future<Output = Finished<Self::Output>> + Send;
 }
 
-pub async fn visible(agent: &Agent) -> Result<Vec<Capability>, Unavailable> {
+pub async fn visible(agent: &Agent) -> Result<Vec<Tool>, Unavailable> {
     grants::visible(agent.user_id(), agent.connection_id())
         .await
         .map_err(|error| {
@@ -197,14 +218,15 @@ pub async fn visible(agent: &Agent) -> Result<Vec<Capability>, Unavailable> {
 
 pub async fn run<A: Attempt>(
     agent: &Agent,
-    capability: &Capability,
+    tool: &Tool,
     target: Target,
     claims: Claims,
     attempt: A,
 ) -> Result<Gated<A::Output>, Unavailable> {
     let user_id = agent.user_id();
     let connection_id = agent.connection_id();
-    let key = capability.key();
+    let key = tool.capability();
+    let tool_name = tool.name();
     let valid_input = attempt.is_valid();
 
     enum Stage {
@@ -225,7 +247,7 @@ pub async fn run<A: Attempt>(
         };
 
         let now = laravel::now().timestamp();
-        let standing = standing_locked(user_id, connection_id, capability, target).await?;
+        let standing = standing_locked(user_id, connection_id, tool, target).await?;
         let recorded_id = standing.recorded.as_ref().map(|space| space.id.get());
         let recorded_name = standing.recorded.as_ref().map(|space| space.name.clone());
 
@@ -234,6 +256,7 @@ pub async fn run<A: Attempt>(
                 user_id: user_id,
                 connection_id: connection_id,
                 capability: Some(key.as_str().to_owned()),
+                tool: Some(tool_name.to_owned()),
                 outcome: Some(Outcome::Refused),
                 reason: Some(refusal.reason()),
                 claimed_purpose: claims.purpose.clone(),
@@ -257,6 +280,7 @@ pub async fn run<A: Attempt>(
                 user_id: user_id,
                 connection_id: connection_id,
                 capability: Some(key.as_str().to_owned()),
+                tool: Some(tool_name.to_owned()),
                 outcome: Some(Outcome::Failed),
                 reason: Some(Reason::InvalidInput),
                 claimed_purpose: claims.purpose.clone(),
@@ -275,6 +299,7 @@ pub async fn run<A: Attempt>(
             user_id: user_id,
             connection_id: connection_id,
             capability: Some(key.as_str().to_owned()),
+            tool: Some(tool_name.to_owned()),
             outcome: None,
             reason: None,
             claimed_purpose: claims.purpose.clone(),
@@ -291,8 +316,9 @@ pub async fn run<A: Attempt>(
         Ok(Stage::Admitted(Admission {
             entry: EntryId(entry.id),
             user_id,
+            connection_id,
             connection_name: connection.name,
-            spaces: standing.spaces,
+            target: standing.admitted,
         }))
     })
     .await
@@ -342,6 +368,7 @@ pub(crate) async fn refuse_connection(user_id: i64, connection_id: i64, liveness
         user_id: user_id,
         connection_id: connection_id,
         capability: None,
+        tool: None,
         outcome: Some(Outcome::Refused),
         reason: Some(reason),
         claimed_purpose: None,
@@ -359,7 +386,7 @@ pub(crate) async fn refuse_connection(user_id: i64, connection_id: i64, liveness
 struct Standing {
     mode: Option<GrantMode>,
     availability: Availability,
-    spaces: Vec<GrantedSpace>,
+    admitted: AdmittedTarget,
     recorded: Option<GrantedSpace>,
 }
 
@@ -368,26 +395,21 @@ impl Standing {
         Self {
             mode: None,
             availability: Availability::Core,
-            spaces: Vec::new(),
+            admitted: AdmittedTarget::Installation,
             recorded: None,
         }
     }
 }
 
-async fn standing_locked(
-    user_id: i64,
-    connection_id: i64,
-    capability: &Capability,
-    target: Target,
-) -> laravel::Result<Standing> {
-    let key = capability.key();
+async fn standing_locked(user_id: i64, connection_id: i64, tool: &Tool, target: Target) -> laravel::Result<Standing> {
+    let key = tool.capability();
     match target {
         Target::Installation => {
             let mode = grants::standing_locked(user_id, connection_id, key, GrantScope::Installation).await?;
             Ok(Standing {
                 mode,
-                availability: modules::availability_locked(capability.owner()).await?,
-                spaces: Vec::new(),
+                availability: modules::availability_locked(tool.owner()).await?,
+                admitted: AdmittedTarget::Installation,
                 recorded: None,
             })
         }
@@ -406,11 +428,11 @@ async fn standing_locked(
             };
             Ok(Standing {
                 mode: Some(mode),
-                availability: modules::availability_locked(capability.owner()).await?,
-                spaces: if mode == GrantMode::Allow {
-                    vec![space.clone()]
+                availability: modules::availability_locked(tool.owner()).await?,
+                admitted: if mode == GrantMode::Allow {
+                    AdmittedTarget::One(space.clone())
                 } else {
-                    Vec::new()
+                    AdmittedTarget::Installation
                 },
                 recorded: Some(space),
             })
@@ -423,8 +445,8 @@ async fn standing_locked(
             let allowed: Vec<SpaceGrant> = rows.into_iter().filter(|row| row.mode == GrantMode::Allow).collect();
             Ok(Standing {
                 mode,
-                availability: modules::availability_locked(capability.owner()).await?,
-                spaces: granted_spaces(user_id, &allowed).await?,
+                availability: modules::availability_locked(tool.owner()).await?,
+                admitted: AdmittedTarget::EveryAllowed(granted_spaces(user_id, &allowed).await?),
                 recorded: None,
             })
         }
@@ -437,7 +459,7 @@ async fn discovery_locked(user_id: i64, connection_id: i64) -> laravel::Result<S
     let in_space: Vec<&Capability> = catalog
         .all()
         .iter()
-        .filter(|capability| matches!(capability.scope(), Scope::Space(_)))
+        .filter(|capability| capability.scope() == Scope::Space)
         .collect();
     let keys = in_space.iter().map(|capability| capability.key().as_str()).collect();
     let reaching: Vec<SpaceGrant> = grants::in_spaces_locked(user_id, connection_id, keys)
@@ -481,7 +503,7 @@ async fn discovery_locked(user_id: i64, connection_id: i64) -> laravel::Result<S
         } else {
             Availability::Core
         },
-        spaces: granted_spaces(user_id, &usable).await?,
+        admitted: AdmittedTarget::Discovery(granted_spaces(user_id, &usable).await?),
         recorded: None,
     })
 }

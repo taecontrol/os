@@ -1,5 +1,5 @@
 use app::capabilities::{Capability, CapabilityKey, Naming};
-use app::gate::{Admission, Attempt, Claims, EntryId, Failure, Finished};
+use app::gate::{Admission, AdmittedTarget, Attempt, Claims, EntryId, Failure, Finished};
 use app::mcp::{self, ToolCall};
 use app::models::{GrantMode, User};
 use app::modules::{self, Module, ModuleKey};
@@ -17,17 +17,22 @@ pub const KEY: ModuleKey = ModuleKey::new("probe");
 pub const WRITE: CapabilityKey = CapabilityKey::new("probe.write");
 pub const READ: CapabilityKey = CapabilityKey::new("probe.read");
 pub const TOOL: &str = "write_probe_note";
+pub const DELETE_TOOL: &str = "delete_probe_note";
 pub const READ_TOOL: &str = "list_probe_notes";
+pub const COUNT_TOOL: &str = "count_probe_notes";
 pub const READ_LIMIT_MAX: u64 = 50;
 
 pub fn module() -> Module {
     Module::new(KEY.as_str(), "Probe")
         .capability(
-            Capability::tool::<ReadNotes>(READ.as_str(), "Read notes", &[GrantMode::Allow]).in_space(Naming::Optional),
+            Capability::in_spaces(READ.as_str(), "Read notes", &[GrantMode::Allow])
+                .tool::<ReadNotes>(Naming::Optional)
+                .tool::<CountProbeNotes>(Naming::Optional),
         )
         .capability(
-            Capability::tool::<WriteNote>(WRITE.as_str(), "Write notes", &[GrantMode::Allow])
-                .in_space(Naming::Required),
+            Capability::in_spaces(WRITE.as_str(), "Write notes", &[GrantMode::Allow])
+                .tool::<WriteNote>(Naming::Required)
+                .tool::<DeleteNote>(Naming::Required),
         )
         .mount(|mount| {
             mount.migrations(laravel::db::migrations!("tests/support/migrations"));
@@ -88,6 +93,7 @@ impl Attempt for WriteNote {
 
 impl ToolCall for WriteNote {
     const NAME: &'static str = TOOL;
+    const TITLE: &'static str = "Write a probe note";
     const ACTION: &'static str = "write probe notes";
     const NOTHING_DONE: &'static str = "Nothing was written.";
 
@@ -130,6 +136,114 @@ impl ToolCall for WriteNote {
     }
 }
 
+pub struct DeleteNote {
+    id: Option<i64>,
+    expected_body: Option<String>,
+}
+
+impl Attempt for DeleteNote {
+    type Output = i64;
+
+    fn is_valid(&self) -> bool {
+        self.id.is_some()
+    }
+
+    async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn perform(self, admission: Admission) -> Finished<Self::Output> {
+        let Some(id) = self.id else {
+            return Finished::Failed(Failure::InvalidInput);
+        };
+        let Some(space) = admission.space() else {
+            return Finished::Failed(Failure::Internal);
+        };
+
+        let existing = ProbeNote::query()
+            .use_write_connection()
+            .filter(
+                ProbeNote::user_id.eq(admission.user_id)
+                    & ProbeNote::space_id.eq(space.id.get())
+                    & ProbeNote::id.eq(id),
+            )
+            .first()
+            .await;
+
+        let note = match existing {
+            Ok(Some(note)) => note,
+            Ok(None) => return Finished::Failed(Failure::NotFound),
+            Err(_) => return Finished::Failed(Failure::Internal),
+        };
+
+        if let Some(expected_body) = self.expected_body
+            && note.body != expected_body
+        {
+            return Finished::Failed(Failure::VersionConflict);
+        }
+
+        match ProbeNote::query()
+            .filter(
+                ProbeNote::user_id.eq(admission.user_id)
+                    & ProbeNote::space_id.eq(space.id.get())
+                    & ProbeNote::id.eq(id),
+            )
+            .delete()
+            .await
+        {
+            Ok(1) => Finished::Succeeded(id),
+            Ok(_) => Finished::Failed(Failure::NotFound),
+            Err(_) => Finished::Failed(Failure::Internal),
+        }
+    }
+}
+
+impl ToolCall for DeleteNote {
+    const NAME: &'static str = DELETE_TOOL;
+    const TITLE: &'static str = "Delete a probe note";
+    const ACTION: &'static str = "delete probe notes";
+    const NOTHING_DONE: &'static str = "Nothing was deleted.";
+
+    fn describe() -> Tool {
+        let input_schema = mcp::json_object(json!({
+            "type": "object",
+            "required": ["id"],
+            "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "expected_body": { "type": "string" }
+            }
+        }));
+        Tool::new(Self::NAME, "Delete a probe note from a Space.", input_schema)
+    }
+
+    fn parse(arguments: JsonObject) -> (Claims, Self) {
+        let id = arguments.get("id").and_then(Value::as_i64).filter(|id| *id > 0);
+        let expected_body = arguments
+            .get("expected_body")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        (Claims::default(), Self { id, expected_body })
+    }
+
+    fn invalid(&self) -> String {
+        "OS didn't delete this probe note: provide a positive integer id. Nothing was deleted.".to_owned()
+    }
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult {
+        match finished {
+            Finished::Succeeded(id) => mcp::reply_ok("Deleted the note.", json!({ "outcome": "deleted", "id": id })),
+            Finished::Failed(failure) => {
+                let message = match failure {
+                    Failure::NotFound => "OS couldn't find that probe note in that Space. Nothing was deleted.",
+                    Failure::VersionConflict => "That probe note changed since you last read it. Nothing was deleted.",
+                    _ => "OS couldn't delete the probe note.",
+                };
+                mcp::reply_error(message, json!({ "outcome": "not_deleted", "reason": failure.reason() }))
+            }
+        }
+    }
+}
+
 pub struct ReadNotes {
     limit: Option<u64>,
 }
@@ -164,6 +278,7 @@ impl Attempt for ReadNotes {
 
 impl ToolCall for ReadNotes {
     const NAME: &'static str = READ_TOOL;
+    const TITLE: &'static str = "List probe notes";
     const ACTION: &'static str = "read probe notes";
     const NOTHING_DONE: &'static str = "Nothing was read.";
 
@@ -204,6 +319,94 @@ impl ToolCall for ReadNotes {
             Finished::Failed(failure) => mcp::reply_error(
                 "OS couldn't read the notes.",
                 json!({ "outcome": "not_read", "reason": failure.reason() }),
+            ),
+        }
+    }
+}
+
+pub struct CountProbeNotes;
+
+pub struct ProbeCount {
+    total: u64,
+    target_kind: &'static str,
+    explicit_space: Option<i64>,
+    connection_id: i64,
+}
+
+impl Attempt for CountProbeNotes {
+    type Output = ProbeCount;
+
+    fn is_valid(&self) -> bool {
+        true
+    }
+
+    async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn perform(self, admission: Admission) -> Finished<Self::Output> {
+        let target_kind = match admission.target() {
+            AdmittedTarget::Installation => "installation",
+            AdmittedTarget::One(_) => "one",
+            AdmittedTarget::EveryAllowed(_) => "every_allowed",
+            AdmittedTarget::Discovery(_) => "discovery",
+        };
+        let explicit_space = admission.space().map(|space| space.id.get());
+        let total = ProbeNote::query()
+            .use_write_connection()
+            .filter(ProbeNote::user_id.eq(admission.user_id) & ProbeNote::space_id.is_in(admission.space_ids()))
+            .count()
+            .await;
+
+        match total {
+            Ok(total) => Finished::Succeeded(ProbeCount {
+                total,
+                target_kind,
+                explicit_space,
+                connection_id: admission.connection_id,
+            }),
+            Err(_) => Finished::Failed(Failure::Internal),
+        }
+    }
+}
+
+impl ToolCall for CountProbeNotes {
+    const NAME: &'static str = COUNT_TOOL;
+    const TITLE: &'static str = "Count probe notes";
+    const ACTION: &'static str = "count probe notes";
+    const NOTHING_DONE: &'static str = "Nothing was counted.";
+
+    fn describe() -> Tool {
+        let input_schema = mcp::json_object(json!({
+            "type": "object",
+            "properties": {}
+        }));
+        Tool::new(Self::NAME, "Count the user's probe notes.", input_schema)
+    }
+
+    fn parse(_arguments: JsonObject) -> (Claims, Self) {
+        (Claims::default(), Self)
+    }
+
+    fn invalid(&self) -> String {
+        String::new()
+    }
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult {
+        match finished {
+            Finished::Succeeded(count) => mcp::reply_ok(
+                format!("{} probe notes.", count.total),
+                json!({
+                    "outcome": "counted",
+                    "total": count.total,
+                    "target": count.target_kind,
+                    "explicit_space": count.explicit_space,
+                    "connection_id": count.connection_id,
+                }),
+            ),
+            Finished::Failed(failure) => mcp::reply_error(
+                "OS couldn't count probe notes.",
+                json!({ "outcome": "not_counted", "reason": failure.reason() }),
             ),
         }
     }

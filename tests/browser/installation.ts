@@ -153,6 +153,7 @@ export class Installation {
         options: {
             connectionId: number;
             capability?: string | null;
+            tool?: string | null;
             outcome?: string | null;
             reason?: string | null;
             purpose?: string | null;
@@ -171,12 +172,13 @@ export class Installation {
         const finishedAt = options.outcome === null ? null : iso(options.finishedAt ?? now);
         const entryResult = this.db()
             .prepare(
-                'INSERT INTO audit_entries (user_id, connection_id, capability, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at, space_id, space_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO audit_entries (user_id, connection_id, capability, tool, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at, space_id, space_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             )
             .run(
                 user,
                 options.connectionId,
                 options.capability === undefined ? 'notifications.send' : options.capability,
+                options.tool ?? null,
                 options.outcome === undefined ? 'succeeded' : options.outcome,
                 options.reason ?? null,
                 options.purpose ?? null,

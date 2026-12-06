@@ -28,9 +28,9 @@ async fn ensure_capability_on(
     user_id: i64,
     connection_id: i64,
     space_id: i64,
-    capability: Capability,
+    capability: &Capability,
 ) -> laravel::Result<()> {
-    if !matches!(capability.scope(), Scope::Space(_)) {
+    if capability.scope() != Scope::Space {
         laravel::abort!(404);
     }
     if let Owner::Module(module) = capability.owner()
@@ -54,7 +54,7 @@ pub async fn update(
 ) -> laravel::Result<Response> {
     let json = wants_json(input.request());
     let catalog = capabilities::catalog().await?;
-    let Some(capability) = catalog.find(&capability_key).copied() else {
+    let Some(capability) = catalog.find(&capability_key) else {
         laravel::abort!(404);
     };
     let mode = match input.mode.as_str() {
@@ -84,7 +84,7 @@ pub async fn destroy(
 ) -> laravel::Result<Response> {
     let json = wants_json(&request);
     let catalog = capabilities::catalog().await?;
-    let Some(capability) = catalog.find(&capability_key).copied() else {
+    let Some(capability) = catalog.find(&capability_key) else {
         laravel::abort!(404);
     };
 
