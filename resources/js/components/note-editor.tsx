@@ -57,10 +57,10 @@ const KeptBlock = Node.create({
 
 function imageMarkdown(token: MarkdownToken) {
     const raw = String(token.raw ?? '');
-    if (/^!\[[^\]]*\]\(/.test(raw)) return raw;
+    if (raw.endsWith(')')) return raw;
     const href = typeof token.href === 'string' ? token.href : '';
     if (href === '') return raw;
-    const alt = String(token.text ?? '').replace(/\]/g, '\\]');
+    const alt = String(token.text ?? '').replace(/\\?([[\]])/g, '\\$1');
     const destination = /[\s()]/.test(href) ? `<${href}>` : href;
     const title =
         typeof token.title === 'string' && token.title !== ''

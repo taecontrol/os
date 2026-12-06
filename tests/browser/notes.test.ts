@@ -874,6 +874,10 @@ void test('editing preserves standalone images, reference images, and nested cod
             '',
             '![Architecture](https://example.org/arch.png)',
             '',
+            '![Map [west]](https://example.org/plot.png)',
+            '',
+            '![Map [west]][plot]',
+            '',
             '![Diagram][diagram]',
             '',
             '````markdown',
@@ -883,6 +887,7 @@ void test('editing preserves standalone images, reference images, and nested cod
             '````',
             '',
             '[diagram]: https://example.org/diagram.svg "Section A"',
+            '[plot]: https://example.org/plot.png "West"',
         ].join('\n'),
         tags: ['markdown'],
     });
@@ -899,8 +904,14 @@ void test('editing preserves standalone images, reference images, and nested cod
     assert.ok(saved, 'note still exists');
     assert.match(saved.body, /Summary line\. Updated\./);
     assert.match(saved.body, /!\[Architecture\]\(https:\/\/example\.org\/arch\.png\)/);
+    assert.match(saved.body, /!\[Map \[west\]\]\(https:\/\/example\.org\/plot\.png\)/);
+    assert.match(saved.body, /!\[Map \\\[west\\\]\]\(https:\/\/example\.org\/plot\.png "West"\)/);
     assert.match(saved.body, /!\[Diagram\]\(https:\/\/example\.org\/diagram\.svg "Section A"\)/);
     assert.match(saved.body, /````markdown\n```rust\nfn main\(\) \{\}\n```\n````/);
+
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+    assert.equal(await page.locator('[data-note-prose] [data-kept]').count(), 4);
     await context.close();
 });
 
@@ -928,14 +939,16 @@ void test('retried creates stay idempotent and saving commits or blocks pending 
         .waitFor();
     await page.unroute('**/notes');
 
+    await page.getByRole('textbox', { name: 'Title' }).fill('Idempotent draft corrected');
     await page.getByRole('button', { name: 'Save' }).click();
     await page.waitForSelector('main[data-screen=note]');
     const createdId = Number(new URL(page.url()).pathname.split('/').pop());
+    assert.equal(installation.note(createdId)?.title, 'Idempotent draft corrected');
     assert.deepEqual(installation.note(createdId)?.tags, ['pending']);
 
     await page.goto('/notes?query=Idempotent');
     await page.waitForFunction(() => document.querySelectorAll('a[data-note]').length === 1);
-    assert.deepEqual(await rowTitles(page), ['Idempotent draft']);
+    assert.deepEqual(await rowTitles(page), ['Idempotent draft corrected']);
 
     await page.goto(`/notes/${createdId}`);
     await page.getByRole('button', { name: 'Edit' }).click();
@@ -945,6 +958,26 @@ void test('retried creates stay idempotent and saving commits or blocks pending 
     await page.getByText('Use up to 32 letters, digits, hyphens, or underscores, with no spaces.').waitFor();
     await page.locator('[data-editing]').waitFor();
     assert.deepEqual(installation.note(createdId)?.tags, ['pending']);
+
+    const fifteenTags = Array.from({ length: 15 }, (_, index) => `tag${index + 1}`);
+    const fullNoteId = installation.seedNote(email, {
+        spaceId: personalId,
+        title: 'Fifteen tags note',
+        body: 'Overflow check.',
+        tags: fifteenTags,
+    });
+    await page.goto(`/notes/${fullNoteId}`);
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+    const tagInput = page.getByLabel('Add tag');
+    await tagInput.fill('fresh extra');
+    await page.getByText('A note can have up to 16 tags.').waitFor();
+    assert.equal(await tagInput.inputValue(), 'extra');
+    await tagInput.fill('');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Edit' }).waitFor();
+    assert.equal(installation.note(fullNoteId)?.tags.length, 16);
+    assert.ok(installation.note(fullNoteId)?.tags.includes('fresh'));
     await context.close();
 });
 
@@ -983,6 +1016,24 @@ void test('conflict shows changed tags, back refreshes stale list, deleted space
     await page.waitForSelector('main[data-screen=notes]');
     await page.getByRole('link', { name: /Embargo revised/ }).waitFor();
 
+    const followedId = installation.seedNote(email, {
+        spaceId: proyectosId,
+        title: 'Followedrow unique',
+        body: 'Matches once.',
+    });
+    await page.goto('/notes?query=Followedrow');
+    await page.getByRole('link', { name: /Followedrow unique/ }).click();
+    await page.waitForSelector('main[data-screen=note]');
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Renamed away from query');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Edit' }).waitFor();
+    await page.goBack();
+    await page.waitForSelector('main[data-screen=notes]');
+    await page.getByRole('status').filter({ hasText: 'No matches' }).waitFor();
+    assert.equal(await page.locator(`a[data-note="${followedId}"]`).count(), 0);
+
     const spacesTab = await context.newPage();
     await spacesTab.goto('/spaces');
     await spacesTab.getByRole('button', { name: 'New Space' }).click();
@@ -1019,6 +1070,38 @@ void test('conflict shows changed tags, back refreshes stale list, deleted space
     await page.waitForSelector('main[data-screen=note]');
     await page.getByRole('heading', { name: 'Recovered from deleted space', level: 1 }).waitFor();
     await page.getByText('Keep this text.').waitFor();
+
+    const lastSpaceNoteId = installation.seedNote(email, {
+        spaceId: proyectosId,
+        title: 'Last space draft',
+        body: 'Must survive replacement.',
+    });
+    await page.goto(`/notes/${lastSpaceNoteId}`);
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Last space draft edited');
+    await installation.callTool(agentToken, 'delete_note', {
+        space: proyectosId,
+        id: lastSpaceNoteId,
+        expected_version: 1,
+    });
+    await page.route('**/notes/new', async (route) => {
+        if (route.request().headers()['x-requested-with'] === 'XMLHttpRequest') {
+            await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ spaces: [] }) });
+            return;
+        }
+        await route.continue();
+    });
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByLabel('New Space name').fill('Replacement Space');
+    await page.getByRole('button', { name: 'Create Space' }).click();
+    await page.getByRole('button', { name: 'Save as a new note' }).waitFor();
+    await page.unroute('**/notes/new');
+    await page.getByRole('button', { name: 'Save as a new note' }).click();
+    await page.waitForSelector('main[data-screen=note]');
+    await page.getByRole('heading', { name: 'Last space draft edited', level: 1 }).waitFor();
+    await page.getByText('Must survive replacement.').waitFor();
+    await page.getByRole('link', { name: 'Replacement Space' }).waitFor();
 
     const vanishedId = installation.seedNote(email, {
         spaceId: proyectosId,

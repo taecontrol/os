@@ -186,6 +186,18 @@ let pendingOrigin: { noteId: number; origin: NotesOrigin } | null = null;
 let stopScrollRestore: (() => void) | null = null;
 let listStale = false;
 
+export function draftKey() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    }
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 export function markNotesListStale() {
     listStale = true;
 }
@@ -225,9 +237,9 @@ export function armNotesListScroll(origin: NotesOrigin) {
         const current = `${window.location.pathname}${window.location.search}`;
         if (current === origin.href && event.detail.page.component === 'Notes/Index') {
             if (consumeNotesListStale()) {
-                router.reload({
-                    only: ['notes', 'nextCursor', 'total', 'spaces', 'tags', 'paused', 'checkedAt'],
-                    preserveUrl: true,
+                router.visit(origin.href, {
+                    replace: true,
+                    preserveScroll: true,
                 });
                 return;
             }

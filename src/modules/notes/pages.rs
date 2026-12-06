@@ -176,7 +176,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
         },
     )
     .with_header("cache-control", "private, no-store");
-    let page = if missing_space {
+    let page = if missing_space || query.cursor.is_none() {
         page.with("notes", notes)
     } else {
         page.with("notes", inertia::merge(notes))
@@ -234,7 +234,7 @@ pub async fn create(
 ) -> laravel::Result<Response> {
     let spaces = spaces::listed(user.id).await?;
     if space_grants::wants_json(&request) {
-        return Ok(Json(json!({ "spaces": spaces })).into_response());
+        return Ok(private_json(json!({ "spaces": spaces })));
     }
     let space = query
         .space
@@ -252,6 +252,7 @@ pub async fn create(
         },
     )
     .with_header("cache-control", "private, no-store")
+    .with_header("vary", "Accept, X-Requested-With, X-Inertia")
     .into_response())
 }
 
@@ -276,7 +277,7 @@ pub async fn store(
     let receipt = store::create_once(&InSpace::owned(&space), &Draft { title, body, tags }, submission_key).await?;
 
     if expects_json {
-        return Ok(Json(json!({ "id": receipt.id.get() })).into_response());
+        return Ok(private_json(json!({ "id": receipt.id.get() })));
     }
     Ok(Redirect::to(format!("/notes/{}", receipt.id.get())).into_response())
 }
@@ -434,6 +435,17 @@ fn valid_submission_key(raw: Option<&str>) -> Option<&str> {
     } else {
         None
     }
+}
+
+fn private_json(payload: serde_json::Value) -> Response {
+    (
+        [
+            ("cache-control", "private, no-store"),
+            ("vary", "Accept, X-Requested-With, X-Inertia"),
+        ],
+        Json(payload),
+    )
+        .into_response()
 }
 
 async fn is_paused() -> laravel::Result<bool> {

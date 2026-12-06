@@ -351,7 +351,11 @@ struct Stamp {
 #[derive(db::FromRow)]
 struct Submitted {
     id: i64,
+    space_id: i64,
+    title: String,
+    body: String,
     version: i64,
+    edited_by_connection_id: Option<i64>,
     updated_at: Timestamp,
 }
 
@@ -530,7 +534,15 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
             let saved: Submitted = db::table("notes")
                 .use_write_connection()
                 .filter(col("user_id").eq(place.user_id) & col("submission_key").eq(key))
-                .select(["id", "version", "updated_at"])
+                .select([
+                    "id",
+                    "space_id",
+                    "title",
+                    "body",
+                    "version",
+                    "edited_by_connection_id",
+                    "updated_at",
+                ])
                 .first()
                 .await?
                 .ok_or_else(|| {
@@ -538,13 +550,55 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
                 })?;
             if inserted == 1 {
                 insert_tags(place.user_id, saved.id, &draft.tags).await?;
+                return Ok(Receipt {
+                    id: NoteId(saved.id),
+                    space: place.space.clone(),
+                    version: saved.version,
+                    updated_at: saved.updated_at,
+                });
             }
-            return Ok(Receipt {
-                id: NoteId(saved.id),
-                space: place.space.clone(),
-                version: saved.version,
-                updated_at: saved.updated_at,
-            });
+            let mut existing_tags: Vec<String> = db::table("note_tags")
+                .use_write_connection()
+                .filter(col("user_id").eq(place.user_id) & col("note_id").eq(saved.id))
+                .select(["tag"])
+                .pluck("tag")
+                .await?;
+            existing_tags.sort();
+            let same_content = saved.space_id == place.space.id
+                && saved.title == draft.title.as_str()
+                && saved.body == draft.body.as_str()
+                && existing_tags == draft.tags.names();
+            if same_content {
+                return Ok(Receipt {
+                    id: NoteId(saved.id),
+                    space: place.space.clone(),
+                    version: saved.version,
+                    updated_at: saved.updated_at,
+                });
+            }
+            if saved.version == 1 && saved.edited_by_connection_id.is_none() {
+                db::table("notes")
+                    .filter(col("user_id").eq(place.user_id) & col("id").eq(saved.id) & col("version").eq(1_i64))
+                    .update(values! {
+                        space_id: place.space.id,
+                        title: draft.title.as_str(),
+                        body: draft.body.as_str(),
+                        search_key: search_key.as_str(),
+                        updated_at: now,
+                    })
+                    .await?;
+                db::table("note_tags")
+                    .filter(col("user_id").eq(place.user_id) & col("note_id").eq(saved.id))
+                    .delete()
+                    .await?;
+                insert_tags(place.user_id, saved.id, &draft.tags).await?;
+                return Ok(Receipt {
+                    id: NoteId(saved.id),
+                    space: place.space.clone(),
+                    version: 1,
+                    updated_at: now,
+                });
+            }
         }
 
         let id = db::table("notes")

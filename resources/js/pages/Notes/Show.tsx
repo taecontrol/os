@@ -1,5 +1,6 @@
 import { Head, router, useForm, useRemember } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
+import { Input } from '@ui-sdk/react/input';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { xsrfToken } from '../../components/csrf';
@@ -23,6 +24,7 @@ import {
     bylineTime,
     clearPendingNotesOrigin,
     consumeNotesListStale,
+    draftKey,
     markNotesListStale,
     notesColumn,
     notesHref,
@@ -313,10 +315,13 @@ function NoteEditing({
     const [copyProblem, setCopyProblem] = useState<'paused' | 'failed' | null>(null);
     const [copying, setCopying] = useState(false);
     const [survivingSpaces, setSurvivingSpaces] = useState<NoteSpace[] | null>(null);
+    const [newSpaceName, setNewSpaceName] = useState('');
+    const [creatingSpace, setCreatingSpace] = useState(false);
+    const [spaceCreateError, setSpaceCreateError] = useState<string | null>(null);
     const [discarding, setDiscarding] = useState(false);
     const body = useRef<NoteBodyHandle | null>(null);
     const tagEditor = useRef<TagEditorHandle | null>(null);
-    const copyKey = useRef(crypto.randomUUID());
+    const copyKey = useRef(draftKey());
     const form = useForm({
         title: note.title,
         tags: note.tags,
@@ -335,8 +340,8 @@ function NoteEditing({
         if (
             conflict &&
             note.editedBy.kind === 'you' &&
-            note.title === form.data.title.trim() &&
-            note.body === draftBody() &&
+            note.title === form.data.title.normalize('NFC').trim() &&
+            note.body === draftBody().replace(/\r\n?/g, '\n') &&
             sameTags(note.tags, form.data.tags)
         ) {
             markNotesListStale();
@@ -469,6 +474,49 @@ function NoteEditing({
         }
     }
 
+    async function createSpace() {
+        if (creatingSpace) return;
+        setSpaceCreateError(null);
+        setCreatingSpace(true);
+        try {
+            const response = await fetch('/spaces', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-XSRF-TOKEN': xsrfToken(),
+                },
+                body: JSON.stringify({ name: newSpaceName }),
+            });
+            if (response.status === 401 || response.status === 419) {
+                router.reload();
+                return;
+            }
+            if (response.status === 422) {
+                const payload = (await response.json()) as { errors?: Record<string, string[] | string> };
+                const raw = payload.errors?.name;
+                const message = Array.isArray(raw) ? raw[0] : raw;
+                setSpaceCreateError(message ?? 'Enter a name for this Space.');
+                return;
+            }
+            if (!response.ok) {
+                setSpaceCreateError('Couldn’t create that Space. Try again.');
+                return;
+            }
+            const created = (await response.json()) as NoteSpace;
+            setSurvivingSpaces([created]);
+            form.setData('space', created.id);
+            form.clearErrors('space');
+            setNewSpaceName('');
+        } catch {
+            setSpaceCreateError('Couldn’t create that Space. Try again.');
+        } finally {
+            setCreatingSpace(false);
+        }
+    }
+
     function cancel() {
         if (form.isDirty || bodyTouched) setDiscarding(true);
         else onClose();
@@ -478,8 +526,11 @@ function NoteEditing({
         if ((event.metaKey || event.ctrlKey) && (event.key === 'Enter' || event.key.toLowerCase() === 's')) {
             event.preventDefault();
             event.stopPropagation();
-            if (problem === 'gone') void saveAsNew();
-            else save(base);
+            if (problem === 'gone') {
+                if (!noSurvivingSpaces) void saveAsNew();
+            } else {
+                save(base);
+            }
         }
     }
 
@@ -561,12 +612,38 @@ function NoteEditing({
                     {copyProblem !== null ? <Notice announce>{savingProblems[copyProblem]}</Notice> : null}
                     {problem === 'gone' ? (
                         noSurvivingSpaces ? (
-                            <Button
-                                render={<ScreenLink href="/spaces" screen="Spaces" change="enter" />}
-                                className={`inline-flex h-9 items-center rounded-lg bg-neutral-900 px-3 text-[15px] font-semibold text-white hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-900 ${focusRing}`}
+                            <form
+                                onSubmit={(event) => {
+                                    event.preventDefault();
+                                    void createSpace();
+                                }}
+                                className="space-y-2 rounded-[14px] bg-white p-3 ring-1 ring-black/[0.08] dark:bg-neutral-900 dark:ring-white/[0.1]"
                             >
-                                Create a Space first
-                            </Button>
+                                <p className={`text-[14px] leading-[19px] ${muted}`}>
+                                    Create a Space here so you can save this draft as a new note.
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <Input
+                                        value={newSpaceName}
+                                        onValueChange={(value) => {
+                                            setNewSpaceName(value);
+                                            setSpaceCreateError(null);
+                                        }}
+                                        placeholder="Personal, Work…"
+                                        aria-label="New Space name"
+                                        aria-invalid={spaceCreateError !== null || undefined}
+                                        className={`h-9 min-w-[160px] flex-1 rounded-lg bg-neutral-100 px-3 text-[16px] text-neutral-900 outline-none placeholder:text-neutral-400 dark:bg-neutral-800 dark:text-neutral-100 dark:placeholder:text-neutral-500 ${focusRing}`}
+                                    />
+                                    <Button
+                                        type="submit"
+                                        disabled={creatingSpace}
+                                        className={`h-9 rounded-lg bg-neutral-900 px-3 text-[15px] font-semibold text-white hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-900 ${focusRing}`}
+                                    >
+                                        {creatingSpace ? 'Creating…' : 'Create Space'}
+                                    </Button>
+                                </div>
+                                {spaceCreateError !== null ? <FieldError>{spaceCreateError}</FieldError> : null}
+                            </form>
                         ) : (
                             <Button
                                 onClick={() => void saveAsNew()}

@@ -110,28 +110,25 @@ export function TagEditor({
     const listId = useId();
     const problemId = useId();
 
-    function apply(raw: string): { ok: boolean; tags: string[] } {
+    function apply(raw: string): { ok: boolean; tags: string[]; remaining: string } {
         const candidates = raw
             .split(/[\s,]+/)
             .map(tagFrom)
             .filter((tag) => tag !== '');
         let next = tags;
-        for (const tag of candidates) {
+        for (let index = 0; index < candidates.length; index++) {
+            const tag = candidates[index] ?? '';
             const found = tagProblem(tag, next);
             if (found !== null) {
                 setProblem(found);
                 onChange(next);
-                return { ok: false, tags: next };
+                return { ok: false, tags: next, remaining: candidates.slice(index).join(' ') };
             }
             next = [...next, tag];
         }
         setProblem(null);
         onChange(next);
-        return { ok: true, tags: next };
-    }
-
-    function add(raw: string) {
-        return apply(raw).ok;
+        return { ok: true, tags: next, remaining: '' };
     }
 
     useImperativeHandle(
@@ -140,12 +137,11 @@ export function TagEditor({
             commit: () => {
                 if (pending.trim() === '') return { ok: true, tags };
                 const result = apply(pending);
-                if (result.ok) {
-                    setPending('');
-                } else {
+                setPending(result.remaining);
+                if (!result.ok) {
                     inputBox.current?.querySelector('input')?.focus();
                 }
-                return result;
+                return { ok: result.ok, tags: result.tags };
             },
         }),
         [pending, tags],
@@ -189,7 +185,7 @@ export function TagEditor({
                         </Button>
                     </span>
                 ))}
-                {tags.length < tagsMax ? (
+                {tags.length < tagsMax || pending !== '' ? (
                     <label
                         ref={inputBox}
                         className="flex h-7 items-center rounded-md px-2 text-neutral-400 ring-1 ring-black/[0.09] focus-within:ring-2 focus-within:ring-neutral-900 dark:text-neutral-500 dark:ring-white/[0.12] dark:focus-within:ring-neutral-100"
@@ -200,8 +196,8 @@ export function TagEditor({
                             onValueChange={(value) => {
                                 setProblem(null);
                                 if (/[\s,]/.test(value)) {
-                                    if (add(value)) setPending('');
-                                    else setPending(value.replace(/[\s,]+$/, ''));
+                                    const result = apply(value);
+                                    setPending(result.remaining);
                                     return;
                                 }
                                 setPending(value);
@@ -209,14 +205,14 @@ export function TagEditor({
                             onKeyDown={(event) => {
                                 if (event.key === 'Enter') {
                                     event.preventDefault();
-                                    if (pending.trim() !== '' && add(pending)) setPending('');
+                                    if (pending.trim() !== '') setPending(apply(pending).remaining);
                                 }
                                 if (event.key === 'Backspace' && pending === '' && tags.length > 0) {
                                     remove(tags[tags.length - 1] ?? '');
                                 }
                             }}
                             onBlur={() => {
-                                if (pending.trim() !== '' && add(pending)) setPending('');
+                                if (pending.trim() !== '') setPending(apply(pending).remaining);
                             }}
                             list={choices.length > 0 ? listId : undefined}
                             placeholder="tag"

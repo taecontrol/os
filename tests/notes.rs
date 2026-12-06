@@ -2042,6 +2042,7 @@ async fn submission_key_deduplicates_retried_creates_and_xhr_json_returns_spaces
         .header("x-requested-with", "XMLHttpRequest")
         .await;
     spaces_json.assert_ok();
+    spaces_json.assert_header("cache-control", "private, no-store");
     assert_eq!(
         spaces_json.json(),
         json!({ "spaces": [{ "id": personal.get(), "name": "Personal" }] })
@@ -2079,8 +2080,37 @@ async fn submission_key_deduplicates_retried_creates_and_xhr_json_returns_spaces
         }))
         .await;
     retry.assert_ok();
+    retry.assert_header("cache-control", "private, no-store");
     assert_eq!(retry.json(), json!({ "id": created_id }));
     assert_eq!(note_count(&owner).await?, 1);
+
+    let edited_retry = app
+        .post("/notes")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(json!({
+            "space": personal.get(),
+            "title": "Corrected after 504",
+            "body": "Body\n\nSecond paragraph.",
+            "tags": ["corrected"],
+            "submission_key": "draft-retry-001",
+        }))
+        .await;
+    edited_retry.assert_ok();
+    assert_eq!(edited_retry.json(), json!({ "id": created_id }));
+    assert_eq!(note_count(&owner).await?, 1);
+    assert_eq!(
+        note_row(created_id).await?,
+        Some(json!({
+            "title": "Corrected after 504",
+            "body": "Body\n\nSecond paragraph.",
+            "version": 1,
+            "created_by": null,
+            "edited_by": null,
+            "tags": ["corrected"],
+        }))
+    );
 
     let invalid_xhr = app
         .post("/notes")

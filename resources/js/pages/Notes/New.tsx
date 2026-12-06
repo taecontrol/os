@@ -14,7 +14,7 @@ import {
     type NoteBodyHandle,
     type TagEditorHandle,
 } from '../../components/note-form';
-import { notesColumn, notesMain, type NoteSpace } from '../../components/notes';
+import { draftKey, notesColumn, notesMain, type NoteSpace } from '../../components/notes';
 import { ConfirmAlert } from '../../components/overlays';
 import {
     BackButton,
@@ -89,7 +89,7 @@ function NewNoteForm({ space, spaces, tags }: { space: number; spaces: NoteSpace
     const form = useForm({ space, title: '', tags: [] as string[], body: '' });
     const body = useRef<NoteBodyHandle | null>(null);
     const tagEditor = useRef<TagEditorHandle | null>(null);
-    const submissionKey = useRef(crypto.randomUUID());
+    const submissionKey = useRef(draftKey());
     const [bodyTouched, setBodyTouched] = useState(false);
     const [problem, setProblem] = useState<Problem | null>(null);
     const [discarding, setDiscarding] = useState(false);
