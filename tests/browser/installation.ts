@@ -13,6 +13,8 @@ const defaultBinary = join(root, 'target/debug/os');
 const probeBinary = join(root, 'target/debug/examples/probe_installation');
 const startupBudget = 30_000;
 
+const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+
 export function fingerprint(address: string) {
     return createHash('sha256').update(address).digest('hex').slice(0, 12);
 }
@@ -93,6 +95,24 @@ export class Installation {
         await this.choosePassword(browser, this.run('user:create', email, name));
     }
 
+    async signedInPage(
+        browser: Browser,
+        email: string,
+        name: string,
+        viewport: { width: number; height: number } = { width: 390, height: 844 },
+    ) {
+        await this.createUser(browser, email, name);
+        const context = await browser.newContext({ baseURL: this.url, viewport });
+        const page = await context.newPage();
+        page.setDefaultTimeout(20_000);
+        await page.goto('/login');
+        await page.fill('input[name=email]', email);
+        await page.fill('input[name=password]', password);
+        await page.press('input[name=password]', 'Enter');
+        await page.waitForSelector('main[data-screen=home]');
+        return { context, page };
+    }
+
     async changePassword(browser: Browser, email: string) {
         await this.choosePassword(browser, this.run('user:password-link', email));
     }
@@ -116,9 +136,7 @@ export class Installation {
         email: string,
         options: { client: string; name: string; lifetimeDays?: number; revoked?: boolean },
     ): number {
-        const user = this.db().prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number };
         const now = Math.floor(Date.now() / 1000);
-        const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
         const expiresAt = iso(now + (options.lifetimeDays ?? 30) * 86_400);
         const revokedAt = options.revoked ? iso(now - 60) : null;
         const createdAt = iso(now);
@@ -126,7 +144,7 @@ export class Installation {
             .prepare(
                 'INSERT INTO connections (user_id, client, name, expires_at, revoked_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
             )
-            .run(user.id, options.client, options.name, expiresAt, revokedAt, createdAt, createdAt);
+            .run(this.userId(email), options.client, options.name, expiresAt, revokedAt, createdAt, createdAt);
         return Number(result.lastInsertRowid);
     }
 
@@ -147,9 +165,8 @@ export class Installation {
             spaceName?: string | null;
         },
     ): number {
-        const user = this.db().prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number };
+        const user = this.userId(email);
         const now = options.startedAt ?? Math.floor(Date.now() / 1000);
-        const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
         const startedAt = iso(now);
         const finishedAt = options.outcome === null ? null : iso(options.finishedAt ?? now);
         const entryResult = this.db()
@@ -157,7 +174,7 @@ export class Installation {
                 'INSERT INTO audit_entries (user_id, connection_id, capability, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at, space_id, space_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             )
             .run(
-                user.id,
+                user,
                 options.connectionId,
                 options.capability === undefined ? 'notifications.send' : options.capability,
                 options.outcome === undefined ? 'succeeded' : options.outcome,
@@ -175,7 +192,7 @@ export class Installation {
                 .prepare(
                     'INSERT INTO notifications (user_id, audit_entry_id, message, details, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
                 )
-                .run(user.id, entryId, options.message, options.details ?? null, startedAt, startedAt);
+                .run(user, entryId, options.message, options.details ?? null, startedAt, startedAt);
         }
         return entryId;
     }
@@ -213,6 +230,13 @@ export class Installation {
             )
             .all(connectionId, spaceId);
         return rows.map((row) => String(row.capability));
+    }
+
+    spaceId(email: string, name: string): number {
+        const row = this.db()
+            .prepare('SELECT id FROM spaces WHERE user_id = ? AND name = ?')
+            .get(this.userId(email), name) as { id: number };
+        return row.id;
     }
 
     spaceNames(email: string): string[] {

@@ -17,29 +17,9 @@ after(async () => {
     await installation?.stop();
 });
 
-async function signedInPage(
-    email: string,
-    name: string,
-    viewport: { width: number; height: number } = { width: 390, height: 844 },
-) {
-    await installation.createUser(browser, email, name);
-    const context = await browser.newContext({
-        baseURL: installation.url,
-        viewport,
-    });
-    const page = await context.newPage();
-    page.setDefaultTimeout(20_000);
-    await page.goto('/login');
-    await page.fill('input[name=email]', email);
-    await page.fill('input[name=password]', password);
-    await page.press('input[name=password]', 'Enter');
-    await page.waitForSelector('main[data-screen=home]');
-    return { context, page };
-}
-
 void test('home previews inbox, renders safe markdown and claims, and uses a flat desktop side panel', async () => {
     const email = 'inbox-view@example.com';
-    const { context, page } = await signedInPage(email, 'Ana Ruiz', { width: 1280, height: 800 });
+    const { context, page } = await installation.signedInPage(browser, email, 'Ana Ruiz', { width: 1280, height: 800 });
 
     const claude = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
     const now = Math.floor(Date.now() / 1000);
@@ -96,7 +76,7 @@ void test('home previews inbox, renders safe markdown and claims, and uses a fla
 
 void test('users can allow notifications from a refused inbox entry and manage permissions in connections', async () => {
     const email = 'grants-ui@example.com';
-    const { context, page } = await signedInPage(email, 'Luis Gomez', { width: 390, height: 844 });
+    const { context, page } = await installation.signedInPage(browser, email, 'Luis Gomez');
 
     const active = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
     const ended = installation.seedConnection(email, {
@@ -191,7 +171,7 @@ void test('a logged-out deep link to an inbox entry returns to that entry after 
 
 void test('permission switch reconciles lost responses after commit, handles offline unknown state, and preserves keyboard focus', async () => {
     const email = 'grant-recovery@example.com';
-    const { context, page } = await signedInPage(email, 'Diego Sol', { width: 390, height: 844 });
+    const { context, page } = await installation.signedInPage(browser, email, 'Diego Sol');
 
     const conn = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
     const entryId = installation.seedEntry(email, {
@@ -284,7 +264,7 @@ void test('permission switch reconciles lost responses after commit, handles off
 
 void test('load older appends entries, keeps them when opening and stepping older entries, and reports offline failures', async () => {
     const email = 'inbox-paging@example.com';
-    const { context, page } = await signedInPage(email, 'Mara Cruz', { width: 390, height: 844 });
+    const { context, page } = await installation.signedInPage(browser, email, 'Mara Cruz');
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -333,7 +313,7 @@ void test('load older appends entries, keeps them when opening and stepping olde
 
 void test('non-notification attempts never offer the notification grant switch or notification wording', async () => {
     const email = 'inbox-module-entries@example.com';
-    const { context, page } = await signedInPage(email, 'Diego Solis', { width: 390, height: 844 });
+    const { context, page } = await installation.signedInPage(browser, email, 'Diego Solis');
     const conn = installation.seedConnection(email, { client: 'claude-ai', name: 'Atlas' });
     const now = Math.floor(Date.now() / 1000);
     const refusedId = installation.seedEntry(email, {
