@@ -1,6 +1,9 @@
 mod support;
 
+use std::time::Duration;
+
 use app::models::User;
+use laravel::db;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use laravel::validation::PasswordRule;
@@ -177,6 +180,62 @@ async fn a_signed_in_visitor_keeps_their_own_account(app: Application) -> larave
     let home = account(app.get("/").with_cookies_from(&bea)).await;
     assert_eq!(home.as_deref(), Some("bea@example.com"));
     assert_unchanged(&app, &link).await;
+
+    Ok(())
+}
+
+fn race_app() -> Application {
+    support::race_app("passwords")
+}
+
+#[laravel::test(app = race_app)]
+async fn two_submissions_of_one_link_let_only_the_first_write_choose_the_password(
+    app: Application,
+) -> laravel::Result<()> {
+    const RIVAL_PASSWORD: &str = "quartz harbor beneath the dunes";
+    app.command("migrate:fresh --force").await.assert_successful();
+    let link = ana_with_link(&app).await?;
+    let ana = User::query()
+        .filter(User::email.eq("ana@example.com"))
+        .first()
+        .await?
+        .expect("Ana exists");
+    let id = ana.id;
+
+    let mut holding = db::begin().await?;
+    db::query!(holding, "UPDATE users SET name = name WHERE id = {id}")
+        .update()
+        .await?;
+
+    let submit = |password: &'static str| {
+        let (app, link) = (app.clone(), link.clone());
+        laravel::task::spawn(async move { choose(app.post(&link), password).await })
+    };
+    let first = submit(NEW_PASSWORD);
+    let second = submit(RIVAL_PASSWORD);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        !first.is_finished() && !second.is_finished(),
+        "both submissions passed the link check and wait to write"
+    );
+
+    holding.commit().await?;
+    let outcomes = [
+        (NEW_PASSWORD, first.await.expect("the first submission finished")),
+        (RIVAL_PASSWORD, second.await.expect("the second submission finished")),
+    ];
+    let (chosen, lost): (Vec<_>, Vec<_>) = outcomes
+        .into_iter()
+        .partition(|(_, response)| response.status().is_redirection());
+    assert_eq!((chosen.len(), lost.len()), (1, 1));
+    let (winner, signed_in) = &chosen[0];
+    let (loser, refused) = &lost[0];
+
+    signed_in.assert_authenticated().assert_redirect_to("/");
+    refused.assert_guest().assert_inertia().component("auth/DeadLink");
+    sign_in(&app, "ana@example.com", winner).await.assert_authenticated();
+    sign_in(&app, "ana@example.com", loser).await.assert_guest();
+    assert_dead(&app, &link).await;
 
     Ok(())
 }
