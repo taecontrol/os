@@ -7,6 +7,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.foreign_id("user_id").constrained().cascade_on_delete();
             table.foreign_id("space_id");
             table.string("body").length(200);
+            table.big_integer("version").default(1);
             table.boolean("swept").default(false);
             table.timestamps();
 

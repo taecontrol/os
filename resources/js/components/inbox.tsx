@@ -177,7 +177,7 @@ export function shortReason(reason: EntryReason | null, isNotification = true) {
         case 'not_found':
             return 'Item not found';
         case 'version_conflict':
-            return 'Changed before this ran';
+            return 'Version did not match';
         case 'internal':
             return 'Something went wrong';
         default:
@@ -331,12 +331,12 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
         case 'not_found':
             return {
                 title: 'Item not found',
-                body: 'OS couldn’t find that item in the Space this connection named, so nothing changed.',
+                body: 'OS couldn’t find that item, so nothing changed.',
             };
         case 'version_conflict':
             return {
-                title: 'Changed before this ran',
-                body: 'The item changed after this connection last read it, so OS stopped to avoid overwriting newer edits.',
+                title: 'Version did not match',
+                body: 'The item didn’t match the version this connection expected, so OS stopped without changing it.',
             };
         case 'internal':
             return {

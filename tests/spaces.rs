@@ -591,6 +591,63 @@ async fn a_module_tool_cannot_declare_its_own_space_argument() {
         ),
         "{error}"
     );
+
+    struct ClaimsSpaceInAllOf;
+    impl Attempt for ClaimsSpaceInAllOf {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for ClaimsSpaceInAllOf {
+        const NAME: &'static str = "claim_space_all_of";
+        const TITLE: &'static str = "Claim a Space";
+        const ACTION: &'static str = "claim a Space";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            let input_schema = mcp::json_object(json!({
+                "type": "object",
+                "allOf": [{
+                    "properties": { "space": { "type": "string" } },
+                    "required": ["space"]
+                }]
+            }));
+            Tool::new(Self::NAME, "Claims space inside allOf.", input_schema)
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let composed = Module::new("composed", "Composed").capability(
+        Capability::in_spaces("composed.claim", "Claim a Space", &[GrantMode::Allow])
+            .tool::<ClaimsSpaceInAllOf>(app::capabilities::Naming::Required),
+    );
+    let composed_error = app::testing::configure_shipping(vec![composed])
+        .with_env("MODULES", "composed")
+        .create()
+        .boot()
+        .await
+        .expect_err("booting fails");
+    let composed_error = format!("{composed_error:#}");
+    assert!(
+        composed_error.contains(
+            "tool `claim_space_all_of` of capability `composed.claim` declares its own `space` argument, which belongs to OS"
+        ),
+        "{composed_error}"
+    );
 }
 
 #[laravel::test(app = support::with_probe)]
@@ -1674,7 +1731,7 @@ async fn multi_tool_grants_attribute_each_tool_and_generic_failures_in_audit_and
         &app,
         &issued.token,
         probe::DELETE_TOOL,
-        json!({ "space": personal.get(), "id": note_id, "expected_body": "Stale body" }),
+        json!({ "space": personal.get(), "id": note_id, "expected_version": 2 }),
     )
     .await;
     assert_eq!(conflict["result"]["isError"], true);
@@ -1690,7 +1747,7 @@ async fn multi_tool_grants_attribute_each_tool_and_generic_failures_in_audit_and
         &app,
         &issued.token,
         probe::DELETE_TOOL,
-        json!({ "space": personal.get(), "id": note_id, "expected_body": "Fresh note" }),
+        json!({ "space": personal.get(), "id": note_id, "expected_version": 1 }),
     )
     .await;
     assert_eq!(deleted["result"]["isError"], false);
@@ -1698,6 +1755,22 @@ async fn multi_tool_grants_attribute_each_tool_and_generic_failures_in_audit_and
     let delete_entry = latest_entry(&owner).await?;
     assert_eq!(delete_entry.tool.as_deref(), Some(probe::DELETE_TOOL));
     assert_eq!(delete_entry.outcome, Some(Outcome::Succeeded));
+
+    let now = laravel::now().timestamp();
+    let reused_name_entry = db::table("audit_entries")
+        .insert_get_id(
+            values! {
+                user_id: owner.id,
+                connection_id: issued.connection_id,
+                capability: "retired.write",
+                tool: probe::TOOL,
+                outcome: "succeeded",
+                started_at: now,
+                finished_at: now,
+            },
+            "id",
+        )
+        .await?;
 
     let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
     let inbox = app.get("/inbox").with_cookies_from(&signed_in).await;
@@ -1714,6 +1787,8 @@ async fn multi_tool_grants_attribute_each_tool_and_generic_failures_in_audit_and
     assert_eq!(find(delete_entry.id)["toolTitle"], "Delete a probe note");
     assert_eq!(find(missing_entry.id)["reason"], "not_found");
     assert_eq!(find(conflict_entry.id)["reason"], "version_conflict");
+    assert_eq!(find(reused_name_entry)["tool"], probe::TOOL);
+    assert_eq!(find(reused_name_entry)["toolTitle"], Value::Null);
 
     app::agents::revoke(owner.id, issued.connection_id).await?;
     let (status, _) = support::call_tool(&app, &issued.token, probe::TOOL, json!({})).await;

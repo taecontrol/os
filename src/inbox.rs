@@ -293,8 +293,8 @@ fn project_common(
             notifications_allowed: allowed.get(&connection.id).copied().unwrap_or(false),
         },
         capability_title: title_of(catalog, row.capability.as_deref()),
+        tool_title: tool_title_of(catalog, row.capability.as_deref(), row.tool.as_deref()),
         capability: row.capability,
-        tool_title: tool_title_of(catalog, row.tool.as_deref()),
         tool: row.tool,
         status: Status::of(row.outcome, row.started_at, now),
         reason: row.reason,
@@ -346,6 +346,9 @@ fn title_of(catalog: &Catalog, capability: Option<&str>) -> Option<&'static str>
         .map(|capability| capability.title())
 }
 
-fn tool_title_of(catalog: &Catalog, tool: Option<&str>) -> Option<&'static str> {
-    tool.and_then(|name| catalog.tool(name)).map(|tool| tool.title())
+fn tool_title_of(catalog: &Catalog, capability: Option<&str>, tool: Option<&str>) -> Option<&'static str> {
+    let capability = capability?;
+    tool.and_then(|name| catalog.tool(name))
+        .filter(|entry| entry.capability().as_str() == capability)
+        .map(|entry| entry.title())
 }

@@ -210,6 +210,14 @@ void test('the Inbox names the Space of each verified attempt and marks deleted 
         spaceId: mamasan,
         spaceName: 'Mamasan',
     });
+    const missing = installation.seedEntry(email, {
+        connectionId: claude,
+        capability: 'probe.read',
+        tool: 'list_probe_notes',
+        outcome: 'failed',
+        reason: 'not_found',
+        startedAt: now - 105,
+    });
     const gone = installation.seedEntry(email, {
         connectionId: claude,
         capability: 'probe.write',
@@ -221,7 +229,7 @@ void test('the Inbox names the Space of each verified attempt and marks deleted 
     const retired = installation.seedEntry(email, {
         connectionId: claude,
         capability: 'retired.write',
-        tool: 'archive_retired_item',
+        tool: 'write_probe_note',
         startedAt: now - 150,
     });
     installation.seedEntry(email, {
@@ -239,23 +247,29 @@ void test('the Inbox names the Space of each verified attempt and marks deleted 
     const conflictRow = page.locator(`[data-entry="${conflict}"]`);
     assert.match(
         (await conflictRow.innerText()).replace(/\s+/g, ' '),
-        /Delete a probe note in Mamasan.*Changed before this ran/,
+        /Delete a probe note in Mamasan.*Version did not match/,
     );
+    const missingRow = page.locator(`[data-entry="${missing}"]`);
+    assert.match((await missingRow.innerText()).replace(/\s+/g, ' '), /List probe notes.*Item not found/);
     const goneRow = page.locator(`[data-entry="${gone}"]`);
     assert.match((await goneRow.innerText()).replace(/\s+/g, ' '), /Write a probe note in Old Client \(deleted\)/);
     const retiredRow = page.locator(`[data-entry="${retired}"]`);
-    assert.match((await retiredRow.innerText()).replace(/\s+/g, ' '), /archive_retired_item/);
+    assert.match((await retiredRow.innerText()).replace(/\s+/g, ' '), /write_probe_note/);
     await shot(page, 'inbox-spaces');
 
     await conflictRow.click();
     const conflictDetail = page.getByRole('dialog');
     await conflictDetail
-        .getByText(
-            'The item changed after this connection last read it, so OS stopped to avoid overwriting newer edits.',
-        )
+        .getByText('The item didn’t match the version this connection expected, so OS stopped without changing it.')
         .waitFor();
     await conflictDetail.getByRole('button', { name: 'Done' }).click();
     await conflictDetail.waitFor({ state: 'hidden' });
+
+    await missingRow.click();
+    const missingDetail = page.getByRole('dialog');
+    await missingDetail.getByText('OS couldn’t find that item, so nothing changed.').waitFor();
+    await missingDetail.getByRole('button', { name: 'Done' }).click();
+    await missingDetail.waitFor({ state: 'hidden' });
 
     await goneRow.click();
     const detail = page.getByRole('dialog');

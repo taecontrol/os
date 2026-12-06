@@ -7,15 +7,17 @@ use std::time::Duration;
 use app::agents::Issued;
 use app::capabilities::Capability;
 use app::clients::Client;
-use app::gate::{self, Availability, Refusal};
+use app::gate::{self, Admission, Attempt, Availability, Claims, EntryId, Finished, Refusal};
 use app::grants::{self, Change, GrantScope};
+use app::mcp::{self, ToolCall};
 use app::models::{AgentToken, AuditEntry, Grant, GrantMode, Liveness, Outcome, Reason, User};
 use app::modules::{self, Module, Switch, Turned};
 use app::notifications;
 use app::spaces::{self, Saved, SpaceId, SpaceName};
 use laravel::db::{self, Driver, values};
 use laravel::testing::prelude::*;
-use serde_json::Value;
+use rmcp::model::{CallToolResult, JsonObject, Tool};
+use serde_json::{Value, json};
 use support::probe::{self, ProbeNote, SweepNotes, WriteNote};
 use support::{latest_entry, structured};
 
@@ -192,6 +194,91 @@ async fn modules_this_os_cannot_install_stop_it_from_booting() {
     assert!(
         malformed.contains("module `Bad-Name` must be named with lowercase letters"),
         "{malformed}"
+    );
+
+    struct NonAsciiTool;
+    impl Attempt for NonAsciiTool {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for NonAsciiTool {
+        const NAME: &'static str = "café";
+        const TITLE: &'static str = "Cafe";
+        const ACTION: &'static str = "run cafe";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            Tool::new(Self::NAME, "Cafe.", mcp::json_object(json!({ "type": "object" })))
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    struct OverlongTool;
+    impl Attempt for OverlongTool {
+        type Output = ();
+        fn is_valid(&self) -> bool {
+            true
+        }
+        async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+            Ok(())
+        }
+        async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+            Finished::Succeeded(())
+        }
+    }
+    impl ToolCall for OverlongTool {
+        const NAME: &'static str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const TITLE: &'static str = "Overlong";
+        const ACTION: &'static str = "run overlong";
+        const NOTHING_DONE: &'static str = "Nothing happened.";
+        fn describe() -> Tool {
+            Tool::new(Self::NAME, "Overlong.", mcp::json_object(json!({ "type": "object" })))
+        }
+        fn parse(_arguments: JsonObject) -> (Claims, Self) {
+            (Claims::default(), Self)
+        }
+        fn invalid(&self) -> String {
+            String::new()
+        }
+        fn finished(_finished: Finished<Self::Output>) -> CallToolResult {
+            mcp::reply_ok("", json!({}))
+        }
+    }
+
+    let non_ascii = Module::new("unicode", "Unicode")
+        .capability(Capability::installation("unicode.run", "Run unicode", &[GrantMode::Allow]).tool::<NonAsciiTool>());
+    let non_ascii_error =
+        boot_error(app::testing::configure_shipping(vec![non_ascii]).with_env("MODULES", "unicode")).await;
+    assert!(
+        non_ascii_error.contains(
+            "tool `café` of capability `unicode.run` must be 1 to 64 ASCII letters, digits, underscores, hyphens, or dots"
+        ),
+        "{non_ascii_error}"
+    );
+
+    let overlong = Module::new("longname", "Longname").capability(
+        Capability::installation("longname.run", "Run overlong", &[GrantMode::Allow]).tool::<OverlongTool>(),
+    );
+    let overlong_error =
+        boot_error(app::testing::configure_shipping(vec![overlong]).with_env("MODULES", "longname")).await;
+    assert!(
+        overlong_error.contains("must be 1 to 64 ASCII letters, digits, underscores, hyphens, or dots"),
+        "{overlong_error}"
     );
 }
 

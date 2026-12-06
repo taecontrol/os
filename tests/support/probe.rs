@@ -50,6 +50,8 @@ pub struct ProbeNote {
     pub space_id: i64,
     pub body: String,
     #[default]
+    pub version: i64,
+    #[default]
     pub swept: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -138,14 +140,15 @@ impl ToolCall for WriteNote {
 
 pub struct DeleteNote {
     id: Option<i64>,
-    expected_body: Option<String>,
+    expected_version: Option<i64>,
+    valid_expected_version: bool,
 }
 
 impl Attempt for DeleteNote {
     type Output = i64;
 
     fn is_valid(&self) -> bool {
-        self.id.is_some()
+        self.id.is_some() && self.valid_expected_version
     }
 
     async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
@@ -176,8 +179,8 @@ impl Attempt for DeleteNote {
             Err(_) => return Finished::Failed(Failure::Internal),
         };
 
-        if let Some(expected_body) = self.expected_body
-            && note.body != expected_body
+        if let Some(expected_version) = self.expected_version
+            && note.version != expected_version
         {
             return Finished::Failed(Failure::VersionConflict);
         }
@@ -210,7 +213,7 @@ impl ToolCall for DeleteNote {
             "required": ["id"],
             "properties": {
                 "id": { "type": "integer", "minimum": 1 },
-                "expected_body": { "type": "string" }
+                "expected_version": { "type": "integer", "minimum": 1 }
             }
         }));
         Tool::new(Self::NAME, "Delete a probe note from a Space.", input_schema)
@@ -218,15 +221,25 @@ impl ToolCall for DeleteNote {
 
     fn parse(arguments: JsonObject) -> (Claims, Self) {
         let id = arguments.get("id").and_then(Value::as_i64).filter(|id| *id > 0);
-        let expected_body = arguments
-            .get("expected_body")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        (Claims::default(), Self { id, expected_body })
+        let (expected_version, valid_expected_version) = match arguments.get("expected_version") {
+            None => (None, true),
+            Some(value) => match value.as_i64().filter(|version| *version > 0) {
+                Some(version) => (Some(version), true),
+                None => (None, false),
+            },
+        };
+        (
+            Claims::default(),
+            Self {
+                id,
+                expected_version,
+                valid_expected_version,
+            },
+        )
     }
 
     fn invalid(&self) -> String {
-        "OS didn't delete this probe note: provide a positive integer id. Nothing was deleted.".to_owned()
+        "OS didn't delete this probe note: provide a positive integer id and optional positive expected_version. Nothing was deleted.".to_owned()
     }
 
     fn finished(finished: Finished<Self::Output>) -> CallToolResult {
@@ -235,7 +248,9 @@ impl ToolCall for DeleteNote {
             Finished::Failed(failure) => {
                 let message = match failure {
                     Failure::NotFound => "OS couldn't find that probe note in that Space. Nothing was deleted.",
-                    Failure::VersionConflict => "That probe note changed since you last read it. Nothing was deleted.",
+                    Failure::VersionConflict => {
+                        "That probe note did not match the expected version. Nothing was deleted."
+                    }
                     _ => "OS couldn't delete the probe note.",
                 };
                 mcp::reply_error(message, json!({ "outcome": "not_deleted", "reason": failure.reason() }))

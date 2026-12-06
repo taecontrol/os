@@ -124,16 +124,7 @@ impl Tool {
     }
 
     fn declares_space_argument(&self) -> bool {
-        let schema = (self.describe)().input_schema;
-        let in_properties = schema
-            .get("properties")
-            .and_then(Value::as_object)
-            .is_some_and(|properties| properties.contains_key(SPACE_ARGUMENT));
-        let in_required = schema
-            .get("required")
-            .and_then(Value::as_array)
-            .is_some_and(|required| required.iter().any(|item| item.as_str() == Some(SPACE_ARGUMENT)));
-        in_properties || in_required
+        schema_declares_space(&Value::Object((*((self.describe)().input_schema)).clone()))
     }
 
     pub(crate) const fn invoke(&self) -> Invoke {
@@ -359,9 +350,9 @@ impl Catalog {
 
             for tool in &capability.tools {
                 let name = tool.name();
-                if name.is_empty() || name.len() > TOOL_MAX_CHARS {
+                if !is_well_formed_tool_name(name) {
                     return Err(format!(
-                        "tool `{name}` of capability `{key}` must be between 1 and {TOOL_MAX_CHARS} characters"
+                        "tool `{name}` of capability `{key}` must be 1 to {TOOL_MAX_CHARS} ASCII letters, digits, underscores, hyphens, or dots"
                     ));
                 }
                 if tool.declares_space_argument() {
@@ -410,4 +401,76 @@ impl Catalog {
 
 pub async fn catalog() -> laravel::Result<laravel::container::Inject<Catalog>> {
     laravel::resolve::<Catalog>().await
+}
+
+fn is_well_formed_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= TOOL_MAX_CHARS
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn schema_declares_space(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    if object
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|properties| properties.contains_key(SPACE_ARGUMENT))
+    {
+        return true;
+    }
+    if object
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|required| required.iter().any(|item| item.as_str() == Some(SPACE_ARGUMENT)))
+    {
+        return true;
+    }
+    if object
+        .get("dependentRequired")
+        .and_then(Value::as_object)
+        .is_some_and(|deps| {
+            deps.contains_key(SPACE_ARGUMENT)
+                || deps.values().any(|list| {
+                    list.as_array()
+                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(SPACE_ARGUMENT)))
+                })
+        })
+    {
+        return true;
+    }
+    if object
+        .get("dependentSchemas")
+        .and_then(Value::as_object)
+        .is_some_and(|deps| deps.contains_key(SPACE_ARGUMENT) || deps.values().any(schema_declares_space))
+    {
+        return true;
+    }
+    for key in ["allOf", "anyOf", "oneOf"] {
+        if object
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|branches| branches.iter().any(schema_declares_space))
+        {
+            return true;
+        }
+    }
+    for key in ["not", "if", "then", "else"] {
+        if object.get(key).is_some_and(schema_declares_space) {
+            return true;
+        }
+    }
+    for key in ["$defs", "definitions"] {
+        if object
+            .get(key)
+            .and_then(Value::as_object)
+            .is_some_and(|defs| defs.values().any(schema_declares_space))
+        {
+            return true;
+        }
+    }
+    false
 }
