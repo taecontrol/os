@@ -1,14 +1,17 @@
-import { Head } from '@inertiajs/react';
+import { Head, useRemember } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
+import { useEffect } from 'react';
 import { SafeMarkdown } from '../../components/markdown';
 import {
+    armNotesListScroll,
     authorName,
     bylineTime,
-    clearNotesListReturn,
+    clearPendingNotesOrigin,
     notesColumn,
     notesHref,
-    notesListReturn,
     notesMain,
+    peekNotesOrigin,
+    type NotesOrigin,
     type ShownNote,
 } from '../../components/notes';
 import { BackButton, ChevronLeftIcon, Notice, ScreenLink, focusRing, muted } from '../../components/ui';
@@ -24,15 +27,27 @@ const propertyLink = `rounded-[4px] underline-offset-2 hover:underline ${focusRi
 
 export default function NotesShow({ note, paused, checkedAt }: Props) {
     const now = new Date(checkedAt);
-    const returnHref = notesListReturn(note.id);
+    const [origin] = useRemember<NotesOrigin | null>(peekNotesOrigin(note.id), `notes-origin-${note.id}`);
+
+    useEffect(() => {
+        clearPendingNotesOrigin();
+    }, []);
+
+    useEffect(() => {
+        if (origin === null) return;
+        const onPopState = () => armNotesListScroll(origin);
+        window.addEventListener('popstate', onPopState);
+        return () => window.removeEventListener('popstate', onPopState);
+    }, [origin]);
+
     return (
         <>
             <Head title={note.title} />
             <main data-screen="note" className={notesMain}>
                 <div className={notesColumn}>
-                    {returnHref !== null ? (
+                    {origin !== null ? (
                         <Button
-                            render={<a href={returnHref} />}
+                            render={<a href={origin.href} />}
                             onClick={(event) => {
                                 if (
                                     event.metaKey ||
@@ -41,10 +56,10 @@ export default function NotesShow({ note, paused, checkedAt }: Props) {
                                     event.altKey ||
                                     event.button !== 0
                                 ) {
-                                    clearNotesListReturn();
                                     return;
                                 }
                                 event.preventDefault();
+                                armNotesListScroll(origin);
                                 window.history.back();
                             }}
                             className={`-ml-2 flex h-11 items-center gap-0.5 rounded-lg pr-2 text-[17px] text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white ${focusRing}`}
@@ -72,7 +87,7 @@ export default function NotesShow({ note, paused, checkedAt }: Props) {
                                 href={notesHref({ space: note.space.id })}
                                 screen="Notes/Index"
                                 change="leave"
-                                onClick={clearNotesListReturn}
+                                onClick={clearPendingNotesOrigin}
                                 className={`min-w-0 max-w-full font-medium text-neutral-700 [overflow-wrap:anywhere] dark:text-neutral-300 ${propertyLink}`}
                             >
                                 {note.space.name}
@@ -83,7 +98,7 @@ export default function NotesShow({ note, paused, checkedAt }: Props) {
                                     href={notesHref({ tag })}
                                     screen="Notes/Index"
                                     change="leave"
-                                    onClick={clearNotesListReturn}
+                                    onClick={clearPendingNotesOrigin}
                                     className={`[overflow-wrap:anywhere] ${muted} ${propertyLink}`}
                                 >
                                     #{tag}

@@ -298,6 +298,15 @@ void test('the owner browses, searches, filters, and pages through notes, and re
     assert.equal(await search.inputValue(), 'receta');
     await mobile.waitForFunction(() => window.scrollY > 0);
 
+    await mobile.goForward();
+    await mobile.waitForSelector('main[data-screen=note]');
+    await mobile.getByRole('link', { name: 'Notes' }).click();
+    await mobile.waitForSelector('main[data-screen=notes]');
+    await mobile.waitForFunction(() => document.querySelectorAll('a[data-note]').length === 32);
+    assert.match(mobile.url(), /space=\d+/);
+    assert.match(mobile.url(), /query=receta/);
+    await mobile.waitForFunction(() => window.scrollY > 0);
+
     await mobile.goto('/notes');
     await mobile.locator(`a[data-note="${cafeId}"]`).click();
     await mobile.waitForSelector('main[data-screen=note]');
@@ -482,6 +491,23 @@ void test('session recovery handles deleted Spaces, slow Space selection, long S
     assert.match(page.url(), /query=Transect/);
     assert.equal(await page.getByRole('button', { name: 'Space: Archive' }).count(), 1);
     delaySpace = false;
+    await page.unroute('**/notes*');
+
+    await page.goto(`/notes?space=${archive}`);
+    await page.getByText('Estuary travel ledger').waitFor();
+    await page.route('**/notes*', async (route) => {
+        if (route.request().url().includes(`space=${longSpace}`)) {
+            await route.abort('failed');
+            return;
+        }
+        await route.continue().catch(() => {});
+    });
+    await page.getByRole('button', { name: 'Space: Archive' }).click();
+    await page.getByRole('menuitem', { name: longSpaceName }).click();
+    await page.getByText('Couldn’t update notes. Try again.').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Space: Archive' }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: `Space: ${longSpaceName}` }).count(), 0);
+    assert.match(page.url(), new RegExp(`space=${archive}`));
     await page.unroute('**/notes*');
 
     await page.goto(`/notes?space=${fieldwork}`);

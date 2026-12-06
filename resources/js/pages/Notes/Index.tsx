@@ -56,20 +56,13 @@ function parameters(filters: NoteFilters) {
     return result;
 }
 
-function show(filters: NoteFilters) {
-    router.get('/notes', parameters(filters), {
-        preserveState: true,
-        preserveScroll: true,
-        replace: true,
-    });
-}
-
 export default function NotesIndex(props: Props) {
     return <NotesScreen key={props.account} {...props} />;
 }
 
 function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, checkedAt }: Props) {
-    const [draft, setDraft] = useState<NoteFilters>(filters);
+    const [query, setQuery] = useState(filters.query);
+    const [filterFailed, setFilterFailed] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
     const [loadMoreFailed, setLoadMoreFailed] = useState(false);
     const draftRef = useRef<NoteFilters>(filters);
@@ -81,7 +74,7 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
     useEffect(() => {
         if (pending.current !== null) return;
         draftRef.current = filters;
-        setDraft(filters);
+        setQuery(filters.query);
     }, [filters.query, filters.space, filters.tag]);
 
     useEffect(() => {
@@ -97,14 +90,33 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
         };
     }, []);
 
+    function applyFilters(next: NoteFilters) {
+        setFilterFailed(false);
+        router.get('/notes', parameters(next), {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+            onHttpException: (response: { status: number }) => {
+                if (response.status === 401 || response.status === 419) return true;
+                draftRef.current = { ...filters, query: draftRef.current.query };
+                setFilterFailed(true);
+                return false;
+            },
+            onNetworkError: () => {
+                draftRef.current = { ...filters, query: draftRef.current.query };
+                setFilterFailed(true);
+                return false;
+            },
+        });
+    }
+
     function search(next: string) {
-        const updated = { ...draftRef.current, query: next };
-        draftRef.current = updated;
-        setDraft(updated);
+        draftRef.current = { ...draftRef.current, query: next };
+        setQuery(next);
         if (pending.current !== null) window.clearTimeout(pending.current);
         pending.current = window.setTimeout(() => {
             pending.current = null;
-            show(draftRef.current);
+            applyFilters(draftRef.current);
         }, searchDelay);
     }
 
@@ -115,8 +127,8 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
         }
         const updated = { ...draftRef.current, ...change };
         draftRef.current = updated;
-        setDraft(updated);
-        show(updated);
+        if (change.query !== undefined) setQuery(change.query);
+        applyFilters(updated);
     }
 
     function clearAll() {
@@ -166,8 +178,8 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
     const groups = groupOrder
         .map((label) => ({ label, items: notes.filter((note) => dayGroup(note.updatedAt, now) === label) }))
         .filter((group) => group.items.length > 0);
-    const activeSpace = spaces.find((space) => space.id === draft.space) ?? null;
-    const shownSpace = activeSpace?.name ?? (draft.space !== null ? 'Unavailable Space' : null);
+    const activeSpace = spaces.find((space) => space.id === filters.space) ?? null;
+    const shownSpace = activeSpace?.name ?? (filters.space !== null ? 'Unavailable Space' : null);
 
     return (
         <>
@@ -195,7 +207,7 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                                     <SearchIcon />
                                     <Input
                                         type="search"
-                                        value={draft.query}
+                                        value={query}
                                         onValueChange={(value) => search(value)}
                                         placeholder="Search"
                                         aria-label="Search notes"
@@ -220,16 +232,21 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                                     options={spaces.map((space) => ({ value: String(space.id), label: space.name }))}
                                     onChoose={(value) => choose({ space: value === null ? null : Number(value) })}
                                 />
-                                {tags.length > 0 || draft.tag !== null ? (
+                                {tags.length > 0 || filters.tag !== null ? (
                                     <FilterChip
                                         name="Tag"
-                                        shown={draft.tag === null ? null : `#${draft.tag}`}
+                                        shown={filters.tag === null ? null : `#${filters.tag}`}
                                         empty="All tags"
                                         options={tags.map((tag) => ({ value: tag, label: `#${tag}` }))}
                                         onChoose={(value) => choose({ tag: value })}
                                     />
                                 ) : null}
                             </div>
+                            {filterFailed ? (
+                                <div className="mt-3">
+                                    <Notice announce>Couldn’t update notes. Try again.</Notice>
+                                </div>
+                            ) : null}
                             {notes.length === 0 ? (
                                 <div className="mt-8 flex flex-col items-center gap-2 text-center">
                                     <p role="status" className="text-[16px] font-semibold">

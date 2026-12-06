@@ -203,8 +203,8 @@ impl Terms {
 pub fn fold(text: &str) -> String {
     text.nfkd()
         .filter(|ch| !is_combining_mark(*ch))
-        .flat_map(char::to_lowercase)
-        .collect()
+        .collect::<String>()
+        .to_lowercase()
 }
 
 pub fn search_key(title: &str, body: &str) -> String {

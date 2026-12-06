@@ -186,6 +186,7 @@ async fn text_rules_normalize_titles_bodies_tags_and_queries() {
     assert_eq!(text::fold("Café ÑANDÚ"), "cafe nandu");
     assert_eq!(text::fold("İstanbul"), "istanbul");
     assert_eq!(text::fold("Entrega a 20 ℃"), "entrega a 20 °c");
+    assert_eq!(text::fold("ΚΟΣΜΟΣ"), text::fold("κόσμος"));
 
     assert_eq!(
         Title::parse("  Café  ").map(|title| title.as_str().to_owned()),
@@ -844,6 +845,7 @@ async fn search_folds_accents_escapes_symbols_and_ands_terms_and_tags(app: Appli
         &["árbol", "zeta", "azul"],
     )
     .await;
+    let greek = create(&app, &writer, personal, "ΚΟΣΜΟΣ", "", &[]).await;
 
     let search = async |arguments: Value| ids(&succeed(&app, &writer, "search_notes", arguments).await);
     assert_eq!(search(json!({ "query": "cafe" })).await, vec![cafe]);
@@ -852,6 +854,8 @@ async fn search_folds_accents_escapes_symbols_and_ands_terms_and_tags(app: Appli
     assert_eq!(search(json!({ "query": "ÑANDÚ rio" })).await, vec![nandu]);
     assert_eq!(search(json!({ "query": "20 °c" })).await, vec![celsius]);
     assert_eq!(search(json!({ "query": "20 ℃" })).await, vec![celsius]);
+    assert_eq!(search(json!({ "query": "κόσμος" })).await, vec![greek]);
+    assert_eq!(search(json!({ "query": "ΚΟΣΜΟΣ" })).await, vec![greek]);
     assert_eq!(
         succeed(&app, &writer, "get_note", json!({ "id": celsius })).await["note"]["tags"],
         json!(["azul", "zeta", "árbol"])

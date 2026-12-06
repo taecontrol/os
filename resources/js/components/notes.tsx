@@ -95,12 +95,8 @@ export function authorName(byline: Byline) {
     return word ? `${byline.name} (${word})` : byline.name;
 }
 
-function foldCharacter(character: string) {
-    return character.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-}
-
 export function fold(text: string) {
-    return Array.from(text).map(foldCharacter).join('');
+    return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
 export function searchTerms(query: string) {
@@ -123,17 +119,16 @@ export function containsAll(text: string, terms: string[]) {
 export function Highlight({ text, terms }: { text: string; terms: string[] }): ReactNode {
     if (terms.length === 0) return text;
     const characters = Array.from(text);
+    const decomposed = characters.map((character) => character.normalize('NFKD').replace(/\p{M}/gu, ''));
     const origin: number[] = [];
-    let folded = '';
-    characters.forEach((character, index) => {
-        const piece = foldCharacter(character);
-        for (const unit of piece) {
+    decomposed.forEach((piece, index) => {
+        for (const unit of Array.from(piece.toLowerCase())) {
+            void unit;
             origin.push(index);
-            folded += unit;
         }
     });
     const marked = characters.map(() => false);
-    const units = Array.from(folded);
+    const units = Array.from(decomposed.join('').toLowerCase());
     for (const term of terms) {
         const needle = Array.from(term);
         for (let start = 0; start + needle.length <= units.length; start += 1) {
@@ -181,31 +176,43 @@ export function notesHref(filters: Partial<NoteFilters>) {
     return query === '' ? '/notes' : `/notes?${query}`;
 }
 
-let listReturn: { noteId: number; href: string; stop: () => void } | null = null;
+export interface NotesOrigin {
+    href: string;
+    scrollY: number;
+}
+
+let pendingOrigin: { noteId: number; origin: NotesOrigin } | null = null;
+let stopScrollRestore: (() => void) | null = null;
 
 export function rememberNotesList(noteId: number) {
     if (typeof window === 'undefined') return;
-    clearNotesListReturn();
-    const href = `${window.location.pathname}${window.location.search}`;
-    const scrollY = window.scrollY;
+    pendingOrigin = {
+        noteId,
+        origin: {
+            href: `${window.location.pathname}${window.location.search}`,
+            scrollY: window.scrollY,
+        },
+    };
+}
+
+export function peekNotesOrigin(noteId: number): NotesOrigin | null {
+    return pendingOrigin !== null && pendingOrigin.noteId === noteId ? pendingOrigin.origin : null;
+}
+
+export function clearPendingNotesOrigin() {
+    pendingOrigin = null;
+}
+
+export function armNotesListScroll(origin: NotesOrigin) {
+    if (typeof window === 'undefined') return;
+    stopScrollRestore?.();
     const stop = router.on('navigate', (event) => {
+        stop();
+        if (stopScrollRestore === stop) stopScrollRestore = null;
         const current = `${window.location.pathname}${window.location.search}`;
-        if (current === href && event.detail.page.component === 'Notes/Index') {
-            clearNotesListReturn();
-            window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
-        } else if (event.detail.page.component !== 'Notes/Show') {
-            clearNotesListReturn();
+        if (current === origin.href && event.detail.page.component === 'Notes/Index') {
+            window.requestAnimationFrame(() => window.scrollTo(0, origin.scrollY));
         }
     });
-    listReturn = { noteId, href, stop };
-}
-
-export function notesListReturn(noteId: number): string | null {
-    return listReturn !== null && listReturn.noteId === noteId ? listReturn.href : null;
-}
-
-export function clearNotesListReturn() {
-    if (listReturn === null) return;
-    listReturn.stop();
-    listReturn = null;
+    stopScrollRestore = stop;
 }
