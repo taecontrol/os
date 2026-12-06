@@ -327,7 +327,7 @@ async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_a
     let blocked_write = app
         .post("/probe/notes")
         .with_cookies_from(&signed_in)
-        .json(json!({ "body": "Typed while off" }))
+        .json(json!({ "body": "Typed while off", "space": work(owner.id).await?.get() }))
         .await;
     assert_eq!(blocked_write.status(), StatusCode::CONFLICT);
 
@@ -546,9 +546,10 @@ async fn an_unreadable_modules_table_fails_every_module_surface_closed(app: Appl
     let blocked = app
         .post("/probe/notes")
         .with_cookies_from(&signed_in)
-        .json(json!({ "body": "Must not save" }))
+        .json(json!({ "body": "Must not save", "space": work(owner.id).await?.get() }))
         .await;
     assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(notes_of(&owner).await?.is_empty());
 
     app.job(SweepNotes).await.assert_deleted();
 
