@@ -459,10 +459,7 @@ fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>
         .get("dependentSchemas")
         .and_then(Value::as_object)
         .is_some_and(|deps| {
-            deps.contains_key(SPACE_ARGUMENT)
-                || deps
-                    .values()
-                    .any(|branch| node_declares_space(root, branch, visited))
+            deps.contains_key(SPACE_ARGUMENT) || deps.values().any(|branch| node_declares_space(root, branch, visited))
         })
     {
         return true;
@@ -485,11 +482,7 @@ fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>
         if object
             .get(key)
             .and_then(Value::as_array)
-            .is_some_and(|branches| {
-                branches
-                    .iter()
-                    .any(|branch| node_declares_space(root, branch, visited))
-            })
+            .is_some_and(|branches| branches.iter().any(|branch| node_declares_space(root, branch, visited)))
         {
             return true;
         }
