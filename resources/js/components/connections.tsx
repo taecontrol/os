@@ -20,13 +20,14 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { sameName, type ClientKey } from './clients';
 import {
     BellIcon,
+    EntryHeadline,
     NotificationPermissionControl,
     StatusLine,
-    rowHeadline,
     shortTime,
     type InboxEntrySummary,
 } from './inbox';
 import { moveName, useMedia, useSettled } from './list-motion';
+import { prefetchSpaceAccess, useConnectionSpaces } from './spaces';
 import {
     ChevronRightIcon,
     ClientTile,
@@ -310,6 +311,8 @@ export function ConnectionRow({
     return (
         <Button
             onClick={onOpen}
+            onPointerDown={() => prefetchSpaceAccess(connection.id)}
+            onFocus={() => prefetchSpaceAccess(connection.id)}
             data-connection={connection.id}
             data-move=""
             style={moveName(`row-${connection.id}`)}
@@ -433,6 +436,8 @@ function Detail({
     const connected = new Date(connection.connectedAt);
     const ends = new Date(connection.endsAt);
     const latest = recentEntries.filter((entry) => entry.connection.id === connection.id).slice(0, 2);
+    const spaces = useConnectionSpaces(connection);
+    if (spaces.step) return spaces.step;
     return (
         <div className="mx-auto max-w-[420px]">
             <div className="mt-4 flex items-start gap-3">
@@ -475,49 +480,47 @@ function Detail({
                     allowed={connection.notificationsAllowed}
                 />
             </div>
+            {spaces.section}
             {latest.length > 0 ? (
                 <>
                     <p className={`mt-5 mb-1.5 px-1 text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>
                         Latest in Inbox
                     </p>
                     <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
-                        {latest.map((entry) => {
-                            const headline = rowHeadline(entry);
-                            return (
-                                <Button
-                                    key={entry.id}
-                                    render={
-                                        <ScreenLink
-                                            href={`/inbox/${entry.id}`}
-                                            screen="Inbox"
-                                            change="enter"
-                                            onClick={onClose}
-                                        />
-                                    }
-                                    className={`${groupRowButton} ${insetDivider} flex items-center gap-3 px-4 py-2.5 not-first:before:left-4`}
-                                >
-                                    <span className="min-w-0 flex-1">
-                                        <span className="flex items-baseline justify-between gap-2">
-                                            <span className="truncate text-[15px] leading-[20px] font-medium">
-                                                {headline.text}
-                                            </span>
-                                            <time
-                                                dateTime={entry.startedAt}
-                                                className={`shrink-0 text-[12px] tabular-nums ${muted}`}
-                                            >
-                                                {shortTime(entry.startedAt, now)}
-                                            </time>
+                        {latest.map((entry) => (
+                            <Button
+                                key={entry.id}
+                                render={
+                                    <ScreenLink
+                                        href={`/inbox/${entry.id}`}
+                                        screen="Inbox"
+                                        change="enter"
+                                        onClick={onClose}
+                                    />
+                                }
+                                className={`${groupRowButton} ${insetDivider} flex items-center gap-3 px-4 py-2.5 not-first:before:left-4`}
+                            >
+                                <span className="min-w-0 flex-1">
+                                    <span className="flex items-baseline justify-between gap-2">
+                                        <span className="truncate text-[15px] leading-[20px] font-medium">
+                                            <EntryHeadline entry={entry} />
                                         </span>
-                                        <StatusLine
-                                            status={entry.status}
-                                            reason={entry.reason}
-                                            capability={entry.capability}
-                                        />
+                                        <time
+                                            dateTime={entry.startedAt}
+                                            className={`shrink-0 text-[12px] tabular-nums ${muted}`}
+                                        >
+                                            {shortTime(entry.startedAt, now)}
+                                        </time>
                                     </span>
-                                    <ChevronRightIcon />
-                                </Button>
-                            );
-                        })}
+                                    <StatusLine
+                                        status={entry.status}
+                                        reason={entry.reason}
+                                        capability={entry.capability}
+                                    />
+                                </span>
+                                <ChevronRightIcon />
+                            </Button>
+                        ))}
                     </div>
                 </>
             ) : null}

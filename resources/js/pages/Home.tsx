@@ -18,6 +18,7 @@ import {
 import { InboxRow, type InboxEntrySummary } from '../components/inbox';
 import { moveName } from '../components/list-motion';
 import { screenChange } from '../components/motion';
+import type { SpacesSummary } from '../components/spaces';
 import { Breakable } from '../components/sheet';
 import { ThisDevice, leaveThisDevice } from '../components/this-device';
 import {
@@ -43,6 +44,7 @@ interface Props {
     mcpUrl: string;
     clients: ClientListing[];
     pushKey: string | null;
+    spaces: SpacesSummary;
 }
 
 const homeRowLimit = 3;
@@ -52,6 +54,12 @@ function initials(name: string) {
     const first = words.at(0)?.at(0) ?? '';
     const last = words.length > 1 ? (words.at(-1)?.at(0) ?? '') : '';
     return (first + last).toUpperCase();
+}
+
+function spacesLine({ total, open }: SpacesSummary) {
+    if (total === 0) return 'No Spaces yet';
+    const count = total === 1 ? '1 Space' : `${total} Spaces`;
+    return `${count} · ${open === 0 ? 'all closed' : `${open} open`}`;
 }
 
 function summaryOf(connections: Connection[]) {
@@ -80,7 +88,7 @@ function signOut() {
     });
 }
 
-function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl, clients, pushKey }: Props) {
+function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl, clients, pushKey, spaces }: Props) {
     const { refreshFailed } = useFreshConnections();
     const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed, recentEntries);
     const rows = useRows(connections, holding);
@@ -125,6 +133,21 @@ function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl
                         className={`${groupRowButton} ${insetDivider} flex min-h-12 items-center gap-3 px-4 py-2 not-first:before:left-4 tight:px-3`}
                     >
                         <span className="flex-1 text-[16px] font-medium">Open Inbox</span>
+                        <ChevronRightIcon />
+                    </Button>
+                </div>
+                <SectionLabel>Spaces</SectionLabel>
+                <div className={`overflow-hidden ${card}`}>
+                    <Button
+                        render={<ScreenLink href="/spaces" screen="Spaces" change="enter" />}
+                        className={`${groupRowButton} flex min-h-12 items-center gap-3 px-4 py-2.5 tight:px-3`}
+                    >
+                        <span className="min-w-0 flex-1">
+                            <span className="block text-[16px] leading-[21px] font-medium">All Spaces</span>
+                            <span className={`block text-[13px] leading-[18px] tabular-nums ${muted}`}>
+                                {spacesLine(spaces)}
+                            </span>
+                        </span>
                         <ChevronRightIcon />
                     </Button>
                 </div>

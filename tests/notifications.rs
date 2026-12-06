@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use app::clients::Client;
-use app::grants;
+use app::grants::{self, GrantScope};
 use app::models::{AuditEntry, GrantMode, Notification, Outcome, PushSubscription, Reason};
 use app::notifications;
 use app::push::transport::{Answer, Outgoing, PushTransport, Unreached};
@@ -129,7 +129,14 @@ async fn mcp_tools_list_reflects_grants_and_fails_closed_when_grants_unavailable
         0
     );
 
-    grants::set(owner.id, issued.connection_id, notifications::SEND, GrantMode::Allow).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
     let allowed = list_tools(&app, &issued.token).await;
     assert_eq!(allowed["result"]["tools"][0]["name"], "send_notification");
 
@@ -141,7 +148,13 @@ async fn mcp_tools_list_reflects_grants_and_fails_closed_when_grants_unavailable
     let denied = list_tools(&app, &issued.token).await;
     assert_eq!(denied["result"]["tools"], json!([]));
 
-    grants::remove(owner.id, issued.connection_id, notifications::SEND).await?;
+    grants::remove(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+    )
+    .await?;
     let removed = list_tools(&app, &issued.token).await;
     assert_eq!(removed["result"]["tools"], json!([]));
 
@@ -160,7 +173,14 @@ async fn allowed_agent_sends_encrypted_declarative_push_and_removes_dead_phone_s
     let owner = support::user("push-send@example.com").await?;
     let other = support::user("push-other@example.com").await?;
     let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
-    grants::set(owner.id, issued.connection_id, notifications::SEND, GrantMode::Allow).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
 
     let rng = SystemRandom::new();
     let ua_private = EphemeralPrivateKey::generate(&ECDH_P256, &rng).expect("ua key");
@@ -294,7 +314,14 @@ async fn resubscribing_increments_revision_and_spares_subscription_from_stale_41
 ) -> laravel::Result<()> {
     let owner = support::user("revision-guard@example.com").await?;
     let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
-    grants::set(owner.id, issued.connection_id, notifications::SEND, GrantMode::Allow).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
 
     let endpoint = support::apple_address("re-confirmed-phone");
     assert!(
@@ -399,7 +426,14 @@ async fn refusals_failures_invalid_input_and_fail_closed_gate_behave_as_agreed(
         .expect("valid content saved on refusal");
     assert_eq!(saved_refused_content.message, "Should be refused");
 
-    grants::set(owner.id, issued.connection_id, notifications::SEND, GrantMode::Allow).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
     db::query!("UPDATE grants SET mode = 'ask'").update().await?;
     let (_, ask_refused) = call_send(&app, &issued.token, json!({ "message": "Needs ask" })).await;
     assert_eq!(
@@ -567,7 +601,14 @@ async fn secrets_never_appear_in_trace_logs_tool_responses_audit_rows_or_inbox_p
 ) -> laravel::Result<()> {
     let owner = support::user("secret-scan@example.com").await?;
     let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
-    grants::set(owner.id, issued.connection_id, notifications::SEND, GrantMode::Allow).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
 
     let secret_segment = "ultra-secret-endpoint-capability-999888";
     let endpoint = support::apple_address(secret_segment);
@@ -636,7 +677,14 @@ async fn secrets_never_appear_in_trace_logs_tool_responses_audit_rows_or_inbox_p
 async fn mcp_rejects_requests_outside_advertised_input_schema(app: Application) -> laravel::Result<()> {
     let owner = support::user("schema-strict@example.com").await?;
     let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
-    grants::set(owner.id, issued.connection_id, notifications::SEND, GrantMode::Allow).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
 
     let invalid_payloads = [
         json!({ "message": format!("{} ", "a".repeat(200)) }),

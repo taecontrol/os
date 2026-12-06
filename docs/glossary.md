@@ -26,9 +26,11 @@
 
 **Consent page**: the page where a signed-in user approves or denies a client's request to connect, and names the connection and chooses how long it lasts.
 
-**Grant**: the user's choice of `allow`, `ask`, or `deny` for one connection, capability, and scope. Without a grant, the gate denies the attempt.
+**Space**: a flat compartment one user owns, such as `Personal` or `Mamasan`, with a stable id and a name unique to that user regardless of case. A new Space starts closed: no connection reaches it until the user grants one. Renaming keeps its id and grants; deleting it removes everything stored in it and every grant on it, while the Inbox keeps its history.
 
-**Capability**: an action an agent can ask OS to take. Core's catalog declares each capability and its scope, and whether Core or an installed module owns it. A module's capabilities work only while that module is on.
+**Grant**: the user's choice of `allow`, `ask`, or `deny` for one connection, capability, and scope. An installation grant covers the whole OS; a Space grant covers one Space. Without a grant, the gate denies the attempt.
+
+**Capability**: an action an agent can ask OS to take. Core's catalog declares each capability, whether Core or an installed module owns it, and its scope: installation-wide, inside one Space (required or optional), or discovery of the Spaces a connection reaches. A module's capabilities work only while that module is on.
 
 **Gate**: the Core code that checks a connection and its grant before running a capability. It records the attempt before the action starts and the outcome after the action returns.
 

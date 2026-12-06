@@ -1,11 +1,15 @@
 use std::collections::HashSet;
 
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::mcp::{self, Invoke, ToolCall};
 use crate::models::GrantMode;
 use crate::modules::ModuleKey;
 use crate::notifications::{self, SendNotification};
+use crate::spaces::{self, ListSpaces};
+
+pub const SPACE_ARGUMENT: &str = "space";
 
 pub const KEY_MAX_CHARS: usize = 64;
 
@@ -46,12 +50,26 @@ pub enum Owner {
     Module(ModuleKey),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming {
+    Required,
+    Optional,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Installation,
+    Space(Naming),
+    Discovery,
+}
+
 #[derive(Clone, Copy)]
 pub struct Capability {
     key: CapabilityKey,
     title: &'static str,
     settable_modes: &'static [GrantMode],
     owner: Owner,
+    scope: Scope,
     tool: &'static str,
     describe: fn() -> rmcp::model::Tool,
     invoke: Invoke,
@@ -64,14 +82,25 @@ impl Capability {
             title,
             settable_modes,
             owner: Owner::Core,
+            scope: Scope::Installation,
             tool: T::NAME,
             describe: T::describe,
             invoke: mcp::invoke::<T>,
         }
     }
 
+    #[must_use]
+    pub const fn in_space(mut self, naming: Naming) -> Self {
+        self.scope = Scope::Space(naming);
+        self
+    }
+
     pub const fn key(&self) -> CapabilityKey {
         self.key
+    }
+
+    pub const fn scope(&self) -> Scope {
+        self.scope
     }
 
     pub const fn title(&self) -> &'static str {
@@ -91,7 +120,19 @@ impl Capability {
     }
 
     pub fn describe(&self) -> rmcp::model::Tool {
+        let mut tool = (self.describe)();
+        if let Scope::Space(naming) = self.scope {
+            tool.input_schema = mcp::json_object(with_space_argument(&tool.input_schema, naming));
+        }
+        tool
+    }
+
+    fn declares_space_argument(&self) -> bool {
         (self.describe)()
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|properties| properties.contains_key(SPACE_ARGUMENT))
     }
 
     pub(crate) const fn invoke(&self) -> Invoke {
@@ -102,6 +143,37 @@ impl Capability {
         self.owner = owner;
         self
     }
+
+    const fn for_discovery(mut self) -> Self {
+        self.scope = Scope::Discovery;
+        self
+    }
+}
+
+fn with_space_argument(schema: &rmcp::model::JsonObject, naming: Naming) -> Value {
+    let mut schema = schema.clone();
+    let description = match naming {
+        Naming::Required => {
+            "The id of the Space to act in. Call list_spaces to see the Spaces this connection can reach."
+        }
+        Naming::Optional => {
+            "Optional. The id of one Space to limit this to. Leave it out to cover every Space this connection can reach. Call list_spaces to see them."
+        }
+    };
+    let properties = schema.entry("properties").or_insert_with(|| json!({}));
+    if let Value::Object(properties) = properties {
+        properties.insert(
+            SPACE_ARGUMENT.to_owned(),
+            json!({ "type": "integer", "minimum": 1, "description": description }),
+        );
+    }
+    if naming == Naming::Required {
+        let required = schema.entry("required").or_insert_with(|| json!([]));
+        if let Value::Array(required) = required {
+            required.push(json!(SPACE_ARGUMENT));
+        }
+    }
+    Value::Object(schema)
 }
 
 pub struct Catalog {
@@ -110,11 +182,14 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn core() -> Vec<Capability> {
-        vec![Capability::tool::<SendNotification>(
-            notifications::SEND.as_str(),
-            "Send you notifications",
-            &[GrantMode::Allow],
-        )]
+        vec![
+            Capability::tool::<SendNotification>(
+                notifications::SEND.as_str(),
+                "Send you notifications",
+                &[GrantMode::Allow],
+            ),
+            Capability::tool::<ListSpaces>(spaces::LIST.as_str(), "See your Spaces", &[]).for_discovery(),
+        ]
     }
 
     pub(crate) fn assemble(capabilities: Vec<Capability>) -> Result<Self, String> {
@@ -145,6 +220,11 @@ impl Catalog {
             }
             if !keys.insert(key) {
                 return Err(format!("capability `{key}` is declared more than once"));
+            }
+            if capability.declares_space_argument() {
+                return Err(format!(
+                    "capability `{key}` declares its own `{SPACE_ARGUMENT}` argument, which belongs to OS"
+                ));
             }
             if !tools.insert(capability.tool) {
                 return Err(format!("tool `{}` is declared more than once", capability.tool));

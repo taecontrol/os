@@ -2,8 +2,8 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    authorizations, connection_revocations, connections, grants, guide, home, inbox, passwords,
-    push_subscription_checks, push_subscriptions, sessions,
+    authorizations, connection_revocations, connection_spaces, connections, grants, guide, home, inbox, passwords,
+    push_subscription_checks, push_subscriptions, sessions, space_grants, spaces,
 };
 
 pub fn routes(route: &mut Router) {
@@ -24,6 +24,21 @@ pub fn routes(route: &mut Router) {
         route.post("/connections/{connection}/revocation", connection_revocations::store);
         route.put("/connections/{connection}/grants/{capability}", grants::update);
         route.delete("/connections/{connection}/grants/{capability}", grants::destroy);
+        route.get("/connections/{connection}/spaces", connection_spaces::index);
+        route.delete("/connections/{connection}/spaces/{space}", connection_spaces::destroy);
+        route.put(
+            "/connections/{connection}/spaces/{space}/grants/{capability}",
+            space_grants::update,
+        );
+        route.delete(
+            "/connections/{connection}/spaces/{space}/grants/{capability}",
+            space_grants::destroy,
+        );
+        route.get("/spaces", spaces::index);
+        route.post("/spaces", spaces::store);
+        route.get("/spaces/{space}", spaces::show);
+        route.put("/spaces/{space}", spaces::update);
+        route.delete("/spaces/{space}", spaces::destroy);
         route.get("/inbox", inbox::index);
         route.get("/inbox/{entry}", inbox::show);
         route.get("/connect", guide::show);

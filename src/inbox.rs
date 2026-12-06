@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::capabilities::{self, Catalog};
 use crate::grants;
-use crate::models::{AuditEntry, Connection, Liveness, Outcome, Reason};
+use crate::models::{AuditEntry, Connection, Liveness, Outcome, Reason, Space};
 use crate::notifications;
 
 pub const DEFAULT_PAGE_SIZE: usize = 40;
@@ -59,6 +59,14 @@ pub struct EntryClaims {
     pub session: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntrySpace {
+    pub id: Option<i64>,
+    pub name: String,
+    pub deleted: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EntrySummary {
@@ -71,6 +79,7 @@ pub struct EntrySummary {
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
     pub claims: EntryClaims,
+    pub space: Option<EntrySpace>,
     pub notification: Option<notifications::Summary>,
 }
 
@@ -86,6 +95,7 @@ pub struct EntryDetail {
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
     pub claims: EntryClaims,
+    pub space: Option<EntrySpace>,
     pub notification: Option<notifications::Detail>,
 }
 
@@ -164,6 +174,7 @@ pub async fn entry(owner_id: i64, entry_id: i64, now: Timestamp) -> laravel::Res
     let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
     let notification = notifications::detail(owner_id, row.id).await?;
     let catalog = capabilities::catalog().await?;
+    let live = live_spaces(owner_id, std::slice::from_ref(&row)).await?;
 
     Ok(Some(EntryDetail {
         id: row.id,
@@ -181,6 +192,7 @@ pub async fn entry(owner_id: i64, entry_id: i64, now: Timestamp) -> laravel::Res
         reason: row.reason,
         started_at: row.started_at,
         finished_at: row.finished_at,
+        space: space_of(&live, row.space_id, row.space_name.as_deref()),
         claims: EntryClaims {
             purpose: row.claimed_purpose,
             session: row.claimed_session,
@@ -207,6 +219,7 @@ async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp)
     let entry_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     let mut summaries = notifications::summaries(owner_id, &entry_ids).await?;
     let catalog = capabilities::catalog().await?;
+    let live = live_spaces(owner_id, &rows).await?;
 
     Ok(rows
         .into_iter()
@@ -229,6 +242,7 @@ async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp)
                 reason: row.reason,
                 started_at: row.started_at,
                 finished_at: row.finished_at,
+                space: space_of(&live, row.space_id, row.space_name.as_deref()),
                 claims: EntryClaims {
                     purpose: row.claimed_purpose,
                     session: row.claimed_session,
@@ -237,6 +251,37 @@ async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp)
             })
         })
         .collect())
+}
+
+async fn live_spaces(owner_id: i64, rows: &[AuditEntry]) -> laravel::Result<HashMap<i64, String>> {
+    let ids: Vec<i64> = rows.iter().filter_map(|row| row.space_id).collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    Ok(Space::query()
+        .filter(Space::user_id.eq(owner_id) & Space::id.is_in(ids))
+        .get()
+        .await?
+        .into_iter()
+        .map(|space| (space.id, space.name))
+        .collect())
+}
+
+fn space_of(live: &HashMap<i64, String>, id: Option<i64>, snapshot: Option<&str>) -> Option<EntrySpace> {
+    let id = id?;
+    Some(match live.get(&id) {
+        Some(name) => EntrySpace {
+            id: Some(id),
+            name: name.clone(),
+            deleted: false,
+        },
+        None => EntrySpace {
+            id: None,
+            name: snapshot.unwrap_or_default().to_owned(),
+            deleted: true,
+        },
+    })
 }
 
 fn title_of(catalog: &Catalog, capability: Option<&str>) -> Option<&'static str> {

@@ -3113,6 +3113,7 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
+ "unicode-normalization",
  "url",
 ]
 

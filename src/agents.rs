@@ -52,6 +52,10 @@ pub struct ConnectionRow {
 }
 
 impl ConnectionRow {
+    pub const fn id(&self) -> i64 {
+        self.id
+    }
+
     pub const fn liveness(&self) -> Liveness {
         self.liveness
     }

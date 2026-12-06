@@ -50,6 +50,12 @@ export interface EntryClaims {
     session: string | null;
 }
 
+export interface EntrySpace {
+    id: number | null;
+    name: string;
+    deleted: boolean;
+}
+
 export interface NotificationSummary {
     message: string;
     hasDetails: boolean;
@@ -71,6 +77,7 @@ export interface InboxEntrySummary {
     finishedAt: string | null;
     claims: EntryClaims;
     notification: NotificationSummary | null;
+    space: EntrySpace | null;
 }
 
 export interface InboxEntryDetail {
@@ -84,6 +91,7 @@ export interface InboxEntryDetail {
     finishedAt: string | null;
     claims: EntryClaims;
     notification: NotificationDetail | null;
+    space: EntrySpace | null;
 }
 
 export interface InboxPageData {
@@ -190,6 +198,27 @@ export function rowHeadline(entry: InboxEntrySummary | InboxEntryDetail) {
         return { text: 'A notification OS couldn’t accept', authoredByOs: true };
     }
     return { text: 'Notification attempt', authoredByOs: true };
+}
+
+export function shownSpace(entry: InboxEntrySummary | InboxEntryDetail) {
+    return entry.status === 'refused' ? null : entry.space;
+}
+
+export function EntryHeadline({ entry }: { entry: InboxEntrySummary | InboxEntryDetail }) {
+    const headline = rowHeadline(entry);
+    const space = shownSpace(entry);
+    if (!space) return <>{headline.text}</>;
+    return (
+        <>
+            <span className="text-neutral-900 dark:text-neutral-100">{headline.text}</span>
+            <span className={muted}> in </span>
+            {space.deleted ? (
+                <span className={muted}>{space.name} (deleted)</span>
+            ) : (
+                <span className="font-semibold text-neutral-900 dark:text-neutral-100">{space.name}</span>
+            )}
+        </>
+    );
 }
 
 function explanationFor(entry: InboxEntryDetail): { title: string; body: string } | null {
@@ -480,10 +509,14 @@ export function InboxRow({
                 </span>
                 <span
                     className={`mt-0.5 line-clamp-2 block text-[15px] leading-[20px] [overflow-wrap:anywhere] ${
-                        headline.authoredByOs ? muted : 'font-medium text-neutral-900 dark:text-neutral-100'
+                        headline.authoredByOs
+                            ? shownSpace(entry)
+                                ? 'text-neutral-900 dark:text-neutral-100'
+                                : muted
+                            : 'font-medium text-neutral-900 dark:text-neutral-100'
                     }`}
                 >
-                    {headline.text}
+                    <EntryHeadline entry={entry} />
                 </span>
                 <StatusLine status={entry.status} reason={entry.reason} capability={entry.capability} />
             </span>
@@ -725,6 +758,58 @@ export function NotificationPermissionControl({
     );
 }
 
+function SpaceIcon() {
+    return (
+        <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            className="size-[18px] shrink-0"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.6}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        >
+            <path d="M2.75 6.25a1.5 1.5 0 0 1 1.5-1.5h3.4l1.6 1.75h6.5a1.5 1.5 0 0 1 1.5 1.5v6.75a1.5 1.5 0 0 1-1.5 1.5H4.25a1.5 1.5 0 0 1-1.5-1.5Z" />
+        </svg>
+    );
+}
+
+function SpaceLine({ space }: { space: EntrySpace }) {
+    const content = (
+        <>
+            <span className="grid size-7 shrink-0 place-items-center rounded-[7px] bg-neutral-200/80 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                <SpaceIcon />
+            </span>
+            <span className="min-w-0 flex-1">
+                <span className={`block text-[12px] leading-[16px] ${muted}`}>Space</span>
+                <span
+                    className={`block text-[15px] leading-[20px] font-medium [overflow-wrap:anywhere] ${space.deleted ? muted : ''}`}
+                >
+                    {space.deleted ? `${space.name} (deleted)` : space.name}
+                </span>
+            </span>
+        </>
+    );
+    if (space.id === null || space.deleted) {
+        return (
+            <div className="mt-1">
+                <div className="flex items-center gap-2.5 px-2.5 py-2">{content}</div>
+                <p className={`px-2.5 text-[13px] leading-[18px] ${muted}`}>Deleted Space. Activity history is kept.</p>
+            </div>
+        );
+    }
+    return (
+        <Button
+            render={<ScreenLink href={`/spaces/${space.id}`} screen="Spaces" change="enter" />}
+            className={`mt-1 flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-neutral-100 active:bg-neutral-200/70 dark:hover:bg-neutral-800/70 ${focusRing}`}
+        >
+            {content}
+            <ChevronRightIcon />
+        </Button>
+    );
+}
+
 export function EntryDetailContent({
     entry,
     now,
@@ -742,6 +827,7 @@ export function EntryDetailContent({
     const isEnded = entry.connection.liveness === 'revoked' || entry.connection.liveness === 'ended';
     const isNotification = entry.capability === notificationCapability;
     const showInlineGrant = isNotification && entry.status === 'refused' && entry.reason === 'not_granted' && !isEnded;
+    const space = shownSpace(entry);
 
     return (
         <div className="space-y-4">
@@ -811,6 +897,7 @@ export function EntryDetailContent({
                         </span>
                     </div>
                 )}
+                {space ? <SpaceLine space={space} /> : null}
             </div>
 
             {explanation ? (
