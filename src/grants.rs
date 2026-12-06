@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
-use laravel::db::{self, Condition, Driver, col, values};
+use laravel::db::{self, Condition, values};
 use laravel::model::update;
 use serde::Serialize;
 
 use crate::capabilities::{self, Capability, CapabilityKey, Catalog, Owner, Scope};
+use crate::config::database::reserve_sqlite_writer;
 use crate::models::{Connection, Grant, GrantMode, Liveness, Space};
 use crate::modules;
 use crate::notifications;
@@ -163,7 +164,7 @@ pub async fn set(
     }
 
     db::transaction_with_attempts(3, async |_| {
-        sqlite_write_lock().await?;
+        reserve_sqlite_writer().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
         }
@@ -217,7 +218,7 @@ pub async fn remove(
     }
 
     db::transaction_with_attempts(3, async |_| {
-        sqlite_write_lock().await?;
+        reserve_sqlite_writer().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
         }
@@ -248,7 +249,7 @@ pub async fn clear_space(owner_id: i64, connection_id: i64, space: SpaceId) -> l
     let scope = GrantScope::Space(space);
 
     db::transaction_with_attempts(3, async |_| {
-        sqlite_write_lock().await?;
+        reserve_sqlite_writer().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
         }
@@ -374,17 +375,6 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
         })
         .copied()
         .collect())
-}
-
-pub(crate) async fn sqlite_write_lock() -> laravel::Result<()> {
-    if db::default_connection()?.driver() == Driver::Sqlite {
-        db::table("grants")
-            .filter(col("id").eq(-1_i64))
-            .update(values! { id: -1_i64 })
-            .await?;
-    }
-
-    Ok(())
 }
 
 async fn owns_connection(owner_id: i64, connection_id: i64) -> laravel::Result<bool> {

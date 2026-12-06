@@ -278,16 +278,10 @@ pub async fn turn(key: ModuleKey, switch: Switch) -> laravel::Result<Turned> {
     db::transaction_with_attempts(3, async |_| {
         let row = db::table("modules").filter(col("key").eq(key.as_str()));
         let connection = db::default_connection()?;
-        match connection.driver() {
-            Driver::Postgres => {
-                connection.query("SET LOCAL lock_timeout = '5s'").statement().await?;
-            }
-            Driver::Sqlite => {
-                let sqlite_writer_waits_its_turn_before_reading = values! { key: key.as_str() };
-                row.clone().update(sqlite_writer_waits_its_turn_before_reading).await?;
-            }
-            _ => {}
+        if connection.driver() == Driver::Postgres {
+            connection.query("SET LOCAL lock_timeout = '5s'").statement().await?;
         }
+        crate::config::database::reserve_sqlite_writer().await?;
 
         let previous: Option<bool> = row.clone().lock_for_update().value("enabled").await?;
         if Switch::of(previous) == switch {

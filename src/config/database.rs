@@ -1,5 +1,6 @@
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::config::{self, Env};
+use laravel::db::{self, Driver, col, values};
 use laravel::time::ToSpan;
 
 #[config::section]
@@ -18,4 +19,15 @@ fn database(env: &Env) -> Database {
     }
 
     database
+}
+
+pub(crate) async fn reserve_sqlite_writer() -> laravel::Result<()> {
+    if db::default_connection()?.driver() == Driver::Sqlite {
+        db::table("grants")
+            .filter(col("id").eq(-1_i64))
+            .update(values! { id: -1_i64 })
+            .await?;
+    }
+
+    Ok(())
 }
