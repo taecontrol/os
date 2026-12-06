@@ -2,11 +2,12 @@ use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::validation::{InvalidInput, invalid};
 use serde::Serialize;
 
 use super::KEY;
-use super::store::{self, Author, Cursor, Filter, NoteId, SpaceRef, Summary, Within};
-use super::text::{Tags, Terms};
+use super::store::{self, Author, Cursor, Draft, Filter, InSpace, NoteId, Patch, SpaceRef, Summary, Within, Written};
+use super::text::{Body, Problem, Tags, Terms, Title};
 use crate::models::{Liveness, User};
 use crate::modules::{self, Switch};
 use crate::spaces;
@@ -15,7 +16,14 @@ const PAGE_SIZE: u64 = 30;
 
 pub fn routes(route: &mut Router) {
     route.get("/notes", index);
+    route.get("/notes/new", create);
     route.get("/notes/{note}", show);
+}
+
+pub fn write_routes(route: &mut Router) {
+    route.post("/notes", store);
+    route.patch("/notes/{note}", update);
+    route.delete("/notes/{note}", destroy);
 }
 
 #[laravel::query]
@@ -24,6 +32,37 @@ pub struct NotesQuery {
     space: Option<i64>,
     tag: Option<String>,
     cursor: Option<String>,
+}
+
+#[laravel::query]
+pub struct NewNoteQuery {
+    space: Option<i64>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct NewNote {
+    space: Option<i64>,
+    title: Option<String>,
+    body: Option<String>,
+    tags: Option<Vec<String>>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct NoteChanges {
+    #[validate(required, min_value(1))]
+    expected_version: Option<i64>,
+    title: Option<String>,
+    body: Option<String>,
+    tags: Option<Vec<String>>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct NoteRemoval {
+    #[validate(required, min_value(1))]
+    expected_version: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -74,6 +113,7 @@ struct Shown {
     body: String,
     space: SpaceRef,
     tags: Vec<String>,
+    version: i64,
     edited: bool,
     created_at: Timestamp,
     updated_at: Timestamp,
@@ -162,6 +202,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
         created_by: byline(note.created_by),
         edited_by: byline(note.edited_by),
         edited: note.version > 1,
+        version: note.version,
         title: note.title,
         body: note.body,
         space: note.space,
@@ -175,11 +216,102 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
         props! {
             account => user.id,
             note => shown,
+            tags => inertia::optional(async move || store::tags(&Within::owner(&user)).await),
             paused => is_paused().await?,
             checkedAt => laravel::now().timestamp(),
         },
     )
     .with_header("cache-control", "private, no-store"))
+}
+
+pub async fn create(
+    Authenticated(user): Authenticated<User>,
+    Query(query): Query<NewNoteQuery>,
+) -> laravel::Result<Page> {
+    let spaces = spaces::listed(user.id).await?;
+    let space = query
+        .space
+        .filter(|id| spaces.iter().any(|listed| listed.id == *id))
+        .or_else(|| spaces.first().map(|listed| listed.id));
+
+    Ok(inertia::render(
+        "Notes/New",
+        props! {
+            account => user.id,
+            space => space,
+            spaces => spaces,
+            tags => store::tags(&Within::owner(&user)).await?,
+            paused => is_paused().await?,
+        },
+    )
+    .with_header("cache-control", "private, no-store"))
+}
+
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<NewNote>,
+) -> laravel::Result<Redirect> {
+    let space = match input.space {
+        Some(id) => spaces::find(user.id, id).await?,
+        None => None,
+    };
+    let content = parsed(input.title.as_deref(), input.body.as_deref(), input.tags.as_deref());
+    let Some(space) = space else {
+        let mut errors = content.err().unwrap_or_default();
+        errors.add("space", "Choose one of your Spaces for this note.");
+        return Err(errors.into());
+    };
+    let (title, body, tags) = content.map_err(laravel::Error::from)?;
+
+    let receipt = store::create(&InSpace::owned(&space), &Draft { title, body, tags }).await?;
+
+    Ok(Redirect::to(format!("/notes/{}", receipt.id.get())))
+}
+
+pub async fn update(
+    Authenticated(user): Authenticated<User>,
+    Params(id): Params<i64>,
+    Valid(input): Valid<NoteChanges>,
+) -> laravel::Result<Redirect> {
+    let owned = owned_place(&user, id).await?;
+    let (title, body, tags) =
+        parsed(input.title.as_deref(), input.body.as_deref(), input.tags.as_deref()).map_err(laravel::Error::from)?;
+    let patch = Patch {
+        title: Some(title),
+        body: Some(body),
+        tags: Some(tags),
+    };
+
+    match store::update(
+        &owned.place,
+        owned.id,
+        input.expected_version.unwrap_or_default(),
+        &patch,
+    )
+    .await?
+    {
+        Written::Done(receipt) => Ok(Redirect::to(format!("/notes/{}", receipt.id.get()))),
+        Written::VersionConflict => {
+            invalid!(expected_version => "This note changed while you were editing it.");
+        }
+        Written::NotFound => laravel::abort!(404),
+    }
+}
+
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    Params(id): Params<i64>,
+    Valid(input): Valid<NoteRemoval>,
+) -> laravel::Result<Redirect> {
+    let owned = owned_place(&user, id).await?;
+
+    match store::delete(&owned.place, owned.id, input.expected_version.unwrap_or_default()).await? {
+        Written::Done(_) => Ok(Redirect::to("/notes")),
+        Written::VersionConflict => {
+            invalid!(expected_version => "This note changed since you opened it. Check it, then delete it again.");
+        }
+        Written::NotFound => laravel::abort!(404),
+    }
 }
 
 pub async fn home(user: &User) -> laravel::Result<Option<HomeSummary>> {
@@ -191,6 +323,54 @@ pub async fn home(user: &User) -> laravel::Result<Option<HomeSummary>> {
         count: store::count(&Within::owner(user)).await?,
         paused: switch == Switch::Off,
     }))
+}
+
+struct OwnedPlace {
+    id: NoteId,
+    place: InSpace,
+}
+
+async fn owned_place(user: &User, id: i64) -> laravel::Result<OwnedPlace> {
+    let Some(id) = NoteId::parse(id) else {
+        laravel::abort!(404);
+    };
+    let Some(note) = store::get(&Within::owner(user), id).await? else {
+        laravel::abort!(404);
+    };
+    let Some(space) = spaces::find(user.id, note.space.id).await? else {
+        laravel::abort!(404);
+    };
+
+    Ok(OwnedPlace {
+        id,
+        place: InSpace::owned(&space),
+    })
+}
+
+fn parsed(
+    title: Option<&str>,
+    body: Option<&str>,
+    tags: Option<&[String]>,
+) -> Result<(Title, Body, Tags), InvalidInput> {
+    let title = Title::parse(title.unwrap_or_default());
+    let body = Body::parse(body.unwrap_or_default());
+    let tags = Tags::parse(tags.unwrap_or_default());
+
+    let mut errors = InvalidInput::new();
+    for (field, result) in [
+        ("title", title.as_ref().err()),
+        ("body", body.as_ref().err()),
+        ("tags", tags.as_ref().err()),
+    ] {
+        if let Some(problem) = result {
+            errors.add(field, Problem::explanation(problem));
+        }
+    }
+
+    match (title, body, tags) {
+        (Ok(title), Ok(body), Ok(tags)) => Ok((title, body, tags)),
+        _ => Err(errors),
+    }
 }
 
 async fn is_paused() -> laravel::Result<bool> {

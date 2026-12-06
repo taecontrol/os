@@ -7,7 +7,7 @@ use serde::{Serialize, Serializer};
 use super::text::{self, Body, Tags, Terms, Title};
 use crate::config::database::reserve_sqlite_writer;
 use crate::gate::Admission;
-use crate::models::{Connection, Liveness, User};
+use crate::models::{Connection, Liveness, Space, User};
 
 const PAGE_COLUMNS: [&str; 10] = [
     "notes.user_id",
@@ -128,6 +128,17 @@ impl InSpace {
             },
             author: Author::Connection(admission.connection_id),
         })
+    }
+
+    pub fn owned(space: &Space) -> Self {
+        Self {
+            user_id: space.user_id,
+            space: SpaceRef {
+                id: space.id,
+                name: space.name.clone(),
+            },
+            author: Author::User,
+        }
     }
 
     fn note(&self, id: NoteId) -> Builder {

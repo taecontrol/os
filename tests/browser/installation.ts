@@ -303,6 +303,22 @@ export class Installation {
         return Number(row.count);
     }
 
+    note(id: number) {
+        const row = this.db()
+            .prepare(
+                'SELECT title, body, version, created_by_connection_id AS createdBy, edited_by_connection_id AS editedBy FROM notes WHERE id = ?',
+            )
+            .get(id) as
+            | { title: string; body: string; version: number; createdBy: number | null; editedBy: number | null }
+            | undefined;
+        if (row === undefined) return null;
+        const tags = this.db()
+            .prepare('SELECT tag FROM note_tags WHERE note_id = ? ORDER BY tag')
+            .all(id)
+            .map((tag) => String(tag.tag));
+        return { ...row, version: Number(row.version), tags };
+    }
+
     spaceGrants(connectionId: number, spaceId: number): string[] {
         const rows = this.db()
             .prepare(

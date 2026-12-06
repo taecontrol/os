@@ -29,21 +29,33 @@ function isSafeHref(raw: string): string | null {
     return null;
 }
 
+const namedEntities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+
+function literal(text: string) {
+    return text
+        .replace(/\\([!-/:-@[-`{-~])/g, '$1')
+        .replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));/g, (match, dec, hex, name) => {
+            const point = dec !== undefined ? Number(dec) : hex !== undefined ? parseInt(String(hex), 16) : null;
+            if (point === null) return namedEntities[String(name)] ?? match;
+            return point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
+        });
+}
+
 function renderInline(text: string): ReactNode[] {
     const nodes: ReactNode[] = [];
     const tokenPattern =
-        /!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))+\)|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|(?<![\p{L}\p{N}])_([^_\s][^_]*)_(?![\p{L}\p{N}])/gu;
+        /!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))+\)|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|(?<![\p{L}\p{N}])_([^_\s][^_]*)_(?![\p{L}\p{N}])|\\([!-/:-@[-`{-~])/gu;
     let last = 0;
     let match: RegExpExecArray | null = tokenPattern.exec(text);
     let key = 0;
 
     while (match !== null) {
         if (match.index > last) {
-            nodes.push(<Fragment key={key++}>{text.slice(last, match.index)}</Fragment>);
+            nodes.push(<Fragment key={key++}>{literal(text.slice(last, match.index))}</Fragment>);
         }
         if (match[1] !== undefined) {
             if (match[1].length > 0) {
-                nodes.push(<Fragment key={key++}>{match[1]}</Fragment>);
+                nodes.push(<Fragment key={key++}>{literal(match[1])}</Fragment>);
             }
         } else if (match[2] !== undefined && match[3] !== undefined) {
             const safe = isSafeHref(match[3]);
@@ -56,11 +68,11 @@ function renderInline(text: string): ReactNode[] {
                         rel="noopener noreferrer nofollow"
                         className="underline decoration-neutral-400 underline-offset-2 hover:decoration-neutral-900 dark:decoration-neutral-500 dark:hover:decoration-neutral-100"
                     >
-                        {match[2]}
+                        {literal(match[2])}
                     </a>,
                 );
             } else {
-                nodes.push(<Fragment key={key++}>{match[2]}</Fragment>);
+                nodes.push(<Fragment key={key++}>{literal(match[2])}</Fragment>);
             }
         } else if (match[4] !== undefined) {
             nodes.push(
@@ -74,24 +86,26 @@ function renderInline(text: string): ReactNode[] {
         } else if (match[5] !== undefined || match[6] !== undefined) {
             nodes.push(
                 <strong key={key++} className="font-semibold text-neutral-900 dark:text-neutral-100">
-                    {match[5] ?? match[6]}
+                    {literal(match[5] ?? match[6] ?? '')}
                 </strong>,
             );
         } else if (match[7] !== undefined || match[9] !== undefined) {
-            nodes.push(<em key={key++}>{match[7] ?? match[9]}</em>);
+            nodes.push(<em key={key++}>{literal(match[7] ?? match[9] ?? '')}</em>);
         } else if (match[8] !== undefined) {
             nodes.push(
                 <del key={key++} className="text-neutral-500 dark:text-neutral-400">
-                    {match[8]}
+                    {literal(match[8])}
                 </del>,
             );
+        } else if (match[10] !== undefined) {
+            nodes.push(<Fragment key={key++}>{match[10]}</Fragment>);
         }
         last = match.index + match[0].length;
         match = tokenPattern.exec(text);
     }
 
     if (last < text.length) {
-        nodes.push(<Fragment key={key++}>{text.slice(last)}</Fragment>);
+        nodes.push(<Fragment key={key++}>{literal(text.slice(last))}</Fragment>);
     }
 
     return nodes;

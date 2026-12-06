@@ -24,6 +24,7 @@ export interface ShownNote {
     body: string;
     space: NoteSpace;
     tags: string[];
+    version: number;
     edited: boolean;
     createdAt: string;
     updatedAt: string;

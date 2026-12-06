@@ -23,12 +23,14 @@ import {
     ChevronRightIcon,
     LargeTitle,
     Notice,
+    PlusIcon,
     ScreenLink,
     SectionLabel,
     card,
     focusRing,
     insetDivider,
     muted,
+    primaryButton,
     quietButton,
     secondaryButton,
 } from '../../components/ui';
@@ -180,13 +182,26 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
         .filter((group) => group.items.length > 0);
     const activeSpace = spaces.find((space) => space.id === filters.space) ?? null;
     const shownSpace = activeSpace?.name ?? (filters.space !== null ? 'Unavailable Space' : null);
+    const canWrite = !paused && spaces.length > 0;
+    const newNoteHref = activeSpace !== null ? `/notes/new?space=${activeSpace.id}` : '/notes/new';
 
     return (
         <>
             <Head title="Notes" />
             <main data-screen="notes" className={notesMain}>
                 <div className={notesColumn}>
-                    <BackButton label="OS" href="/" screen="Home" />
+                    <div className="flex h-11 items-center justify-between gap-3">
+                        <BackButton label="OS" href="/" screen="Home" />
+                        {canWrite && total > 0 ? (
+                            <Button
+                                render={<ScreenLink href={newNoteHref} screen="Notes/New" change="enter" />}
+                                className={`-mr-2 flex h-11 items-center gap-1 rounded-lg px-2 text-[17px] font-semibold text-neutral-900 hover:text-neutral-700 dark:text-neutral-100 dark:hover:text-white ${focusRing}`}
+                            >
+                                <PlusIcon />
+                                New note
+                            </Button>
+                        ) : null}
+                    </div>
                     <LargeTitle>Notes</LargeTitle>
                     {paused ? (
                         <div className="mt-4">
@@ -197,8 +212,28 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                         <div data-testid="notes-empty" className={`mt-6 px-4 py-6 text-center ${card}`}>
                             <h2 className="text-[16px] font-semibold">No notes yet</h2>
                             <p className={`mt-1 text-[14px] leading-[19px] text-pretty ${muted}`}>
-                                Agents add notes to the Spaces you open to them.
+                                {paused
+                                    ? 'Agents add notes to the Spaces you open to them.'
+                                    : spaces.length === 0
+                                      ? 'Every note lives in a Space. Create a Space first.'
+                                      : 'Write one yourself, or let your agents add notes to the Spaces you open to them.'}
                             </p>
+                            {canWrite ? (
+                                <Button
+                                    render={<ScreenLink href={newNoteHref} screen="Notes/New" change="enter" />}
+                                    className={`${primaryButton} mx-auto mt-4 !w-auto px-5`}
+                                >
+                                    <PlusIcon />
+                                    New note
+                                </Button>
+                            ) : !paused ? (
+                                <Button
+                                    render={<ScreenLink href="/spaces" screen="Spaces" change="enter" />}
+                                    className={`${primaryButton} mx-auto mt-4 !w-auto px-5`}
+                                >
+                                    Go to Spaces
+                                </Button>
+                            ) : null}
                         </div>
                     ) : (
                         <>

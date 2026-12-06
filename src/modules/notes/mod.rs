@@ -29,5 +29,6 @@ pub fn module() -> Module {
         .mount(|mount| {
             mount.migrations(laravel::db::migrations!("src/modules/notes/migrations"));
             mount.user_read_routes(pages::routes);
+            mount.user_write_routes(pages::write_routes);
         })
 }
