@@ -79,8 +79,9 @@ export function Group({
 }) {
     return (
         <div
+            data-group=""
             data-invalid={invalid ? '' : undefined}
-            className={`grid grid-cols-[max-content_minmax(0,1fr)] overflow-hidden rounded-[10px] bg-white ring-1 ring-black/[0.07] data-invalid:ring-danger/60 dark:bg-neutral-900 dark:ring-white/[0.07] dark:data-invalid:ring-danger-dark/60 ${className}`}
+            className={`grid grid-cols-[max-content_minmax(0,1fr)] overflow-hidden rounded-[10px] bg-white ring-1 ring-black/[0.07] data-invalid:ring-danger/60 dark:bg-neutral-900 dark:ring-white/[0.07] dark:data-invalid:ring-danger-dark/60 [&>*:has(input:focus-visible)+*]:before:hidden ${className}`}
         >
             {children}
         </div>
@@ -88,7 +89,7 @@ export function Group({
 }
 
 const rowClass =
-    'relative col-span-full grid grid-cols-subgrid items-center gap-x-4 px-4 not-first:before:pointer-events-none not-first:before:absolute not-first:before:top-0 not-first:before:right-0 not-first:before:left-4 not-first:before:h-px not-first:before:bg-neutral-200 has-[input:focus-visible]:shadow-[inset_0_0_0_2px_var(--color-neutral-500)] has-[input:focus-visible]:before:hidden dark:not-first:before:bg-neutral-800 dark:has-[input:focus-visible]:shadow-[inset_0_0_0_2px_var(--color-neutral-400)]';
+    "relative col-span-full grid grid-cols-subgrid items-center gap-x-4 px-4 first:rounded-t-[10px] last:rounded-b-[10px] not-first:before:pointer-events-none not-first:before:absolute not-first:before:top-0 not-first:before:right-0 not-first:before:left-4 not-first:before:h-px not-first:before:bg-neutral-200 has-[input:focus-visible]:before:hidden has-[input:focus-visible]:after:pointer-events-none has-[input:focus-visible]:after:absolute has-[input:focus-visible]:after:inset-0 has-[input:focus-visible]:after:z-10 has-[input:focus-visible]:after:rounded-[inherit] has-[input:focus-visible]:after:shadow-[inset_0_0_0_2px_var(--color-neutral-900)] has-[input:focus-visible]:after:outline-2 has-[input:focus-visible]:after:outline-solid has-[input:focus-visible]:after:-outline-offset-2 has-[input:focus-visible]:after:outline-transparent has-[input:focus-visible]:after:content-[''] data-invalid:has-[input:focus-visible]:after:shadow-[inset_0_0_0_2px_var(--color-danger)] dark:not-first:before:bg-neutral-800 dark:has-[input:focus-visible]:after:shadow-[inset_0_0_0_2px_var(--color-neutral-100)] dark:data-invalid:has-[input:focus-visible]:after:shadow-[inset_0_0_0_2px_var(--color-danger-dark)]";
 
 const quietLabelClass = 'py-[11px] text-[16px] leading-[22px] font-medium text-neutral-900 dark:text-neutral-100';
 
@@ -200,7 +201,7 @@ export function PasswordRow({
                 />
                 <PasswordInputToggle
                     aria-label={toggleLabel}
-                    className="grid size-11 shrink-0 place-items-center rounded-lg text-neutral-500 outline-none hover:text-neutral-700 focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-500)] data-visible:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200 dark:data-visible:text-neutral-100"
+                    className="grid size-11 shrink-0 place-items-center rounded-xl text-neutral-500 outline-none hover:text-neutral-700 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-[6px] focus-visible:outline-neutral-900 data-visible:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-200 dark:focus-visible:outline-neutral-100 dark:data-visible:text-neutral-100"
                 >
                     {(state) => (state.visible ? <EyeOffIcon /> : <EyeIcon />)}
                 </PasswordInputToggle>

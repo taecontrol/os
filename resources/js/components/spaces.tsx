@@ -714,7 +714,7 @@ export function NameForm({
                     autoComplete="off"
                     autoFocus
                     enterKeyHint="done"
-                    className="h-12 w-full rounded-[10px] bg-white px-3.5 text-[16px] text-neutral-900 ring-1 ring-black/[0.12] outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 data-invalid:ring-danger/70 dark:bg-neutral-950/60 dark:text-neutral-100 dark:ring-white/[0.12] dark:focus-visible:ring-neutral-100"
+                    className="h-12 w-full rounded-[10px] bg-white px-3.5 text-[16px] text-neutral-900 ring-1 ring-black/[0.12] outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-transparent data-invalid:ring-danger/70 data-invalid:focus-visible:ring-danger dark:bg-neutral-950/60 dark:text-neutral-100 dark:ring-white/[0.12] dark:focus-visible:ring-neutral-100 dark:data-invalid:ring-danger-dark/70 dark:data-invalid:focus-visible:ring-danger-dark"
                 />
                 <div
                     className={`mt-1.5 flex items-start justify-between gap-3 px-1 text-[13px] leading-[18px] ${muted}`}
