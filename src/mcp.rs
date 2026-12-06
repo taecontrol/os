@@ -18,8 +18,8 @@ use tokio::sync::{mpsc, oneshot};
 use tower_service::Service;
 
 use crate::agents::Agent;
-use crate::capabilities::{self, Capability};
-use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Unavailable};
+use crate::capabilities::{self, Capability, Scope};
+use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Target, Unavailable};
 use crate::oauth;
 
 type ScopedJob = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -205,13 +205,15 @@ pub(crate) fn invoke<T: ToolCall>(
     arguments: Option<JsonObject>,
 ) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>> {
     Box::pin(async move {
-        let (claims, attempt) = T::parse(arguments.unwrap_or_default());
+        let mut arguments = arguments.unwrap_or_default();
+        let target = Target::of(capability.scope(), &mut arguments);
+        let (claims, attempt) = T::parse(arguments);
         let invalid = (!attempt.is_valid()).then(|| attempt.invalid());
-        let gated = gate::run(&agent, &capability, claims, attempt).await?;
+        let gated = gate::run(&agent, &capability, target, claims, attempt).await?;
 
         Ok(match gated {
             Gated::Refused(refusal) => reply_error(
-                refusal_text::<T>(refusal),
+                refusal_text::<T>(refusal, capability.scope()),
                 json!({
                     "outcome": "refused",
                     "reason": refusal.reason(),
@@ -248,8 +250,22 @@ pub fn reply_error(text: impl Into<String>, structured: Value) -> CallToolResult
     result
 }
 
-fn refusal_text<T: ToolCall>(refusal: Refusal) -> String {
+fn refusal_text<T: ToolCall>(refusal: Refusal, scope: Scope) -> String {
     let nothing_done = T::NOTHING_DONE;
+    match (refusal, scope) {
+        (Refusal::NotGranted | Refusal::DeniedByGrant, Scope::Space(_)) => {
+            return format!(
+                "OS refused this request: this connection isn't allowed to {} in that Space, or that Space isn't one it can reach. {nothing_done} Call list_spaces to see the Spaces this connection can reach and their ids.",
+                T::ACTION
+            );
+        }
+        (Refusal::NotGranted | Refusal::DeniedByGrant, Scope::Discovery) => {
+            return format!(
+                "OS refused this request: this connection can't reach any Space yet. {nothing_done} The user can give it access to a Space in OS."
+            );
+        }
+        _ => {}
+    }
     match refusal {
         Refusal::ApprovalUnavailable => format!(
             "OS refused this request: it needs the user's approval, and OS can't ask for approval yet. {nothing_done}"

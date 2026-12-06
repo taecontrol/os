@@ -15,6 +15,7 @@ pub mod notifications;
 pub mod oauth;
 pub mod push;
 pub mod routes;
+pub mod spaces;
 pub mod testing;
 
 pub use app::{configure, configure_shipping, create};

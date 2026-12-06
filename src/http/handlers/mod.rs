@@ -1,5 +1,6 @@
 pub mod authorizations;
 pub mod connection_revocations;
+pub mod connection_spaces;
 pub mod connections;
 pub mod discovery;
 pub mod grants;
@@ -10,4 +11,6 @@ pub mod passwords;
 pub mod push_subscription_checks;
 pub mod push_subscriptions;
 pub mod sessions;
+pub mod space_grants;
+pub mod spaces;
 pub mod tokens;

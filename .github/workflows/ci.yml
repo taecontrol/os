@@ -75,7 +75,7 @@ jobs:
             - run: vp install --frozen-lockfile
             - run: pnpm exec playwright install --with-deps --only-shell chromium
             - run: pnpm run build
-            - run: cargo build
+            - run: cargo build --bins --examples
             - run: pnpm run test:browser
 
     ci:

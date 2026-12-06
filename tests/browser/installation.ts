@@ -9,7 +9,8 @@ import type { Browser } from 'playwright';
 export const password = 'violet kayak under the pier';
 
 const root = resolve(import.meta.dirname, '../..');
-const binary = join(root, 'target/debug/os');
+const defaultBinary = join(root, 'target/debug/os');
+const probeBinary = join(root, 'target/debug/examples/probe_installation');
 const startupBudget = 30_000;
 
 export function fingerprint(address: string) {
@@ -22,8 +23,12 @@ export class Installation {
     private readonly environment: NodeJS.ProcessEnv;
     private server: ChildProcess | null = null;
     private database: DatabaseSync | null = null;
+    private readonly binary: string;
+    private readonly probe: boolean;
 
-    constructor(port: number) {
+    constructor(port: number, options: { probe?: boolean } = {}) {
+        this.probe = options.probe ?? false;
+        this.binary = this.probe ? probeBinary : defaultBinary;
         this.url = `http://127.0.0.1:${port}`;
         this.folder = mkdtempSync(join(tmpdir(), 'os-browser-'));
         this.environment = {
@@ -41,16 +46,18 @@ export class Installation {
             ALLOWED_CLIENTS: 'claude-ai,codex',
             LOG_CHANNEL: 'stderr',
             LOG_LEVEL: 'warn',
+            ...(options.probe ? { MODULES: 'probe' } : {}),
         };
     }
 
     async start() {
         this.run('migrate', '--force');
+        if (this.probe) this.run('module:on', 'probe');
         const keyFile = join(this.folder, 'push.key');
         this.run('push:key', keyFile);
         this.environment.VAPID_PRIVATE_KEY = readFileSync(keyFile, 'utf8');
         const port = new URL(this.url).port;
-        this.server = spawn(binary, ['serve', '--host', '127.0.0.1', '--port', port], {
+        this.server = spawn(this.binary, ['serve', '--host', '127.0.0.1', '--port', port], {
             cwd: root,
             env: this.environment,
             stdio: ['ignore', 'ignore', 'inherit'],
@@ -76,6 +83,10 @@ export class Installation {
             await exited;
         }
         rmSync(this.folder, { recursive: true, force: true });
+    }
+
+    setModule(key: string, on: boolean) {
+        this.run(on ? 'module:on' : 'module:off', key);
     }
 
     async createUser(browser: Browser, email: string, name: string) {
@@ -132,6 +143,8 @@ export class Installation {
             finishedAt?: number | null;
             message?: string | null;
             details?: string | null;
+            spaceId?: number | null;
+            spaceName?: string | null;
         },
     ): number {
         const user = this.db().prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number };
@@ -141,7 +154,7 @@ export class Installation {
         const finishedAt = options.outcome === null ? null : iso(options.finishedAt ?? now);
         const entryResult = this.db()
             .prepare(
-                'INSERT INTO audit_entries (user_id, connection_id, capability, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO audit_entries (user_id, connection_id, capability, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at, space_id, space_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             )
             .run(
                 user.id,
@@ -153,6 +166,8 @@ export class Installation {
                 options.session ?? null,
                 startedAt,
                 finishedAt,
+                options.spaceId ?? null,
+                options.spaceName ?? null,
             );
         const entryId = Number(entryResult.lastInsertRowid);
         if (options.message) {
@@ -167,9 +182,49 @@ export class Installation {
 
     grantMode(connectionId: number, capability: string): string | null {
         const row = this.db()
-            .prepare('SELECT mode FROM grants WHERE connection_id = ? AND capability = ?')
+            .prepare('SELECT mode FROM grants WHERE connection_id = ? AND capability = ? AND space_id IS NULL')
             .get(connectionId, capability) as { mode: string } | undefined;
         return row?.mode ?? null;
+    }
+
+    seedSpace(email: string, name: string): number {
+        const user = this.userId(email);
+        const now = new Date().toISOString();
+        const key = name.normalize('NFC').trim().split(/\s+/).join(' ').toLowerCase().normalize('NFC');
+        const result = this.db()
+            .prepare('INSERT INTO spaces (user_id, name, name_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+            .run(user, name, key, now, now);
+        return Number(result.lastInsertRowid);
+    }
+
+    seedSpaceGrant(email: string, options: { connectionId: number; spaceId: number; capability: string }) {
+        const now = new Date().toISOString();
+        this.db()
+            .prepare(
+                'INSERT INTO grants (user_id, connection_id, capability, mode, space_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            )
+            .run(this.userId(email), options.connectionId, options.capability, 'allow', options.spaceId, now, now);
+    }
+
+    spaceGrants(connectionId: number, spaceId: number): string[] {
+        const rows = this.db()
+            .prepare(
+                "SELECT capability FROM grants WHERE connection_id = ? AND space_id = ? AND mode = 'allow' ORDER BY capability",
+            )
+            .all(connectionId, spaceId);
+        return rows.map((row) => String(row.capability));
+    }
+
+    spaceNames(email: string): string[] {
+        const rows = this.db()
+            .prepare('SELECT name FROM spaces WHERE user_id = ? ORDER BY name_key')
+            .all(this.userId(email));
+        return rows.map((row) => String(row.name));
+    }
+
+    private userId(email: string) {
+        const user = this.db().prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number };
+        return user.id;
     }
 
     private db() {
@@ -192,6 +247,6 @@ export class Installation {
     }
 
     private run(...args: string[]) {
-        return execFileSync(binary, args, { cwd: root, env: this.environment, encoding: 'utf8', stdio: 'pipe' });
+        return execFileSync(this.binary, args, { cwd: root, env: this.environment, encoding: 'utf8', stdio: 'pipe' });
     }
 }

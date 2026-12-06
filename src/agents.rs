@@ -52,6 +52,10 @@ pub struct ConnectionRow {
 }
 
 impl ConnectionRow {
+    pub const fn id(&self) -> i64 {
+        self.id
+    }
+
     pub const fn liveness(&self) -> Liveness {
         self.liveness
     }
@@ -156,11 +160,12 @@ pub async fn revoke(owner_id: i64, connection_id: i64) -> laravel::Result<bool> 
     })
     .await?;
 
-    owned.exists().await
+    owned.use_write_connection().exists().await
 }
 
 pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<ConnectionRow>> {
     let connections = Connection::query()
+        .use_write_connection()
         .filter(Connection::user_id.eq(owner_id))
         .order_by(Connection::created_at.desc())
         .order_by(Connection::id.desc())
@@ -189,6 +194,7 @@ pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<C
 
 pub async fn connection(owner_id: i64, connection_id: i64, now: Timestamp) -> laravel::Result<Option<ConnectionRow>> {
     let Some(connection) = Connection::query()
+        .use_write_connection()
         .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
         .first()
         .await?

@@ -3,13 +3,15 @@ use std::time::Duration;
 
 use laravel::db;
 use laravel::model::{create, update};
+use rmcp::model::JsonObject;
 use serde::Serialize;
 
 use crate::agents::Agent;
-use crate::capabilities::Capability;
-use crate::grants;
-use crate::models::{AuditEntry, Connection, GrantMode, Liveness, Outcome, Reason};
+use crate::capabilities::{self, Capability, CapabilityKey, Naming, Owner, SPACE_ARGUMENT, Scope};
+use crate::grants::{self, GrantScope, SpaceGrant};
+use crate::models::{AuditEntry, Connection, GrantMode, Liveness, Outcome, Reason, Space};
 use crate::modules::{self, Switch};
+use crate::spaces::SpaceId;
 
 const ACTION_BUDGET: Duration = Duration::from_secs(30);
 pub const PURPOSE_MAX_CHARS: usize = 200;
@@ -42,11 +44,65 @@ impl Claims {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Installation,
+    Space(SpaceId),
+    UnverifiedSpace,
+    EverySpace,
+    Discovery,
+}
+
+impl Target {
+    pub fn of(scope: Scope, arguments: &mut JsonObject) -> Self {
+        let Scope::Space(naming) = scope else {
+            return match scope {
+                Scope::Discovery => Self::Discovery,
+                Scope::Installation | Scope::Space(_) => Self::Installation,
+            };
+        };
+
+        match (arguments.remove(SPACE_ARGUMENT), naming) {
+            (None, Naming::Optional) => Self::EverySpace,
+            (None, Naming::Required) => Self::UnverifiedSpace,
+            (Some(value), _) => value
+                .as_i64()
+                .filter(|id| *id > 0)
+                .map_or(Self::UnverifiedSpace, |id| Self::Space(SpaceId::new(id))),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantedSpace {
+    pub id: SpaceId,
+    pub name: String,
+    pub capabilities: Vec<CapabilityKey>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Admission {
     pub entry: EntryId,
     pub user_id: i64,
     pub connection_name: String,
+    spaces: Vec<GrantedSpace>,
+}
+
+impl Admission {
+    pub fn space(&self) -> Option<&GrantedSpace> {
+        match self.spaces.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    pub fn space_ids(&self) -> Vec<i64> {
+        self.spaces.iter().map(|space| space.id.get()).collect()
+    }
+
+    pub fn spaces(&self) -> &[GrantedSpace] {
+        &self.spaces
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,13 +198,13 @@ pub async fn visible(agent: &Agent) -> Result<Vec<Capability>, Unavailable> {
 pub async fn run<A: Attempt>(
     agent: &Agent,
     capability: &Capability,
+    target: Target,
     claims: Claims,
     attempt: A,
 ) -> Result<Gated<A::Output>, Unavailable> {
     let user_id = agent.user_id();
     let connection_id = agent.connection_id();
     let key = capability.key();
-    let owner = capability.owner();
     let valid_input = attempt.is_valid();
 
     enum Stage {
@@ -158,6 +214,7 @@ pub async fn run<A: Attempt>(
     }
 
     let stage = db::transaction_with_attempts(3, async |_| {
+        grants::sqlite_write_lock().await?;
         let Some(connection) = Connection::query()
             .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(user_id))
             .shared_lock()
@@ -168,10 +225,11 @@ pub async fn run<A: Attempt>(
         };
 
         let now = laravel::now().timestamp();
-        let mode = grants::mode_locked(user_id, connection_id, key).await?;
-        let availability = modules::availability_locked(owner).await?;
+        let standing = standing_locked(user_id, connection_id, capability, target).await?;
+        let recorded_id = standing.recorded.as_ref().map(|space| space.id.get());
+        let recorded_name = standing.recorded.as_ref().map(|space| space.name.clone());
 
-        if let Some(refusal) = decide(connection.liveness(now), mode, availability) {
+        if let Some(refusal) = decide(connection.liveness(now), standing.mode, standing.availability) {
             let entry = create!(AuditEntry {
                 user_id: user_id,
                 connection_id: connection_id,
@@ -182,6 +240,8 @@ pub async fn run<A: Attempt>(
                 claimed_session: claims.session.clone(),
                 started_at: now,
                 finished_at: Some(now),
+                space_id: recorded_id,
+                space_name: recorded_name.clone(),
             })
             .await?;
 
@@ -203,6 +263,8 @@ pub async fn run<A: Attempt>(
                 claimed_session: claims.session.clone(),
                 started_at: now,
                 finished_at: Some(now),
+                space_id: recorded_id,
+                space_name: recorded_name.clone(),
             })
             .await?;
 
@@ -219,6 +281,8 @@ pub async fn run<A: Attempt>(
             claimed_session: claims.session.clone(),
             started_at: now,
             finished_at: None,
+            space_id: recorded_id,
+            space_name: recorded_name.clone(),
         })
         .await?;
 
@@ -228,6 +292,7 @@ pub async fn run<A: Attempt>(
             entry: EntryId(entry.id),
             user_id,
             connection_name: connection.name,
+            spaces: standing.spaces,
         }))
     })
     .await
@@ -283,10 +348,177 @@ pub(crate) async fn refuse_connection(user_id: i64, connection_id: i64, liveness
         claimed_session: None,
         started_at: now,
         finished_at: Some(now),
+        space_id: None,
+        space_name: None,
     })
     .await?;
 
     Ok(())
+}
+
+struct Standing {
+    mode: Option<GrantMode>,
+    availability: Availability,
+    spaces: Vec<GrantedSpace>,
+    recorded: Option<GrantedSpace>,
+}
+
+impl Standing {
+    const fn unverified() -> Self {
+        Self {
+            mode: None,
+            availability: Availability::Core,
+            spaces: Vec::new(),
+            recorded: None,
+        }
+    }
+}
+
+async fn standing_locked(
+    user_id: i64,
+    connection_id: i64,
+    capability: &Capability,
+    target: Target,
+) -> laravel::Result<Standing> {
+    let key = capability.key();
+    match target {
+        Target::Installation => {
+            let mode = grants::standing_locked(user_id, connection_id, key, GrantScope::Installation).await?;
+            Ok(Standing {
+                mode,
+                availability: modules::availability_locked(capability.owner()).await?,
+                spaces: Vec::new(),
+                recorded: None,
+            })
+        }
+        Target::UnverifiedSpace => Ok(Standing::unverified()),
+        Target::Space(id) => {
+            let Some(mode) = grants::standing_locked(user_id, connection_id, key, GrantScope::Space(id)).await? else {
+                return Ok(Standing::unverified());
+            };
+            let Some(name) = space_names(user_id, &[id.get()]).await?.into_iter().next() else {
+                return Ok(Standing::unverified());
+            };
+            let space = GrantedSpace {
+                id,
+                name: name.1,
+                capabilities: vec![key],
+            };
+            Ok(Standing {
+                mode: Some(mode),
+                availability: modules::availability_locked(capability.owner()).await?,
+                spaces: if mode == GrantMode::Allow {
+                    vec![space.clone()]
+                } else {
+                    Vec::new()
+                },
+                recorded: Some(space),
+            })
+        }
+        Target::EverySpace => {
+            let rows = grants::in_spaces_locked(user_id, connection_id, vec![key.as_str()]).await?;
+            let mode = [GrantMode::Allow, GrantMode::Ask, GrantMode::Deny]
+                .into_iter()
+                .find(|mode| rows.iter().any(|row| row.mode == *mode));
+            let allowed: Vec<SpaceGrant> = rows.into_iter().filter(|row| row.mode == GrantMode::Allow).collect();
+            Ok(Standing {
+                mode,
+                availability: modules::availability_locked(capability.owner()).await?,
+                spaces: granted_spaces(user_id, &allowed).await?,
+                recorded: None,
+            })
+        }
+        Target::Discovery => discovery_locked(user_id, connection_id).await,
+    }
+}
+
+async fn discovery_locked(user_id: i64, connection_id: i64) -> laravel::Result<Standing> {
+    let catalog = capabilities::catalog().await?;
+    let in_space: Vec<&Capability> = catalog
+        .all()
+        .iter()
+        .filter(|capability| matches!(capability.scope(), Scope::Space(_)))
+        .collect();
+    let keys = in_space.iter().map(|capability| capability.key().as_str()).collect();
+    let reaching: Vec<SpaceGrant> = grants::in_spaces_locked(user_id, connection_id, keys)
+        .await?
+        .into_iter()
+        .filter(SpaceGrant::is_reaching)
+        .collect();
+    if reaching.is_empty() {
+        return Ok(Standing::unverified());
+    }
+
+    let mut owners: Vec<Owner> = Vec::new();
+    for grant in &reaching {
+        if let Some(capability) = in_space
+            .iter()
+            .find(|capability| capability.key().as_str() == grant.capability)
+            && !owners.contains(&capability.owner())
+        {
+            owners.push(capability.owner());
+        }
+    }
+    let mut on: Vec<Owner> = Vec::new();
+    for owner in owners {
+        if modules::availability_locked(owner).await? != Availability::Module(Switch::Off) {
+            on.push(owner);
+        }
+    }
+    let usable: Vec<SpaceGrant> = reaching
+        .into_iter()
+        .filter(|grant| {
+            in_space
+                .iter()
+                .any(|capability| capability.key().as_str() == grant.capability && on.contains(&capability.owner()))
+        })
+        .collect();
+
+    Ok(Standing {
+        mode: Some(GrantMode::Allow),
+        availability: if usable.is_empty() {
+            Availability::Module(Switch::Off)
+        } else {
+            Availability::Core
+        },
+        spaces: granted_spaces(user_id, &usable).await?,
+        recorded: None,
+    })
+}
+
+async fn granted_spaces(user_id: i64, grants: &[SpaceGrant]) -> laravel::Result<Vec<GrantedSpace>> {
+    let mut ids: Vec<i64> = grants.iter().map(|grant| grant.space_id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+
+    Ok(space_names(user_id, &ids)
+        .await?
+        .into_iter()
+        .map(|(id, name)| GrantedSpace {
+            id: SpaceId::new(id),
+            name,
+            capabilities: grants
+                .iter()
+                .filter(|grant| grant.space_id == id)
+                .map(|grant| CapabilityKey::new(grant.capability))
+                .collect(),
+        })
+        .collect())
+}
+
+async fn space_names(user_id: i64, ids: &[i64]) -> laravel::Result<Vec<(i64, String)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows = Space::query()
+        .filter(Space::user_id.eq(user_id) & Space::id.is_in(ids.to_vec()))
+        .order_by(Space::name_key.asc())
+        .order_by(Space::id.asc())
+        .get()
+        .await?;
+
+    Ok(rows.into_iter().map(|space| (space.id, space.name)).collect())
 }
 
 pub fn decide(liveness: Liveness, mode: Option<GrantMode>, availability: Availability) -> Option<Refusal> {

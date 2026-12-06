@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::capabilities;
-use crate::grants::{self, Change};
+use crate::grants::{self, Change, GrantScope};
 use crate::models::{GrantMode, User};
 
 #[laravel::input]
@@ -35,9 +35,11 @@ pub async fn update(
         }
     };
 
-    match grants::set(user.id, connection_id, capability, mode).await? {
+    match grants::set(user.id, connection_id, capability, GrantScope::Installation, mode).await? {
         Change::Applied => Ok(Redirect::back()),
-        Change::CapabilityMissing | Change::ConnectionMissing => laravel::abort!(404),
+        Change::CapabilityMissing | Change::ScopeMismatch | Change::ConnectionMissing | Change::SpaceMissing => {
+            laravel::abort!(404)
+        }
         Change::ConnectionEnded => {
             invalid!(mode => "This connection has ended and can't be given permissions.");
         }
@@ -56,9 +58,11 @@ pub async fn destroy(
         laravel::abort!(404);
     };
 
-    match grants::remove(user.id, connection_id, capability).await? {
+    match grants::remove(user.id, connection_id, capability, GrantScope::Installation).await? {
         Change::Applied => Ok(Redirect::back()),
-        Change::CapabilityMissing | Change::ConnectionMissing => laravel::abort!(404),
+        Change::CapabilityMissing | Change::ScopeMismatch | Change::ConnectionMissing | Change::SpaceMissing => {
+            laravel::abort!(404)
+        }
         Change::ConnectionEnded => {
             invalid!(mode => "This connection has ended and its permissions can't be changed.");
         }

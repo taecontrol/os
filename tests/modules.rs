@@ -8,10 +8,11 @@ use app::agents::Issued;
 use app::capabilities::Capability;
 use app::clients::Client;
 use app::gate::{self, Availability, Refusal};
-use app::grants::{self, Change};
-use app::models::{AuditEntry, Grant, GrantMode, Liveness, Outcome, Reason, User};
+use app::grants::{self, Change, GrantScope};
+use app::models::{AgentToken, AuditEntry, Grant, GrantMode, Liveness, Outcome, Reason, User};
 use app::modules::{self, Module, Switch, Turned};
 use app::notifications;
+use app::spaces::{self, Saved, SpaceId, SpaceName};
 use laravel::db::{self, Driver, values};
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -50,17 +51,49 @@ fn race_database() -> (&'static str, String) {
     }
 }
 
+async fn work(owner_id: i64) -> laravel::Result<SpaceId> {
+    let name = SpaceName::parse("Work").expect("Work is a valid Space name");
+    match spaces::create(owner_id, &name).await? {
+        Saved::Saved(space) => Ok(SpaceId::new(space.id)),
+        Saved::Duplicate(_) | Saved::Missing => {
+            let listed = spaces::list(owner_id).await?;
+            let space = listed.into_iter().find(|space| space.name == "Work");
+            Ok(SpaceId::new(space.expect("the Work Space exists").id))
+        }
+    }
+}
+
 async fn granted(owner: &User, client: Client) -> laravel::Result<Issued> {
     let issued = support::connection(owner, client, 30).await?;
+    let space = work(owner.id).await?;
     assert_eq!(
-        grants::set(owner.id, issued.connection_id, probe::WRITE, GrantMode::Allow).await?,
+        grants::set(
+            owner.id,
+            issued.connection_id,
+            probe::WRITE,
+            GrantScope::Space(space),
+            GrantMode::Allow
+        )
+        .await?,
         Change::Applied
     );
     Ok(issued)
 }
 
 async fn write(app: &Application, token: &str, body: &str) -> (StatusCode, Value) {
-    support::call_tool(app, token, probe::TOOL, json!({ "body": body })).await
+    let owner = AgentToken::query()
+        .filter(AgentToken::hash.eq(app::agents::fingerprint(token)))
+        .value(AgentToken::user_id)
+        .await
+        .ok()
+        .flatten()
+        .expect("the token belongs to a connection");
+    let space = work(owner).await.expect("the Work Space exists");
+    write_in(app, token, space, body).await
+}
+
+async fn write_in(app: &Application, token: &str, space: SpaceId, body: &str) -> (StatusCode, Value) {
+    support::call_tool(app, token, probe::TOOL, json!({ "body": body, "space": space.get() })).await
 }
 
 fn structured(response: &Value) -> &Value {
@@ -196,7 +229,14 @@ async fn modules_this_os_cannot_install_stop_it_from_booting() {
 async fn an_installed_module_starts_off_until_the_operator_turns_it_on(app: Application) -> laravel::Result<()> {
     let owner = support::user("starts-off@example.com").await?;
     let issued = granted(&owner, Client::ClaudeAi).await?;
-    grants::set(owner.id, issued.connection_id, notifications::SEND, GrantMode::Allow).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
 
     app.command("module:list")
         .await
@@ -240,7 +280,10 @@ async fn a_granted_connection_sees_and_runs_the_tool_once_the_module_is_on(app: 
     let issued = granted(&owner, Client::ClaudeAi).await?;
 
     assert!(support::tool_names(&app, &ungranted.token).await.is_empty());
-    assert_eq!(support::tool_names(&app, &issued.token).await, vec![probe::TOOL]);
+    assert_eq!(
+        support::tool_names(&app, &issued.token).await,
+        vec!["list_spaces", probe::TOOL]
+    );
 
     let (status, written) = write(&app, &issued.token, "Hello from the probe").await;
     assert_eq!(status, StatusCode::OK);
@@ -279,7 +322,14 @@ async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_a
     modules::turn(probe::KEY, Switch::On).await?;
     let owner = support::user("turned-off@example.com").await?;
     let issued = granted(&owner, Client::ClaudeAi).await?;
-    grants::set(owner.id, issued.connection_id, notifications::SEND, GrantMode::Allow).await?;
+    grants::set(
+        owner.id,
+        issued.connection_id,
+        notifications::SEND,
+        GrantScope::Installation,
+        GrantMode::Allow,
+    )
+    .await?;
     let (_, written) = write(&app, &issued.token, "Written before off").await;
     assert_eq!(structured(&written)["outcome"], "written");
     let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
@@ -357,7 +407,7 @@ async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_a
     assert_eq!(shown["reason"], "module_off");
     assert_eq!(shown["status"], "refused");
     assert_eq!(shown["capability"], "probe.write");
-    assert_eq!(shown["capabilityTitle"], "Write probe notes");
+    assert_eq!(shown["capabilityTitle"], "Write notes");
 
     Ok(())
 }
@@ -373,10 +423,18 @@ async fn turning_a_module_back_on_restores_suspended_grants_but_not_removed_ones
     app.command("module:off probe").await.assert_successful();
 
     let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
+    let space = work(owner.id).await?;
     app.delete(format!("/connections/{}/grants/probe.write", removed.connection_id))
         .with_cookies_from(&signed_in)
         .await
-        .assert_redirect();
+        .assert_not_found();
+    app.delete(format!(
+        "/connections/{}/spaces/{space}/grants/probe.write",
+        removed.connection_id
+    ))
+    .with_cookies_from(&signed_in)
+    .await
+    .assert_redirect();
     assert_eq!(probe_grant(&owner, removed.connection_id).await?, None);
     assert_eq!(probe_grant(&owner, kept.connection_id).await?, Some(GrantMode::Allow));
 
@@ -385,7 +443,10 @@ async fn turning_a_module_back_on_restores_suspended_grants_but_not_removed_ones
         .assert_successful()
         .assert_error_output_contains("Probe is on.");
 
-    assert_eq!(support::tool_names(&app, &kept.token).await, vec![probe::TOOL]);
+    assert_eq!(
+        support::tool_names(&app, &kept.token).await,
+        vec!["list_spaces", probe::TOOL]
+    );
     let (_, written) = write(&app, &kept.token, "Back again").await;
     assert_eq!(structured(&written)["outcome"], "written");
 
@@ -493,7 +554,15 @@ async fn refusals_follow_the_agreed_precedence_over_module_state(app: Applicatio
     let revoked = granted(&owner, Client::ClaudeAi).await?;
     let blocked = granted(&owner, Client::ClaudeCode).await?;
     let expiring = support::connection(&owner, Client::Codex, 7).await?;
-    grants::set(owner.id, expiring.connection_id, probe::WRITE, GrantMode::Allow).await?;
+    let space = work(owner.id).await?;
+    grants::set(
+        owner.id,
+        expiring.connection_id,
+        probe::WRITE,
+        GrantScope::Space(space),
+        GrantMode::Allow,
+    )
+    .await?;
     app::agents::revoke(owner.id, revoked.connection_id).await?;
     let before = entry_count(&owner).await?;
 
@@ -667,8 +736,16 @@ async fn a_shipped_module_left_out_of_modules_mounts_nothing_and_never_runs(app:
         .await
         .assert_failed()
         .assert_error_output_contains("No modules are installed on this OS.");
+    let space = work(owner.id).await?;
     assert_eq!(
-        grants::set(owner.id, issued.connection_id, probe::WRITE, GrantMode::Allow).await?,
+        grants::set(
+            owner.id,
+            issued.connection_id,
+            probe::WRITE,
+            GrantScope::Space(space),
+            GrantMode::Allow
+        )
+        .await?,
         Change::CapabilityMissing
     );
 
@@ -806,13 +883,15 @@ async fn racing_calls_split_cleanly_around_module_off(
         .await?
         .unwrap_or(0);
     let notes_before = notes_of(owner).await?.len();
+    let space = work(owner.id).await?;
 
     let workers: Vec<_> = (0..4)
         .map(|worker| {
             let (racing_app, racing_token) = (app.clone(), token.to_owned());
             laravel::task::spawn(async move {
                 for round in 0..200 {
-                    let (_, response) = write(&racing_app, &racing_token, &format!("Race {worker}-{round}")).await;
+                    let body = format!("Race {worker}-{round}");
+                    let (_, response) = write_in(&racing_app, &racing_token, space, &body).await;
                     if structured(&response)["reason"] == "module_off" {
                         break;
                     }

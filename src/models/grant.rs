@@ -18,6 +18,7 @@ pub struct Grant {
     pub connection_id: i64,
     pub capability: String,
     pub mode: GrantMode,
+    pub space_id: Option<i64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

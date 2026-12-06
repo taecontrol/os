@@ -41,4 +41,6 @@ pub struct AuditEntry {
     pub claimed_session: Option<String>,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    pub space_id: Option<i64>,
+    pub space_name: Option<String>,
 }

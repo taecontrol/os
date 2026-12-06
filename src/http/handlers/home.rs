@@ -8,10 +8,13 @@ use crate::inbox;
 use crate::models::User;
 use crate::oauth;
 use crate::push::PushKey;
+use crate::spaces;
 
 #[laravel::auth::page(home)]
 pub async fn show(Authenticated(user): Authenticated<User>, push_key: Inject<PushKey>) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
+    let connections = agents::connections(user.id, now).await?;
+    let spaces = spaces::summary(user.id, &connections).await?;
 
     Ok(inertia::render(
         "Home",
@@ -20,7 +23,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, push_key: Inject<Pus
             name => &user.name,
             email => &user.email,
             recentEntries => inbox::recent_for_home(user.id, now).await?,
-            connections => agents::connections(user.id, now).await?,
+            connections => connections,
+            spaces => spaces,
             checkedAt => now,
             mcpUrl => oauth::resource(),
             clients => Client::catalog(),

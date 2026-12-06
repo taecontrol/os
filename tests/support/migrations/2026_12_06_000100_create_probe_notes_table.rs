@@ -5,9 +5,16 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .create("probe_notes", |table| {
             table.id();
             table.foreign_id("user_id").constrained().cascade_on_delete();
+            table.foreign_id("space_id");
             table.string("body").length(200);
             table.boolean("swept").default(false);
             table.timestamps();
+
+            table.index(["user_id", "space_id"]);
+            table
+                .foreign(["user_id", "space_id"])
+                .references("spaces", ["user_id", "id"])
+                .cascade_on_delete();
         })
         .await
 }
