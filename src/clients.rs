@@ -9,6 +9,7 @@ pub enum Client {
     ClaudeAi,
     ClaudeCode,
     Codex,
+    Cursor,
 }
 
 #[derive(Serialize)]
@@ -24,7 +25,7 @@ pub enum Callback<'a> {
 }
 
 impl Client {
-    const CATALOG: [Self; 3] = [Self::ClaudeAi, Self::ClaudeCode, Self::Codex];
+    const CATALOG: [Self; 4] = [Self::ClaudeAi, Self::ClaudeCode, Self::Codex, Self::Cursor];
 
     pub fn catalog() -> Vec<Listing> {
         Self::CATALOG
@@ -46,6 +47,7 @@ impl Client {
             Self::ClaudeAi => "https://claude.ai/oauth/mcp-oauth-client-metadata",
             Self::ClaudeCode => "https://claude.ai/oauth/claude-code-client-metadata",
             Self::Codex => "https://chatgpt.com/oauth/codex/client.json",
+            Self::Cursor => "https://cursor.com/oauth/mcp-client.json",
         }
     }
 
@@ -54,6 +56,7 @@ impl Client {
             Self::ClaudeAi => "claude-ai",
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
+            Self::Cursor => "cursor",
         }
     }
 
@@ -62,6 +65,7 @@ impl Client {
             Self::ClaudeAi => "Claude",
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
+            Self::Cursor => "Cursor",
         }
     }
 
@@ -80,6 +84,11 @@ impl Client {
                 (redirect_uri == "https://claude.ai/api/mcp/auth_callback").then_some(Callback::Web("claude.ai"))
             }
             Self::ClaudeCode | Self::Codex => loopback(redirect_uri).map(Callback::ThisComputer),
+            Self::Cursor => matches!(
+                redirect_uri,
+                "https://www.cursor.com/agents/mcp/oauth/callback" | "https://www.cursor.com/bot/mcp/oauth/callback"
+            )
+            .then_some(Callback::Web("www.cursor.com")),
         }
     }
 }

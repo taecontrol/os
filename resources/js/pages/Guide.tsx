@@ -64,6 +64,18 @@ function setupOf(client: ClientKey, mcpUrl: string): { lead: string; steps: Step
                     },
                 ],
             };
+        case 'cursor':
+            return {
+                lead: 'In Cursor cloud agents and bots',
+                steps: [
+                    { text: 'Open your MCP server settings and add a new HTTP MCP server.' },
+                    {
+                        text: 'Paste this address as the MCP server URL. Cursor connects from the web, so your OS needs an HTTPS address it can reach.',
+                        code: mcpUrl,
+                    },
+                    { text: 'Start OAuth sign-in. Cursor opens OS and asks you to approve the connection.' },
+                ],
+            };
     }
 }
 

@@ -151,17 +151,21 @@ fn encode(fields: &[(&str, &str)], extra: &[(&str, &str)]) -> String {
     encoded.extend_pairs(fields).extend_pairs(extra).finish()
 }
 
-pub fn authorization(endpoints: &Endpoints, extra: &[(&str, &str)]) -> String {
+pub fn authorization_for(endpoints: &Endpoints, client: Client, redirect_uri: &str, extra: &[(&str, &str)]) -> String {
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER));
     let fields = [
         ("response_type", "code"),
-        ("client_id", Client::ClaudeAi.id()),
-        ("redirect_uri", CALLBACK),
+        ("client_id", client.id()),
+        ("redirect_uri", redirect_uri),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
         ("resource", &endpoints.resource),
     ];
     format!("{}?{}", endpoints.authorize, encode(&fields, extra))
+}
+
+pub fn authorization(endpoints: &Endpoints, extra: &[(&str, &str)]) -> String {
+    authorization_for(endpoints, Client::ClaudeAi, CALLBACK, extra)
 }
 
 pub fn approval(consent: &TestResponse) -> (String, Vec<(String, String)>) {
@@ -179,14 +183,18 @@ pub fn approval(consent: &TestResponse) -> (String, Vec<(String, String)>) {
     (prop("action").as_str().unwrap_or_default().to_owned(), form)
 }
 
-pub fn callback(response: &TestResponse) -> Vec<(String, String)> {
+pub fn callback_for(response: &TestResponse, redirect_uri: &str) -> Vec<(String, String)> {
     let location = response
         .header("location")
-        .and_then(|location| location.strip_prefix(CALLBACK));
+        .and_then(|location| location.strip_prefix(redirect_uri));
     let query = location.and_then(|rest| rest.strip_prefix('?')).unwrap_or_default();
     let mut fields: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes()).into_owned().collect();
     fields.sort();
     fields
+}
+
+pub fn callback(response: &TestResponse) -> Vec<(String, String)> {
+    callback_for(response, CALLBACK)
 }
 
 pub async fn authorize(app: &Application, signed_in: &TestResponse) -> String {
@@ -202,12 +210,19 @@ pub async fn authorize(app: &Application, signed_in: &TestResponse) -> String {
     code.expect("approving the consent page redirects to the callback with a code")
 }
 
-pub async fn exchange(app: &Application, code: &str, verifier: &str, extra: &[(&str, &str)]) -> TestResponse {
+pub async fn exchange_for(
+    app: &Application,
+    client: Client,
+    redirect_uri: &str,
+    code: &str,
+    verifier: &str,
+    extra: &[(&str, &str)],
+) -> TestResponse {
     let endpoints = discover(app).await;
     let fields = [
         ("grant_type", "authorization_code"),
-        ("client_id", Client::ClaudeAi.id()),
-        ("redirect_uri", CALLBACK),
+        ("client_id", client.id()),
+        ("redirect_uri", redirect_uri),
         ("code", code),
         ("code_verifier", verifier),
         ("resource", &endpoints.resource),
@@ -216,6 +231,10 @@ pub async fn exchange(app: &Application, code: &str, verifier: &str, extra: &[(&
         .post(&endpoints.token)
         .header("content-type", "application/x-www-form-urlencoded");
     request.body(encode(&fields, extra)).await
+}
+
+pub async fn exchange(app: &Application, code: &str, verifier: &str, extra: &[(&str, &str)]) -> TestResponse {
+    exchange_for(app, Client::ClaudeAi, CALLBACK, code, verifier, extra).await
 }
 
 pub fn refused_with(response: &TestResponse, error: &str) -> bool {

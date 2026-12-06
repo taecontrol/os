@@ -20,7 +20,7 @@
 
 **Agent**: the verified identity of a request on a machine route: one active connection of one user. An agent is never a user and cannot use a user's session.
 
-**Client catalog**: the MCP clients OS knows (claude.ai, Claude Code, and Codex), each pinned in code with its client ID and the callbacks it may return to.
+**Client catalog**: the MCP clients OS knows (claude.ai, Claude Code, Codex, and Cursor), each pinned in code with its client ID and the callbacks it may return to.
 
 **Allowed clients**: the catalog clients the operator lets connect to an installation, set in `ALLOWED_CLIENTS`. The default is none. Removing a client blocks its existing connections until it is allowed again.
 

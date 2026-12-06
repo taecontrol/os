@@ -1,4 +1,4 @@
-export type ClientKey = 'claude-ai' | 'claude-code' | 'codex';
+export type ClientKey = 'claude-ai' | 'claude-code' | 'codex' | 'cursor';
 
 export interface ClientLook {
     monogram: string;
@@ -17,6 +17,10 @@ export const clients: Record<ClientKey, ClientLook> = {
     codex: {
         monogram: 'Cx',
         tint: 'bg-[oklch(0.93_0.03_160)] text-[oklch(0.4_0.08_160)] dark:bg-[oklch(0.3_0.04_160)] dark:text-[oklch(0.85_0.06_160)]',
+    },
+    cursor: {
+        monogram: 'Cu',
+        tint: 'bg-[oklch(0.93_0.03_235)] text-[oklch(0.42_0.1_235)] dark:bg-[oklch(0.32_0.05_235)] dark:text-[oklch(0.85_0.06_235)]',
     },
 };
 
