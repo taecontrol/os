@@ -2,12 +2,14 @@ use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use laravel::validation::{InvalidInput, invalid};
+use laravel::validation::{InvalidInput, ValidRequest, invalid};
 use serde::Serialize;
+use serde_json::json;
 
 use super::KEY;
 use super::store::{self, Author, Cursor, Draft, Filter, InSpace, NoteId, Patch, SpaceRef, Summary, Within, Written};
 use super::text::{Body, Problem, Tags, Terms, Title};
+use crate::http::handlers::space_grants;
 use crate::models::{Liveness, User};
 use crate::modules::{self, Switch};
 use crate::spaces;
@@ -46,6 +48,7 @@ pub struct NewNote {
     title: Option<String>,
     body: Option<String>,
     tags: Option<Vec<String>>,
+    submission_key: Option<String>,
 }
 
 #[laravel::input]
@@ -227,8 +230,12 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
 pub async fn create(
     Authenticated(user): Authenticated<User>,
     Query(query): Query<NewNoteQuery>,
-) -> laravel::Result<Page> {
+    request: Request,
+) -> laravel::Result<Response> {
     let spaces = spaces::listed(user.id).await?;
+    if space_grants::wants_json(&request) {
+        return Ok(Json(json!({ "spaces": spaces })).into_response());
+    }
     let space = query
         .space
         .filter(|id| spaces.iter().any(|listed| listed.id == *id))
@@ -244,13 +251,15 @@ pub async fn create(
             paused => is_paused().await?,
         },
     )
-    .with_header("cache-control", "private, no-store"))
+    .with_header("cache-control", "private, no-store")
+    .into_response())
 }
 
 pub async fn store(
     Authenticated(user): Authenticated<User>,
-    Valid(input): Valid<NewNote>,
-) -> laravel::Result<Redirect> {
+    input: ValidRequest<NewNote>,
+) -> laravel::Result<Response> {
+    let expects_json = space_grants::wants_json(input.request());
     let space = match input.space {
         Some(id) => spaces::find(user.id, id).await?,
         None => None,
@@ -262,10 +271,14 @@ pub async fn store(
         return Err(errors.into());
     };
     let (title, body, tags) = content.map_err(laravel::Error::from)?;
+    let submission_key = valid_submission_key(input.submission_key.as_deref());
 
-    let receipt = store::create(&InSpace::owned(&space), &Draft { title, body, tags }).await?;
+    let receipt = store::create_once(&InSpace::owned(&space), &Draft { title, body, tags }, submission_key).await?;
 
-    Ok(Redirect::to(format!("/notes/{}", receipt.id.get())))
+    if expects_json {
+        return Ok(Json(json!({ "id": receipt.id.get() })).into_response());
+    }
+    Ok(Redirect::to(format!("/notes/{}", receipt.id.get())).into_response())
 }
 
 pub async fn update(
@@ -274,13 +287,11 @@ pub async fn update(
     Valid(input): Valid<NoteChanges>,
 ) -> laravel::Result<Redirect> {
     let owned = owned_place(&user, id).await?;
-    let (title, body, tags) =
-        parsed(input.title.as_deref(), input.body.as_deref(), input.tags.as_deref()).map_err(laravel::Error::from)?;
-    let patch = Patch {
-        title: Some(title),
-        body: Some(body),
-        tags: Some(tags),
-    };
+    let patch = parsed_patch(input.title.as_deref(), input.body.as_deref(), input.tags.as_deref())
+        .map_err(laravel::Error::from)?;
+    if patch.is_empty() {
+        invalid!(title => "Change at least one field before saving.");
+    }
 
     match store::update(
         &owned.place,
@@ -370,6 +381,58 @@ fn parsed(
     match (title, body, tags) {
         (Ok(title), Ok(body), Ok(tags)) => Ok((title, body, tags)),
         _ => Err(errors),
+    }
+}
+
+fn parsed_patch(title: Option<&str>, body: Option<&str>, tags: Option<&[String]>) -> Result<Patch, InvalidInput> {
+    let mut errors = InvalidInput::new();
+    let title = match title {
+        Some(raw) => match Title::parse(raw) {
+            Ok(valid) => Some(valid),
+            Err(problem) => {
+                errors.add("title", Problem::explanation(&problem));
+                None
+            }
+        },
+        None => None,
+    };
+    let body = match body {
+        Some(raw) => match Body::parse(raw) {
+            Ok(valid) => Some(valid),
+            Err(problem) => {
+                errors.add("body", Problem::explanation(&problem));
+                None
+            }
+        },
+        None => None,
+    };
+    let tags = match tags {
+        Some(raw) => match Tags::parse(raw) {
+            Ok(valid) => Some(valid),
+            Err(problem) => {
+                errors.add("tags", Problem::explanation(&problem));
+                None
+            }
+        },
+        None => None,
+    };
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    Ok(Patch { title, body, tags })
+}
+
+fn valid_submission_key(raw: Option<&str>) -> Option<&str> {
+    let key = raw?.trim();
+    if (1..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        Some(key)
+    } else {
+        None
     }
 }
 

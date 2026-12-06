@@ -12,6 +12,7 @@ import {
     headerText,
     stickyEditHeader,
     type NoteBodyHandle,
+    type TagEditorHandle,
 } from '../../components/note-form';
 import { notesColumn, notesMain, type NoteSpace } from '../../components/notes';
 import { ConfirmAlert } from '../../components/overlays';
@@ -87,6 +88,8 @@ function NewNoteScreen({ space, spaces, tags, paused }: Props) {
 function NewNoteForm({ space, spaces, tags }: { space: number; spaces: NoteSpace[]; tags: string[] }) {
     const form = useForm({ space, title: '', tags: [] as string[], body: '' });
     const body = useRef<NoteBodyHandle | null>(null);
+    const tagEditor = useRef<TagEditorHandle | null>(null);
+    const submissionKey = useRef(crypto.randomUUID());
     const [bodyTouched, setBodyTouched] = useState(false);
     const [problem, setProblem] = useState<Problem | null>(null);
     const [discarding, setDiscarding] = useState(false);
@@ -95,10 +98,15 @@ function NewNoteForm({ space, spaces, tags }: { space: number; spaces: NoteSpace
 
     function save() {
         if (form.processing) return;
+        const committed = tagEditor.current?.commit();
+        if (committed && !committed.ok) return;
+        const nextTags = committed ? committed.tags : form.data.tags;
         setProblem(null);
         form.transform((data) => ({
             ...data,
+            tags: nextTags,
             body: bodyTouched && body.current !== null ? body.current.markdown() : '',
+            submission_key: submissionKey.current,
         }));
         form.post('/notes', {
             onSuccess: () => router.flushAll(),
@@ -126,6 +134,7 @@ function NewNoteForm({ space, spaces, tags }: { space: number; spaces: NoteSpace
     function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
         if ((event.metaKey || event.ctrlKey) && (event.key === 'Enter' || event.key.toLowerCase() === 's')) {
             event.preventDefault();
+            event.stopPropagation();
             save();
         }
     }
@@ -134,7 +143,7 @@ function NewNoteForm({ space, spaces, tags }: { space: number; spaces: NoteSpace
         <>
             <Head title="New note" />
             <main data-screen="new-note" className={notesMain}>
-                <div className={notesColumn} data-editing="" onKeyDown={onKeyDown}>
+                <div className={notesColumn} data-editing="" onKeyDownCapture={onKeyDown}>
                     <div className={stickyEditHeader}>
                         <Button onClick={cancel} className={headerText}>
                             Cancel
@@ -159,6 +168,7 @@ function NewNoteForm({ space, spaces, tags }: { space: number; spaces: NoteSpace
                             autoFocus
                         />
                         <TagEditor
+                            ref={tagEditor}
                             tags={form.data.tags}
                             onChange={(next) => {
                                 form.setData('tags', next);

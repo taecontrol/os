@@ -1,9 +1,10 @@
-import { Node, type Editor, type JSONContent } from '@tiptap/core';
+import { Node, type Editor, type JSONContent, type MarkdownToken } from '@tiptap/core';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Placeholder } from '@tiptap/extensions';
 import { Markdown } from '@tiptap/markdown';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import { Button } from '@ui-sdk/react/button';
 import { Input } from '@ui-sdk/react/input';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@ui-sdk/react/popover';
@@ -54,6 +55,20 @@ const KeptBlock = Node.create({
     renderMarkdown: (node) => String(node.attrs?.raw ?? ''),
 });
 
+function imageMarkdown(token: MarkdownToken) {
+    const raw = String(token.raw ?? '');
+    if (/^!\[[^\]]*\]\(/.test(raw)) return raw;
+    const href = typeof token.href === 'string' ? token.href : '';
+    if (href === '') return raw;
+    const alt = String(token.text ?? '').replace(/\]/g, '\\]');
+    const destination = /[\s()]/.test(href) ? `<${href}>` : href;
+    const title =
+        typeof token.title === 'string' && token.title !== ''
+            ? ` "${token.title.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+            : '';
+    return `![${alt}](${destination}${title})`;
+}
+
 const KeptInline = Node.create({
     name: 'keptInline',
     group: 'inline',
@@ -67,13 +82,57 @@ const KeptInline = Node.create({
         return ['span', { 'data-kept': '', contenteditable: 'false' }, String(node.attrs.raw)];
     },
     markdownTokenName: 'image',
-    parseMarkdown: (token) => ({ type: 'keptInline', attrs: { raw: String(token.raw ?? '') } }),
+    parseMarkdown: (token) => ({ type: 'keptInline', attrs: { raw: imageMarkdown(token) } }),
     renderMarkdown: (node) => String(node.attrs?.raw ?? ''),
+});
+
+const NoteKit = StarterKit.extend({
+    addExtensions() {
+        const parent = this.parent?.() ?? [];
+        return parent.map((extension) => {
+            if (extension.name === 'paragraph') {
+                return extension.extend({
+                    parseMarkdown(token, helpers) {
+                        const tokens = token.tokens ?? [];
+                        const content = helpers.parseInline(tokens);
+                        const first = tokens[0];
+                        const firstContent = content[0];
+                        const emptyMarker =
+                            tokens.length === 1 &&
+                            first?.type === 'text' &&
+                            (first.raw === '&nbsp;' ||
+                                first.text === '&nbsp;' ||
+                                first.raw === '\u00A0' ||
+                                first.text === '\u00A0') &&
+                            content.length === 1 &&
+                            firstContent?.type === 'text' &&
+                            (firstContent.text === '&nbsp;' || firstContent.text === '\u00A0');
+                        if (emptyMarker) return helpers.createNode('paragraph', undefined, []);
+                        return helpers.createNode('paragraph', undefined, content);
+                    },
+                });
+            }
+            if (extension.name === 'codeBlock') {
+                return extension.extend({
+                    renderMarkdown(node) {
+                        const language = typeof node.attrs?.language === 'string' ? node.attrs.language : '';
+                        const text = (node.content ?? [])
+                            .map((child) => (typeof child.text === 'string' ? child.text : ''))
+                            .join('');
+                        const longest = (text.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
+                        const fence = '`'.repeat(Math.max(3, longest + 1));
+                        return text === '' ? `${fence}${language}\n${fence}` : `${fence}${language}\n${text}\n${fence}`;
+                    },
+                });
+            }
+            return extension;
+        });
+    },
 });
 
 function extensions(placeholder: string) {
     return [
-        StarterKit.configure({
+        NoteKit.configure({
             heading: { levels: [1, 2, 3, 4, 5, 6] },
             underline: false,
             link: {
@@ -112,11 +171,13 @@ export function markdownOf(editor: Editor) {
         serializer.encodeTextForMarkdown = escaping;
     }
     try {
-        if (editor.schema.nodeFromJSON(serializer.parse(plain)).eq(editor.state.doc)) return plain;
+        if (editor.schema.nodeFromJSON(serializer.parse(plain)).eq(editor.state.doc)) {
+            return plain.replace(/\n+$/, '');
+        }
     } catch {
-        return serializer.serialize(json);
+        return serializer.serialize(json).replace(/\n+$/, '');
     }
-    return serializer.serialize(json);
+    return serializer.serialize(json).replace(/\n+$/, '');
 }
 
 type BlockStyle = 'paragraph' | 'h1' | 'h2' | 'h3' | 'code';
@@ -221,7 +282,7 @@ function FormattingBar({ editor }: { editor: Editor }) {
     }
 
     return (
-        <div className="sticky top-[calc(var(--safe-top)+44px)] z-10 -mx-1 bg-neutral-50 py-1 dark:bg-neutral-950">
+        <div className="sticky top-[calc(var(--safe-top)+44px)] z-10 bg-neutral-50 py-1 dark:bg-neutral-950">
             <Toolbar
                 aria-label="Formatting"
                 className="flex items-center gap-0.5 overflow-x-auto rounded-[10px] bg-white p-1 ring-1 ring-black/[0.07] [scrollbar-width:none] dark:bg-neutral-900 dark:ring-white/[0.08]"
@@ -428,20 +489,20 @@ function LinkTool({ editor, active }: { editor: Editor; active: boolean }) {
                     )}
                     <div className="mt-3 flex justify-end gap-2">
                         {active ? (
-                            <button
+                            <Button
                                 type="button"
                                 onClick={remove}
                                 className={`h-9 rounded-lg px-3 text-[15px] font-semibold hover:bg-neutral-100 dark:hover:bg-neutral-800 ${focusRing}`}
                             >
                                 Remove
-                            </button>
+                            </Button>
                         ) : null}
-                        <button
+                        <Button
                             type="submit"
                             className={`h-9 rounded-lg bg-neutral-900 px-3 text-[15px] font-semibold text-white hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-900 ${focusRing}`}
                         >
                             {active ? 'Update' : 'Add link'}
-                        </button>
+                        </Button>
                     </div>
                 </form>
             </PopoverContent>

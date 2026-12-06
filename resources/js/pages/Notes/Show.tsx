@@ -2,6 +2,7 @@ import { Head, router, useForm, useRemember } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { xsrfToken } from '../../components/csrf';
 import { SafeMarkdown } from '../../components/markdown';
 import {
     FieldError,
@@ -14,21 +15,33 @@ import {
     preloadNoteEditor,
     stickyEditHeader,
     type NoteBodyHandle,
+    type TagEditorHandle,
 } from '../../components/note-form';
 import {
     armNotesListScroll,
     authorName,
     bylineTime,
     clearPendingNotesOrigin,
+    consumeNotesListStale,
+    markNotesListStale,
     notesColumn,
     notesHref,
     notesMain,
     peekNotesOrigin,
+    type NoteSpace,
     type NotesOrigin,
     type ShownNote,
 } from '../../components/notes';
 import { ConfirmAlert } from '../../components/overlays';
-import { BackButton, ChevronLeftIcon, Notice, ScreenLink, focusRing, muted } from '../../components/ui';
+import {
+    BackButton,
+    ChevronDownIcon,
+    ChevronLeftIcon,
+    Notice,
+    ScreenLink,
+    focusRing,
+    muted,
+} from '../../components/ui';
 
 interface Props {
     account: number;
@@ -85,12 +98,16 @@ function NoteScreen({ note, tags, paused, checkedAt }: Props) {
                 setDeleteProblem(errors.expected_version ?? 'Couldn’t delete this note. Try again.'),
             onHttpException: (response: { status: number }) => {
                 if (response.status === 401 || response.status === 419) return true;
+                if (response.status === 404) {
+                    markNotesListStale();
+                    router.flushAll();
+                    router.visit('/notes', { replace: true });
+                    return false;
+                }
                 setDeleteProblem(
                     response.status === 409
                         ? 'Notes was paused on this OS, so nothing was deleted.'
-                        : response.status === 404
-                          ? 'This note was already deleted.'
-                          : 'Couldn’t delete this note. Try again.',
+                        : 'Couldn’t delete this note. Try again.',
                 );
                 return false;
             },
@@ -257,6 +274,10 @@ function BackToNotes({ noteId }: { noteId: number }) {
                     return;
                 }
                 event.preventDefault();
+                if (consumeNotesListStale()) {
+                    router.visit(origin.href);
+                    return;
+                }
                 armNotesListScroll(origin);
                 window.history.back();
             }}
@@ -266,6 +287,12 @@ function BackToNotes({ noteId }: { noteId: number }) {
             Notes
         </Button>
     );
+}
+
+function sameTags(left: string[], right: string[]) {
+    const a = [...left].sort();
+    const b = [...right].sort();
+    return a.length === b.length && a.every((tag, index) => tag === b[index]);
 }
 
 function NoteEditing({
@@ -283,8 +310,13 @@ function NoteEditing({
     const [base, setBase] = useState(note.version);
     const [bodyTouched, setBodyTouched] = useState(false);
     const [problem, setProblem] = useState<Problem | null>(null);
+    const [copyProblem, setCopyProblem] = useState<'paused' | 'failed' | null>(null);
+    const [copying, setCopying] = useState(false);
+    const [survivingSpaces, setSurvivingSpaces] = useState<NoteSpace[] | null>(null);
     const [discarding, setDiscarding] = useState(false);
     const body = useRef<NoteBodyHandle | null>(null);
+    const tagEditor = useRef<TagEditorHandle | null>(null);
+    const copyKey = useRef(crypto.randomUUID());
     const form = useForm({
         title: note.title,
         tags: note.tags,
@@ -299,25 +331,76 @@ function NoteEditing({
         return bodyTouched && body.current !== null ? body.current.markdown() : startBody;
     }
 
+    useEffect(() => {
+        if (
+            conflict &&
+            note.editedBy.kind === 'you' &&
+            note.title === form.data.title.trim() &&
+            note.body === draftBody() &&
+            sameTags(note.tags, form.data.tags)
+        ) {
+            markNotesListStale();
+            router.flushAll();
+            onClose();
+        }
+    }, [conflict, note.version]);
+
+    async function loadSurvivingSpaces() {
+        try {
+            const response = await fetch('/notes/new', {
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+            });
+            if (!response.ok) return;
+            const payload = (await response.json()) as { spaces?: NoteSpace[] };
+            const listed = Array.isArray(payload.spaces) ? payload.spaces : [];
+            setSurvivingSpaces(listed);
+            if (!listed.some((item) => item.id === form.data.space)) {
+                form.setData('space', listed[0]?.id ?? 0);
+            }
+        } catch {
+            return;
+        }
+    }
+
     function failed(response: { status: number }) {
         if (response.status === 401 || response.status === 419) return true;
-        setProblem(response.status === 409 ? 'paused' : response.status === 404 ? 'gone' : 'failed');
+        if (response.status === 404) {
+            setProblem('gone');
+            setCopyProblem(null);
+            void loadSurvivingSpaces();
+            return false;
+        }
+        setProblem(response.status === 409 ? 'paused' : 'failed');
         return false;
     }
 
     function save(version: number) {
-        if (form.processing) return;
+        if (form.processing || copying) return;
+        const committed = tagEditor.current?.commit();
+        if (committed && !committed.ok) return;
+        const nextTags = committed ? committed.tags : form.data.tags;
         setProblem(null);
-        form.transform((data) => ({
-            title: data.title,
-            tags: data.tags,
-            body: draftBody(),
-            expected_version: version,
-        }));
+        setCopyProblem(null);
+        form.transform((data) => {
+            const payload: Record<string, unknown> = {
+                title: data.title,
+                tags: nextTags,
+                expected_version: version,
+            };
+            if (bodyTouched) payload.body = draftBody();
+            return payload;
+        });
         form.patch(`/notes/${note.id}`, {
             preserveScroll: true,
             preserveState: 'errors',
-            onSuccess: () => router.flushAll(),
+            onSuccess: () => {
+                markNotesListStale();
+                router.flushAll();
+            },
             onHttpException: failed,
             onNetworkError: () => {
                 setProblem('failed');
@@ -326,27 +409,64 @@ function NoteEditing({
         });
     }
 
-    function saveAsNew() {
-        if (form.processing) return;
-        setProblem(null);
-        form.transform((data) => ({
-            space: data.space,
-            title: data.title,
-            tags: data.tags,
-            body: draftBody(),
-        }));
-        form.post('/notes', {
-            onSuccess: () => router.flushAll(),
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
-                setProblem(response.status === 409 ? 'paused' : 'failed');
-                return false;
-            },
-            onNetworkError: () => {
-                setProblem('failed');
-                return false;
-            },
-        });
+    async function saveAsNew() {
+        if (form.processing || copying) return;
+        const committed = tagEditor.current?.commit();
+        if (committed && !committed.ok) return;
+        const nextTags = committed ? committed.tags : form.data.tags;
+        setCopyProblem(null);
+        form.clearErrors();
+        setCopying(true);
+        try {
+            const response = await fetch('/notes', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'X-XSRF-TOKEN': xsrfToken(),
+                },
+                body: JSON.stringify({
+                    space: form.data.space,
+                    title: form.data.title,
+                    tags: nextTags,
+                    body: draftBody(),
+                    submission_key: copyKey.current,
+                }),
+            });
+            if (response.status === 401 || response.status === 419) {
+                router.reload();
+                return;
+            }
+            if (response.status === 409) {
+                setCopyProblem('paused');
+                return;
+            }
+            if (response.status === 422) {
+                const payload = (await response.json()) as { errors?: Record<string, string[] | string> };
+                for (const [field, value] of Object.entries(payload.errors ?? {})) {
+                    const message = Array.isArray(value) ? value[0] : value;
+                    if (message && (field === 'title' || field === 'body' || field === 'tags' || field === 'space')) {
+                        form.setError(field, message);
+                    }
+                }
+                if (payload.errors?.space !== undefined) void loadSurvivingSpaces();
+                return;
+            }
+            if (!response.ok) {
+                setCopyProblem('failed');
+                return;
+            }
+            const created = (await response.json()) as { id: number };
+            markNotesListStale();
+            router.flushAll();
+            router.visit(`/notes/${created.id}`);
+        } catch {
+            setCopyProblem('failed');
+        } finally {
+            setCopying(false);
+        }
     }
 
     function cancel() {
@@ -357,21 +477,29 @@ function NoteEditing({
     function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
         if ((event.metaKey || event.ctrlKey) && (event.key === 'Enter' || event.key.toLowerCase() === 's')) {
             event.preventDefault();
-            save(base);
+            event.stopPropagation();
+            if (problem === 'gone') void saveAsNew();
+            else save(base);
         }
     }
 
     const theirName = authorName(note.editedBy);
     const who = theirName === 'you' ? 'You' : theirName;
+    const chosenSpace = survivingSpaces?.find((item) => item.id === form.data.space) ?? null;
+    const noSurvivingSpaces = problem === 'gone' && survivingSpaces !== null && survivingSpaces.length === 0;
 
     return (
-        <div data-editing="" onKeyDown={onKeyDown}>
+        <div data-editing="" onKeyDownCapture={onKeyDown}>
             <div className={stickyEditHeader}>
                 <Button onClick={cancel} className={headerText}>
                     Cancel
                 </Button>
-                <Button onClick={() => save(base)} disabled={form.processing} className={headerStrong}>
-                    {form.processing ? 'Saving…' : 'Save'}
+                <Button
+                    onClick={() => (problem === 'gone' ? void saveAsNew() : save(base))}
+                    disabled={form.processing || copying || noSurvivingSpaces}
+                    className={headerStrong}
+                >
+                    {form.processing || copying ? 'Saving…' : 'Save'}
                 </Button>
             </div>
             {conflict ? (
@@ -390,6 +518,15 @@ function NoteEditing({
                             </summary>
                             <div className="mt-2 rounded-lg bg-white p-3 text-neutral-900 ring-1 ring-black/[0.07] dark:bg-neutral-900 dark:text-neutral-100 dark:ring-white/[0.08]">
                                 <p className="text-[16px] font-semibold [overflow-wrap:anywhere]">{note.title}</p>
+                                {note.tags.length > 0 ? (
+                                    <p className={`mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-[13px] ${muted}`}>
+                                        {note.tags.map((tag) => (
+                                            <span key={tag} className="[overflow-wrap:anywhere]">
+                                                #{tag}
+                                            </span>
+                                        ))}
+                                    </p>
+                                ) : null}
                                 {note.body.trim() !== '' ? (
                                     <div className="mt-2">
                                         <SafeMarkdown content={note.body} />
@@ -421,14 +558,24 @@ function NoteEditing({
             {problem !== null ? (
                 <div className="mt-2 mb-4 space-y-2">
                     <Notice announce>{savingProblems[problem]}</Notice>
+                    {copyProblem !== null ? <Notice announce>{savingProblems[copyProblem]}</Notice> : null}
                     {problem === 'gone' ? (
-                        <Button
-                            onClick={saveAsNew}
-                            disabled={form.processing}
-                            className={`h-9 rounded-lg bg-neutral-900 px-3 text-[15px] font-semibold text-white hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-900 ${focusRing}`}
-                        >
-                            Save as a new note
-                        </Button>
+                        noSurvivingSpaces ? (
+                            <Button
+                                render={<ScreenLink href="/spaces" screen="Spaces" change="enter" />}
+                                className={`inline-flex h-9 items-center rounded-lg bg-neutral-900 px-3 text-[15px] font-semibold text-white hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-900 ${focusRing}`}
+                            >
+                                Create a Space first
+                            </Button>
+                        ) : (
+                            <Button
+                                onClick={() => void saveAsNew()}
+                                disabled={form.processing || copying}
+                                className={`h-9 rounded-lg bg-neutral-900 px-3 text-[15px] font-semibold text-white hover:bg-neutral-800 dark:bg-neutral-100 dark:text-neutral-900 ${focusRing}`}
+                            >
+                                {copying ? 'Saving…' : 'Save as a new note'}
+                            </Button>
+                        )
                     ) : null}
                 </div>
             ) : null}
@@ -443,6 +590,7 @@ function NoteEditing({
                     autoFocus
                 />
                 <TagEditor
+                    ref={tagEditor}
                     tags={form.data.tags}
                     onChange={(next) => {
                         form.setData('tags', next);
@@ -451,9 +599,42 @@ function NoteEditing({
                     suggestions={suggestions}
                     error={errors.tags}
                     leading={
-                        <span className="mr-1.5 font-medium text-neutral-700 [overflow-wrap:anywhere] dark:text-neutral-300">
-                            {note.space.name}
-                        </span>
+                        problem === 'gone' && survivingSpaces !== null && survivingSpaces.length > 0 ? (
+                            <Menu
+                                onAction={(value) => {
+                                    form.setData('space', Number(value));
+                                    form.clearErrors('space');
+                                }}
+                            >
+                                <MenuTrigger
+                                    aria-label={`Space: ${chosenSpace?.name ?? 'Choose a Space'}`}
+                                    className={`mr-1.5 flex h-7 max-w-[60vw] items-center gap-1 rounded-md bg-white pr-1.5 pl-2.5 font-medium text-neutral-800 ring-1 ring-black/[0.09] select-none hover:bg-neutral-50 dark:bg-neutral-900 dark:text-neutral-200 dark:ring-white/[0.1] dark:hover:bg-neutral-800 ${focusRing}`}
+                                >
+                                    <span className="truncate">{chosenSpace?.name ?? 'Choose a Space'}</span>
+                                    <ChevronDownIcon />
+                                </MenuTrigger>
+                                <MenuContent
+                                    align="start"
+                                    sideOffset={6}
+                                    collisionPadding={16}
+                                    className="z-50 max-h-[min(360px,var(--available-height))] max-w-[min(320px,calc(100vw-32px))] min-w-[200px] overflow-y-auto rounded-[12px] bg-white p-1.5 shadow-[0_8px_30px_rgb(0_0_0/0.14)] ring-1 ring-black/[0.07] outline-none dark:bg-neutral-900 dark:ring-white/[0.1]"
+                                >
+                                    {survivingSpaces.map((listed) => (
+                                        <MenuItem
+                                            key={listed.id}
+                                            value={String(listed.id)}
+                                            className="flex min-h-10 cursor-default items-center rounded-lg px-3 py-2 text-[15px] leading-[20px] text-neutral-900 [overflow-wrap:anywhere] outline-none select-none data-highlighted:bg-neutral-100 dark:text-neutral-100 dark:data-highlighted:bg-neutral-800"
+                                        >
+                                            {listed.name}
+                                        </MenuItem>
+                                    ))}
+                                </MenuContent>
+                            </Menu>
+                        ) : (
+                            <span className="mr-1.5 font-medium text-neutral-700 [overflow-wrap:anywhere] dark:text-neutral-300">
+                                {note.space.name}
+                            </span>
+                        )
                     }
                 />
                 {errors.space !== undefined ? <FieldError>{errors.space}</FieldError> : null}

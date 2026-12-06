@@ -1,4 +1,5 @@
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::middleware::{ConvertEmptyStringsToNull, TrimStrings};
 use laravel::validation::PasswordRule;
 use laravel::{Application, inertia};
 
@@ -42,6 +43,8 @@ pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
             errors.dont_flash(["endpoint", "p256dh", "auth"]);
         })
         .with_middleware(|middleware, _| {
+            middleware.replace(TrimStrings::except(["body"]));
+            middleware.replace(ConvertEmptyStringsToNull::except(["body", "title"]));
             middleware.append(guard_mcp_origin);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));

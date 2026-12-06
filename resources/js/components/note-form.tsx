@@ -1,13 +1,17 @@
 import { Button } from '@ui-sdk/react/button';
 import { Input } from '@ui-sdk/react/input';
 import { Textarea } from '@ui-sdk/react/textarea';
-import { Suspense, lazy, useId, useState, type ReactNode, type Ref } from 'react';
+import { Suspense, lazy, useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import { SafeMarkdown } from './markdown';
 import { focusRing, muted } from './ui';
 
 export interface NoteBodyHandle {
     markdown: () => string;
     focus: () => void;
+}
+
+export interface TagEditorHandle {
+    commit: () => { ok: boolean; tags: string[] };
 }
 
 const loadEditor = () => import('./note-editor');
@@ -34,7 +38,7 @@ export function tagProblem(tag: string, tags: string[]) {
 
 export const editHeader = 'flex h-11 items-center justify-between gap-3';
 
-export const stickyEditHeader = `${editHeader} sticky top-0 z-20 -mx-4 box-content bg-neutral-50 px-4 mt-[calc(var(--safe-top)*-1)] pt-[var(--safe-top)] dark:bg-neutral-950`;
+export const stickyEditHeader = `${editHeader} sticky top-0 z-20 -mx-[16px] box-content bg-neutral-50 px-[16px] mt-[calc(var(--safe-top)*-1)] pt-[var(--safe-top)] dark:bg-neutral-950`;
 
 const headerButton = `-mx-2 flex h-11 items-center rounded-lg px-2 text-[17px] disabled:opacity-50 ${focusRing}`;
 
@@ -91,19 +95,22 @@ export function TagEditor({
     suggestions,
     error,
     leading,
+    ref,
 }: {
     tags: string[];
     onChange: (tags: string[]) => void;
     suggestions: string[];
     error?: string;
     leading?: ReactNode;
+    ref?: Ref<TagEditorHandle>;
 }) {
     const [pending, setPending] = useState('');
     const [problem, setProblem] = useState<string | null>(null);
+    const inputBox = useRef<HTMLLabelElement | null>(null);
     const listId = useId();
     const problemId = useId();
 
-    function add(raw: string) {
+    function apply(raw: string): { ok: boolean; tags: string[] } {
         const candidates = raw
             .split(/[\s,]+/)
             .map(tagFrom)
@@ -114,14 +121,35 @@ export function TagEditor({
             if (found !== null) {
                 setProblem(found);
                 onChange(next);
-                return false;
+                return { ok: false, tags: next };
             }
             next = [...next, tag];
         }
         setProblem(null);
         onChange(next);
-        return true;
+        return { ok: true, tags: next };
     }
+
+    function add(raw: string) {
+        return apply(raw).ok;
+    }
+
+    useImperativeHandle(
+        ref,
+        () => ({
+            commit: () => {
+                if (pending.trim() === '') return { ok: true, tags };
+                const result = apply(pending);
+                if (result.ok) {
+                    setPending('');
+                } else {
+                    inputBox.current?.querySelector('input')?.focus();
+                }
+                return result;
+            },
+        }),
+        [pending, tags],
+    );
 
     function remove(tag: string) {
         setProblem(null);
@@ -162,7 +190,10 @@ export function TagEditor({
                     </span>
                 ))}
                 {tags.length < tagsMax ? (
-                    <label className="flex h-7 items-center rounded-md px-2 text-neutral-400 ring-1 ring-black/[0.09] focus-within:ring-2 focus-within:ring-neutral-900 dark:text-neutral-500 dark:ring-white/[0.12] dark:focus-within:ring-neutral-100">
+                    <label
+                        ref={inputBox}
+                        className="flex h-7 items-center rounded-md px-2 text-neutral-400 ring-1 ring-black/[0.09] focus-within:ring-2 focus-within:ring-neutral-900 dark:text-neutral-500 dark:ring-white/[0.12] dark:focus-within:ring-neutral-100"
+                    >
                         #
                         <Input
                             value={pending}

@@ -184,9 +184,21 @@ export interface NotesOrigin {
 
 let pendingOrigin: { noteId: number; origin: NotesOrigin } | null = null;
 let stopScrollRestore: (() => void) | null = null;
+let listStale = false;
+
+export function markNotesListStale() {
+    listStale = true;
+}
+
+export function consumeNotesListStale() {
+    const stale = listStale;
+    listStale = false;
+    return stale;
+}
 
 export function rememberNotesList(noteId: number) {
     if (typeof window === 'undefined') return;
+    listStale = false;
     pendingOrigin = {
         noteId,
         origin: {
@@ -212,6 +224,13 @@ export function armNotesListScroll(origin: NotesOrigin) {
         if (stopScrollRestore === stop) stopScrollRestore = null;
         const current = `${window.location.pathname}${window.location.search}`;
         if (current === origin.href && event.detail.page.component === 'Notes/Index') {
+            if (consumeNotesListStale()) {
+                router.reload({
+                    only: ['notes', 'nextCursor', 'total', 'spaces', 'tags', 'paused', 'checkedAt'],
+                    preserveUrl: true,
+                });
+                return;
+            }
             window.requestAnimationFrame(() => window.scrollTo(0, origin.scrollY));
         }
     });

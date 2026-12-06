@@ -864,3 +864,198 @@ void test('deleting a note asks first and then removes it for good', async () =>
     await shot(page, 'notes-1280-after-delete');
     await context.close();
 });
+
+void test('editing preserves standalone images, reference images, and nested code fences', async () => {
+    const complexId = installation.seedNote(email, {
+        spaceId: personalId,
+        title: 'Complex markdown note',
+        body: [
+            'Summary line.',
+            '',
+            '![Architecture](https://example.org/arch.png)',
+            '',
+            '![Diagram][diagram]',
+            '',
+            '````markdown',
+            '```rust',
+            'fn main() {}',
+            '```',
+            '````',
+            '',
+            '[diagram]: https://example.org/diagram.svg "Section A"',
+        ].join('\n'),
+        tags: ['markdown'],
+    });
+    const { context, page } = await signIn(phone);
+    await page.goto(`/notes/${complexId}`);
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+
+    await typeAtEndOf(page, 'Summary line.', ' Updated.');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('button', { name: 'Edit' }).waitFor();
+
+    const saved = installation.note(complexId);
+    assert.ok(saved, 'note still exists');
+    assert.match(saved.body, /Summary line\. Updated\./);
+    assert.match(saved.body, /!\[Architecture\]\(https:\/\/example\.org\/arch\.png\)/);
+    assert.match(saved.body, /!\[Diagram\]\(https:\/\/example\.org\/diagram\.svg "Section A"\)/);
+    assert.match(saved.body, /````markdown\n```rust\nfn main\(\) \{\}\n```\n````/);
+    await context.close();
+});
+
+void test('retried creates stay idempotent and saving commits or blocks pending tags', async () => {
+    const { context, page } = await signIn(phone);
+    await page.goto('/notes/new');
+    await bodyEditor(page).waitFor();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Idempotent draft');
+    await page.getByLabel('Add tag').fill('pending');
+
+    let droppedOnce = false;
+    await page.route('**/notes', async (route) => {
+        if (route.request().method() === 'POST' && !droppedOnce) {
+            droppedOnce = true;
+            await route.fetch();
+            await route.fulfill({ status: 504, contentType: 'text/plain', body: 'Gateway Timeout' });
+            return;
+        }
+        await route.continue();
+    });
+
+    await page.keyboard.press('Control+s');
+    await page
+        .getByText('Couldn’t save the note. Check your connection and try again. Your draft is still here.')
+        .waitFor();
+    await page.unroute('**/notes');
+
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.waitForSelector('main[data-screen=note]');
+    const createdId = Number(new URL(page.url()).pathname.split('/').pop());
+    assert.deepEqual(installation.note(createdId)?.tags, ['pending']);
+
+    await page.goto('/notes?query=Idempotent');
+    await page.waitForFunction(() => document.querySelectorAll('a[data-note]').length === 1);
+    assert.deepEqual(await rowTitles(page), ['Idempotent draft']);
+
+    await page.goto(`/notes/${createdId}`);
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+    await page.getByLabel('Add tag').fill('hola!');
+    await page.keyboard.press('Control+s');
+    await page.getByText('Use up to 32 letters, digits, hyphens, or underscores, with no spaces.').waitFor();
+    await page.locator('[data-editing]').waitFor();
+    assert.deepEqual(installation.note(createdId)?.tags, ['pending']);
+    await context.close();
+});
+
+void test('conflict shows changed tags, back refreshes stale list, deleted space recovers, and 404 delete exits', async () => {
+    const embargoId = installation.seedNote(email, {
+        spaceId: proyectosId,
+        title: 'Embargo plan',
+        body: 'Initial embargo details.',
+        tags: ['draft'],
+    });
+    const { context, page } = await signIn(phone);
+    await page.goto('/notes?query=Embargo');
+    await page.getByRole('link', { name: /Embargo plan/ }).click();
+    await page.waitForSelector('main[data-screen=note]');
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Embargo revised');
+
+    const agentTagEdit = await installation.callTool(agentToken, 'update_note', {
+        space: proyectosId,
+        id: embargoId,
+        expected_version: 1,
+        tags: ['draft', 'embargoed'],
+    });
+    assert.equal(agentTagEdit.structuredContent.outcome, 'updated');
+
+    await page.getByRole('button', { name: 'Save' }).click();
+    const conflictAlert = page.getByRole('alert').filter({ hasText: 'changed this note while you were editing it' });
+    await conflictAlert.waitFor();
+    await conflictAlert.getByText('See the saved version').click();
+    await conflictAlert.getByText('#embargoed').waitFor();
+
+    await page.getByRole('button', { name: 'Save my draft' }).click();
+    await page.getByRole('button', { name: 'Edit' }).waitFor();
+    await page.getByRole('link', { name: 'Notes' }).click();
+    await page.waitForSelector('main[data-screen=notes]');
+    await page.getByRole('link', { name: /Embargo revised/ }).waitFor();
+
+    const spacesTab = await context.newPage();
+    await spacesTab.goto('/spaces');
+    await spacesTab.getByRole('button', { name: 'New Space' }).click();
+    await spacesTab.getByLabel('Name').fill('Ephemeral');
+    await spacesTab.getByRole('button', { name: 'Create Space' }).click();
+    await spacesTab.getByRole('dialog').getByRole('heading', { name: 'Ephemeral' }).waitFor();
+
+    await page.goto('/notes/new');
+    await bodyEditor(page).waitFor();
+    await page.getByRole('button', { name: /^Space:/ }).click();
+    await page.getByRole('menuitem', { name: 'Ephemeral' }).click();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Saved before delete');
+    await bodyEditor(page).click();
+    await page.keyboard.type('Keep this text.');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.waitForSelector('main[data-screen=note]');
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+
+    await spacesTab.getByRole('dialog').getByRole('button', { name: 'Delete Space' }).click();
+    await spacesTab.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+    await spacesTab.getByRole('button', { name: /^Ephemeral/ }).waitFor({ state: 'detached' });
+    await spacesTab.close();
+
+    await page.getByRole('textbox', { name: 'Title' }).fill('');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByText('This note was deleted while you were editing it.').waitFor();
+    await page.getByRole('button', { name: 'Save as a new note' }).click();
+    await page.getByText('Give the note a non-blank title.').waitFor();
+    await page.getByRole('button', { name: 'Save as a new note' }).waitFor();
+
+    await page.getByRole('textbox', { name: 'Title' }).fill('Recovered from deleted space');
+    await page.getByRole('button', { name: 'Save as a new note' }).click();
+    await page.waitForSelector('main[data-screen=note]');
+    await page.getByRole('heading', { name: 'Recovered from deleted space', level: 1 }).waitFor();
+    await page.getByText('Keep this text.').waitFor();
+
+    const vanishedId = installation.seedNote(email, {
+        spaceId: proyectosId,
+        title: 'Vanished before delete',
+        body: 'Gone.',
+    });
+    await page.goto(`/notes/${vanishedId}`);
+    await page.getByRole('heading', { name: 'Vanished before delete', level: 1 }).waitFor();
+    const deleted = await installation.callTool(agentToken, 'delete_note', {
+        space: proyectosId,
+        id: vanishedId,
+        expected_version: 1,
+    });
+    assert.equal(deleted.structuredContent.outcome, 'deleted');
+    await page.getByRole('button', { name: 'More' }).click();
+    await page.getByRole('menuitem', { name: 'Delete note' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+    await page.waitForSelector('main[data-screen=notes]');
+    assert.match(page.url(), /\/notes$/);
+    await context.close();
+});
+
+void test('new note and edit mode stay free of horizontal overflow at 32px root font size', async () => {
+    const { context, page } = await signIn(phone);
+    await page.goto('/notes/new');
+    await bodyEditor(page).waitFor();
+    await page.evaluate(() => {
+        document.documentElement.style.fontSize = '32px';
+    });
+    await assertNoHorizontalOverflow(page);
+
+    await page.goto(`/notes/${cafeId}`);
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+    await page.evaluate(() => {
+        document.documentElement.style.fontSize = '32px';
+    });
+    await assertNoHorizontalOverflow(page);
+    await context.close();
+});
