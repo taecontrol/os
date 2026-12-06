@@ -420,3 +420,45 @@ void test('a connection sheet shows that connection’s own latest entries from 
 
     await context.close();
 });
+
+void test('keyboard focus stays on Done in the connection sheet when a revocation answers after its alert closes', async () => {
+    const email = 'revoke-focus@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Iris Vega', {
+        width: 1280,
+        height: 800,
+    });
+    const codex = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
+    await page.route(`**/connections/${codex}/revocation`, async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await route.continue();
+    });
+    const focused = () =>
+        page.evaluate(() => ({
+            text: document.activeElement === document.body ? '<body>' : document.activeElement?.textContent?.trim(),
+            inSheet: Boolean(document.activeElement?.closest('[role=dialog]')),
+        }));
+
+    await page.goto(`/connections/${codex}`);
+    const sheet = page.getByRole('dialog', { name: 'Codex CLI' });
+    const alert = page.getByRole('alertdialog');
+    const revokeConnection = sheet.getByRole('button', { name: 'Revoke connection' });
+
+    await revokeConnection.focus();
+    await page.keyboard.press('Enter');
+    await alert.getByRole('button', { name: 'Cancel' }).focus();
+    await page.keyboard.press('Enter');
+    await alert.waitFor({ state: 'hidden' });
+    assert.deepEqual(await focused(), { text: 'Revoke connection', inSheet: true });
+
+    await page.keyboard.press('Enter');
+    await alert.getByRole('button', { name: 'Revoke' }).focus();
+    const answered = page.waitForResponse(`**/connections/${codex}/revocation`);
+    await page.keyboard.press('Enter');
+    await alert.waitFor({ state: 'hidden' });
+    await answered;
+    await revokeConnection.waitFor({ state: 'detached' });
+    await sheet.getByText('This connection can’t be used again.', { exact: false }).waitFor();
+    assert.deepEqual(await focused(), { text: 'Done', inSheet: true });
+
+    await context.close();
+});

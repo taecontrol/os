@@ -356,18 +356,21 @@ function RevokeAlert({
     onOpenChange,
     onRevoke,
     onClosed,
+    finalFocus,
 }: {
     connection: Connection;
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onRevoke: () => void;
     onClosed: () => void;
+    finalFocus: () => HTMLElement | null;
 }) {
     return (
         <ConfirmAlert
             open={open}
             onOpenChange={onOpenChange}
             onClosed={onClosed}
+            finalFocus={finalFocus}
             title={`Revoke “${connection.name}”?`}
             description={`${connection.client}’s next request to OS will fail. To use it again, connect again from ${connection.client}.`}
             confirmLabel="Revoke"
@@ -389,6 +392,7 @@ function Detail({
 }) {
     const [asking, setAsking] = useState(false);
     const done = useRef<HTMLButtonElement>(null);
+    const revokeConfirmed = useRef(false);
     const now = new Date();
     const ended = isEnded(connection);
     const connected = new Date(connection.connectedAt);
@@ -508,7 +512,10 @@ function Detail({
                     </p>
                 ) : (
                     <Button
-                        onClick={() => setAsking(true)}
+                        onClick={() => {
+                            revokeConfirmed.current = false;
+                            setAsking(true);
+                        }}
                         className={`h-11 w-full rounded-[10px] bg-white text-[16px] font-medium text-danger ring-1 ring-black/[0.07] transition-colors duration-150 hover:bg-neutral-50 active:bg-neutral-100 dark:bg-neutral-950/60 dark:text-danger-dark dark:ring-white/[0.07] dark:hover:bg-neutral-950 ${focusRing}`}
                     >
                         Revoke connection
@@ -522,12 +529,12 @@ function Detail({
                 connection={connection}
                 open={asking && !ended}
                 onOpenChange={setAsking}
-                onRevoke={onRevoke}
-                onClosed={() => {
-                    if (!done.current?.ownerDocument.activeElement?.closest('[data-slot=dialog-content]'))
-                        done.current?.focus();
-                    done.current?.scrollIntoView({ block: 'nearest' });
+                onRevoke={() => {
+                    revokeConfirmed.current = true;
+                    onRevoke();
                 }}
+                finalFocus={() => (revokeConfirmed.current ? done.current : null)}
+                onClosed={() => done.current?.scrollIntoView({ block: 'nearest' })}
             />
         </div>
     );
