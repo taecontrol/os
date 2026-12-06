@@ -9,6 +9,7 @@ import {
     dayGroup,
     notesColumn,
     notesMain,
+    rememberNotesList,
     rowTime,
     searchTerms,
     type DayGroup,
@@ -68,26 +69,42 @@ export default function NotesIndex(props: Props) {
 }
 
 function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, checkedAt }: Props) {
-    const [query, setQuery] = useState(filters.query);
+    const [draft, setDraft] = useState<NoteFilters>(filters);
     const [loadingMore, setLoadingMore] = useState(false);
     const [loadMoreFailed, setLoadMoreFailed] = useState(false);
+    const draftRef = useRef<NoteFilters>(filters);
     const pending = useRef<number | null>(null);
+    const searchBox = useRef<HTMLDivElement | null>(null);
     const now = new Date(checkedAt);
     const terms = searchTerms(filters.query);
 
-    useEffect(
-        () => () => {
-            if (pending.current !== null) window.clearTimeout(pending.current);
-        },
-        [],
-    );
+    useEffect(() => {
+        if (pending.current !== null) return;
+        draftRef.current = filters;
+        setDraft(filters);
+    }, [filters.query, filters.space, filters.tag]);
+
+    useEffect(() => {
+        function cancelPending() {
+            if (pending.current === null) return;
+            window.clearTimeout(pending.current);
+            pending.current = null;
+        }
+        window.addEventListener('popstate', cancelPending);
+        return () => {
+            window.removeEventListener('popstate', cancelPending);
+            cancelPending();
+        };
+    }, []);
 
     function search(next: string) {
-        setQuery(next);
+        const updated = { ...draftRef.current, query: next };
+        draftRef.current = updated;
+        setDraft(updated);
         if (pending.current !== null) window.clearTimeout(pending.current);
         pending.current = window.setTimeout(() => {
             pending.current = null;
-            show({ ...filters, query: next });
+            show(draftRef.current);
         }, searchDelay);
     }
 
@@ -96,26 +113,33 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
             window.clearTimeout(pending.current);
             pending.current = null;
         }
-        show({ ...filters, query, ...change });
+        const updated = { ...draftRef.current, ...change };
+        draftRef.current = updated;
+        setDraft(updated);
+        show(updated);
     }
 
     function clearAll() {
-        setQuery('');
         choose({ query: '', space: null, tag: null });
+        searchBox.current?.querySelector('input')?.focus();
     }
 
     function loadMore() {
         if (nextCursor === null || loadingMore) return;
         setLoadingMore(true);
         setLoadMoreFailed(false);
+        let succeeded = false;
         router.get(
             '/notes',
             { ...parameters(filters), cursor: nextCursor },
             {
-                only: ['notes', 'nextCursor'],
+                only: ['notes', 'nextCursor', 'spaces', 'tags', 'filters', 'paused', 'checkedAt'],
                 preserveState: true,
                 preserveScroll: true,
                 preserveUrl: true,
+                onSuccess: () => {
+                    succeeded = true;
+                },
                 onHttpException: (response: { status: number }) => {
                     if (response.status === 401 || response.status === 419) return true;
                     setLoadMoreFailed(true);
@@ -125,7 +149,16 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                     setLoadMoreFailed(true);
                     return false;
                 },
-                onFinish: () => setLoadingMore(false),
+                onFinish: () => {
+                    setLoadingMore(false);
+                    if (succeeded) {
+                        router.replace({
+                            url: `${window.location.pathname}${window.location.search}`,
+                            preserveScroll: true,
+                            preserveState: true,
+                        });
+                    }
+                },
             },
         );
     }
@@ -133,7 +166,8 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
     const groups = groupOrder
         .map((label) => ({ label, items: notes.filter((note) => dayGroup(note.updatedAt, now) === label) }))
         .filter((group) => group.items.length > 0);
-    const activeSpace = spaces.find((space) => space.id === filters.space) ?? null;
+    const activeSpace = spaces.find((space) => space.id === draft.space) ?? null;
+    const shownSpace = activeSpace?.name ?? (draft.space !== null ? 'Unavailable Space' : null);
 
     return (
         <>
@@ -156,12 +190,12 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                         </div>
                     ) : (
                         <>
-                            <div role="search" className="mt-4">
+                            <div ref={searchBox} role="search" className="mt-4">
                                 <InputGroup className="flex h-11 items-center gap-2 rounded-[10px] bg-white px-3 ring-1 ring-black/[0.09] has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-neutral-900 dark:bg-neutral-900 dark:ring-white/[0.1] dark:has-[input:focus-visible]:ring-neutral-100">
                                     <SearchIcon />
                                     <Input
                                         type="search"
-                                        value={query}
+                                        value={draft.query}
                                         onValueChange={(value) => search(value)}
                                         placeholder="Search"
                                         aria-label="Search notes"
@@ -181,15 +215,15 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                             <div className="mt-2.5 flex flex-wrap gap-2">
                                 <FilterChip
                                     name="Space"
-                                    shown={activeSpace?.name ?? null}
+                                    shown={shownSpace}
                                     empty="All Spaces"
                                     options={spaces.map((space) => ({ value: String(space.id), label: space.name }))}
                                     onChoose={(value) => choose({ space: value === null ? null : Number(value) })}
                                 />
-                                {tags.length > 0 || filters.tag !== null ? (
+                                {tags.length > 0 || draft.tag !== null ? (
                                     <FilterChip
                                         name="Tag"
-                                        shown={filters.tag === null ? null : `#${filters.tag}`}
+                                        shown={draft.tag === null ? null : `#${draft.tag}`}
                                         empty="All tags"
                                         options={tags.map((tag) => ({ value: tag, label: `#${tag}` }))}
                                         onChoose={(value) => choose({ tag: value })}
@@ -265,6 +299,7 @@ function NoteRow({
             screen="Notes/Show"
             change="enter"
             data-note={note.id}
+            onClick={() => rememberNotesList(note.id)}
             className={`${insetDivider} flex items-center gap-3 px-4 py-3 not-first:before:left-4 outline-none transition-colors duration-150 hover:bg-neutral-50 focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-500)] active:bg-neutral-100 dark:hover:bg-neutral-800/60 dark:focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-400)] dark:active:bg-neutral-800 tight:px-3`}
         >
             <span className="min-w-0 flex-1">
@@ -281,7 +316,7 @@ function NoteRow({
                 <span className={`mt-1 flex items-baseline gap-x-2 text-[13px] leading-[18px] ${muted}`}>
                     <span className="flex min-w-0 flex-1 flex-wrap gap-x-2">
                         {showSpace ? (
-                            <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                            <span className="font-medium text-neutral-700 [overflow-wrap:anywhere] dark:text-neutral-300">
                                 {note.space.name}
                             </span>
                         ) : null}
@@ -333,7 +368,7 @@ function FilterChip({
                     align="start"
                     sideOffset={6}
                     collisionPadding={16}
-                    className="z-50 max-h-[min(360px,var(--available-height))] min-w-[200px] overflow-y-auto rounded-[12px] bg-white p-1.5 shadow-[0_8px_30px_rgb(0_0_0/0.14)] ring-1 ring-black/[0.07] outline-none dark:bg-neutral-900 dark:ring-white/[0.1]"
+                    className="z-50 max-h-[min(360px,var(--available-height))] max-w-[min(320px,calc(100vw-32px))] min-w-[200px] overflow-y-auto rounded-[12px] bg-white p-1.5 shadow-[0_8px_30px_rgb(0_0_0/0.14)] ring-1 ring-black/[0.07] outline-none dark:bg-neutral-900 dark:ring-white/[0.1]"
                 >
                     <MenuItem value="" className={menuItem}>
                         {empty}
@@ -359,7 +394,7 @@ function FilterChip({
 }
 
 const menuItem =
-    'flex min-h-10 cursor-default items-center rounded-lg px-3 text-[15px] text-neutral-900 outline-none select-none data-highlighted:bg-neutral-100 dark:text-neutral-100 dark:data-highlighted:bg-neutral-800';
+    'flex min-h-10 cursor-default items-center rounded-lg px-3 py-2 text-[15px] leading-[20px] text-neutral-900 [overflow-wrap:anywhere] outline-none select-none data-highlighted:bg-neutral-100 dark:text-neutral-100 dark:data-highlighted:bg-neutral-800';
 
 function SearchIcon() {
     return (

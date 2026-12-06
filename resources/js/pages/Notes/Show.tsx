@@ -1,7 +1,17 @@
 import { Head } from '@inertiajs/react';
+import { Button } from '@ui-sdk/react/button';
 import { SafeMarkdown } from '../../components/markdown';
-import { authorName, bylineTime, notesColumn, notesHref, notesMain, type ShownNote } from '../../components/notes';
-import { BackButton, Notice, ScreenLink, focusRing, muted } from '../../components/ui';
+import {
+    authorName,
+    bylineTime,
+    clearNotesListReturn,
+    notesColumn,
+    notesHref,
+    notesListReturn,
+    notesMain,
+    type ShownNote,
+} from '../../components/notes';
+import { BackButton, ChevronLeftIcon, Notice, ScreenLink, focusRing, muted } from '../../components/ui';
 
 interface Props {
     account: number;
@@ -14,12 +24,37 @@ const propertyLink = `rounded-[4px] underline-offset-2 hover:underline ${focusRi
 
 export default function NotesShow({ note, paused, checkedAt }: Props) {
     const now = new Date(checkedAt);
+    const returnHref = notesListReturn(note.id);
     return (
         <>
             <Head title={note.title} />
             <main data-screen="note" className={notesMain}>
                 <div className={notesColumn}>
-                    <BackButton label="Notes" href="/notes" screen="Notes/Index" />
+                    {returnHref !== null ? (
+                        <Button
+                            render={<a href={returnHref} />}
+                            onClick={(event) => {
+                                if (
+                                    event.metaKey ||
+                                    event.ctrlKey ||
+                                    event.shiftKey ||
+                                    event.altKey ||
+                                    event.button !== 0
+                                ) {
+                                    clearNotesListReturn();
+                                    return;
+                                }
+                                event.preventDefault();
+                                window.history.back();
+                            }}
+                            className={`-ml-2 flex h-11 items-center gap-0.5 rounded-lg pr-2 text-[17px] text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white ${focusRing}`}
+                        >
+                            <ChevronLeftIcon />
+                            Notes
+                        </Button>
+                    ) : (
+                        <BackButton label="Notes" href="/notes" screen="Notes/Index" />
+                    )}
                     {paused ? (
                         <div className="mt-2 mb-4">
                             <Notice tone="quiet">Notes are paused on this OS. Your agents can’t reach them.</Notice>
@@ -37,7 +72,8 @@ export default function NotesShow({ note, paused, checkedAt }: Props) {
                                 href={notesHref({ space: note.space.id })}
                                 screen="Notes/Index"
                                 change="leave"
-                                className={`font-medium text-neutral-700 dark:text-neutral-300 ${propertyLink}`}
+                                onClick={clearNotesListReturn}
+                                className={`min-w-0 max-w-full font-medium text-neutral-700 [overflow-wrap:anywhere] dark:text-neutral-300 ${propertyLink}`}
                             >
                                 {note.space.name}
                             </ScreenLink>
@@ -47,6 +83,7 @@ export default function NotesShow({ note, paused, checkedAt }: Props) {
                                     href={notesHref({ tag })}
                                     screen="Notes/Index"
                                     change="leave"
+                                    onClick={clearNotesListReturn}
                                     className={`[overflow-wrap:anywhere] ${muted} ${propertyLink}`}
                                 >
                                     #{tag}

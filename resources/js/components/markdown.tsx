@@ -32,7 +32,7 @@ function isSafeHref(raw: string): string | null {
 function renderInline(text: string): ReactNode[] {
     const nodes: ReactNode[] = [];
     const tokenPattern =
-        /!\[([^\]]*)\]\([^)]+\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|(?<![\p{L}\p{N}])_([^_\s][^_]*)_(?![\p{L}\p{N}])/gu;
+        /!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))+\)|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|(?<![\p{L}\p{N}])_([^_\s][^_]*)_(?![\p{L}\p{N}])/gu;
     let last = 0;
     let match: RegExpExecArray | null = tokenPattern.exec(text);
     let key = 0;

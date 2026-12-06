@@ -90,42 +90,56 @@ pub struct HomeSummary {
 
 pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query<NotesQuery>) -> laravel::Result<Page> {
     let spaces = spaces::listed(user.id).await?;
-    let space = query.space.filter(|id| spaces.iter().any(|listed| listed.id == *id));
+    let missing_space = query
+        .space
+        .is_some_and(|id| !spaces.iter().any(|listed| listed.id == id));
     let tags = query
         .tag
         .as_deref()
         .and_then(|tag| Tags::filters(&[tag]).ok())
         .unwrap_or_default();
     let raw_query = query.query.unwrap_or_default();
-    let within = Within::owner(&user).narrowed(space);
+    let within = Within::owner(&user).narrowed(query.space);
     let filter = Filter {
         terms: Terms::within_limits(&raw_query),
         tags,
         limit: PAGE_SIZE,
         after: query.cursor.as_deref().and_then(Cursor::parse),
     };
-    let found = store::search(&within, &filter).await?;
-    let notes: Vec<Listed> = found.notes.into_iter().map(Listed::from).collect();
+    let (notes, next_cursor, available_tags) = if missing_space {
+        (Vec::new(), None, Vec::new())
+    } else {
+        let found = store::search(&within, &filter).await?;
+        let notes: Vec<Listed> = found.notes.into_iter().map(Listed::from).collect();
+        let available_tags = store::tags(&within).await?;
+        (notes, found.next, available_tags)
+    };
 
-    Ok(inertia::render(
+    let page = inertia::render(
         "Notes/Index",
         props! {
             account => user.id,
-            notes => inertia::merge(notes),
-            nextCursor => found.next,
+            nextCursor => next_cursor,
             total => store::count(&Within::owner(&user)).await?,
             spaces => spaces,
-            tags => store::tags(&within).await?,
+            tags => available_tags,
             filters => Filters {
                 query: raw_query,
-                space,
+                space: query.space,
                 tag: filter.tags.names().into_iter().next(),
             },
             paused => is_paused().await?,
             checkedAt => laravel::now().timestamp(),
         },
     )
-    .with_header("cache-control", "private, no-store"))
+    .with_header("cache-control", "private, no-store");
+    let page = if missing_space {
+        page.with("notes", notes)
+    } else {
+        page.with("notes", inertia::merge(notes))
+    };
+
+    Ok(page)
 }
 
 pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Page> {

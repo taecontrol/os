@@ -185,6 +185,7 @@ async fn signed_in(app: &Application, owner: &User) -> TestResponse {
 async fn text_rules_normalize_titles_bodies_tags_and_queries() {
     assert_eq!(text::fold("Café ÑANDÚ"), "cafe nandu");
     assert_eq!(text::fold("İstanbul"), "istanbul");
+    assert_eq!(text::fold("Entrega a 20 ℃"), "entrega a 20 °c");
 
     assert_eq!(
         Title::parse("  Café  ").map(|title| title.as_str().to_owned()),
@@ -193,6 +194,8 @@ async fn text_rules_normalize_titles_bodies_tags_and_queries() {
     assert!(Title::parse("   ").is_err());
     assert!(Title::parse("one\ntwo").is_err());
     assert!(Title::parse("a\u{202E}b").is_err());
+    assert!(Title::parse("Primera\u{2028}Segunda").is_err());
+    assert!(Title::parse("Primera\u{2029}Segunda").is_err());
     assert!(Title::parse(&"x".repeat(201)).is_err());
     assert!(Title::parse(&"é".repeat(200)).is_ok());
 
@@ -202,12 +205,13 @@ async fn text_rules_normalize_titles_bodies_tags_and_queries() {
         Ok("a\nb\nc\td".to_owned())
     );
     assert!(Body::parse("bell\u{0007}").is_err());
+    assert!(Body::parse("Entrada\u{0085}Salida").is_ok());
     assert!(Body::parse(&"x".repeat(50_001)).is_err());
     assert!(Body::parse(&"x".repeat(50_000)).is_ok());
 
     let tags = Tags::parse(&["Viaje", "compras", "VIAJE", "año-2026", "a_b"]).expect("valid tags");
     assert_eq!(tags.names(), vec!["a_b", "año-2026", "compras", "viaje"]);
-    for bad in ["two words", "#tag", "", "dot.ted"] {
+    for bad in ["two words", "#tag", "", "dot.ted", "½"] {
         assert!(Tags::parse(&[bad]).is_err(), "{bad}");
     }
     assert!(Tags::parse(&["x".repeat(33)]).is_err());
@@ -831,12 +835,31 @@ async fn search_folds_accents_escapes_symbols_and_ands_terms_and_tags(app: Appli
     let axb = create(&app, &writer, personal, "Otra", "usar axb nunca", &[]).await;
     let bang = create(&app, &writer, personal, "Saludo", "¡hola! amigos", &[]).await;
     let holax = create(&app, &writer, personal, "Ruido", "holax amigos", &[]).await;
+    let celsius = create(
+        &app,
+        &writer,
+        personal,
+        "Entrega a 20 ℃",
+        "",
+        &["árbol", "zeta", "azul"],
+    )
+    .await;
 
     let search = async |arguments: Value| ids(&succeed(&app, &writer, "search_notes", arguments).await);
     assert_eq!(search(json!({ "query": "cafe" })).await, vec![cafe]);
     assert_eq!(search(json!({ "query": "CAFÉ" })).await, vec![cafe]);
     assert_eq!(search(json!({ "query": "nandu" })).await, vec![nandu]);
     assert_eq!(search(json!({ "query": "ÑANDÚ rio" })).await, vec![nandu]);
+    assert_eq!(search(json!({ "query": "20 °c" })).await, vec![celsius]);
+    assert_eq!(search(json!({ "query": "20 ℃" })).await, vec![celsius]);
+    assert_eq!(
+        succeed(&app, &writer, "get_note", json!({ "id": celsius })).await["note"]["tags"],
+        json!(["azul", "zeta", "árbol"])
+    );
+    assert_eq!(
+        succeed(&app, &writer, "list_note_tags", json!({ "space": personal.get() })).await["tags"],
+        json!(["azul", "cafe", "compras", "viaje", "zeta", "árbol"])
+    );
     assert_eq!(search(json!({ "query": "100%" })).await, vec![percent]);
     assert_eq!(search(json!({ "query": "100" })).await, vec![thousand, percent]);
     assert_eq!(search(json!({ "query": "a_b" })).await, vec![underscore]);
@@ -1095,12 +1118,24 @@ async fn the_notes_screens_read_only_the_signed_in_users_notes_even_while_notes_
         .has_count("notes", 1)
         .equals("notes.0.id", cafe);
     let someone_elses_space = app
-        .get(format!("/notes?space={}&tag=privado", their_space.get()))
+        .get(format!("/notes?space={}", their_space.get()))
         .with_cookies_from(&session)
         .await;
     someone_elses_space
         .assert_inertia()
-        .equals("filters.space", Value::Null)
+        .equals("filters.space", their_space.get())
+        .equals("tags", json!([]))
+        .has_count("notes", 0);
+
+    let deleted_space = space(&owner, "Temporary").await?;
+    user_note(&owner, deleted_space, "Temporary note", "Gone soon", &["temp"]).await?;
+    spaces::delete(owner.id, deleted_space.get()).await?;
+    app.get(format!("/notes?space={}", deleted_space.get()))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia()
+        .equals("filters.space", deleted_space.get())
+        .equals("tags", json!([]))
         .has_count("notes", 0);
 
     let shown = app.get(format!("/notes/{cafe}")).with_cookies_from(&session).await;
@@ -1391,4 +1426,71 @@ async fn notes_reads_go_to_the_primary_database(app: Application) -> laravel::Re
 
     cleanup_isolated_primary(&app).await;
     outcome
+}
+
+#[laravel::test(app = notes_app)]
+async fn concurrent_reads_never_mix_a_note_revision_with_another_revisions_tags(
+    app: Application,
+) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("snapshot@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let writer = agent(&owner, Client::ClaudeAi, "Writer", &[(personal, &[notes::WRITE])]).await?;
+    let reader = agent(&owner, Client::Codex, "Reader", &[(personal, &[notes::READ])]).await?;
+    let note_id = create(&app, &writer, personal, "revision1", "revision1", &["revision1"]).await;
+
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader_done = std::sync::Arc::clone(&done);
+    let reader_app = app.clone();
+    let reader_token = reader.token.clone();
+    let reader_task = tokio::spawn(async move {
+        let mut observed = 0_usize;
+        while !reader_done.load(std::sync::atomic::Ordering::Relaxed) || observed < 10 {
+            let (_, got) = support::call_tool(&reader_app, &reader_token, "get_note", json!({ "id": note_id })).await;
+            let note = &got["result"]["structuredContent"]["note"];
+            let version = note["version"].as_i64().expect("version");
+            let expected = format!("revision{version}");
+            assert_eq!(note["title"], expected, "get_note mixed revision title");
+            assert_eq!(note["body"], expected, "get_note mixed revision body");
+            assert_eq!(note["tags"], json!([expected]), "get_note mixed revision tags");
+
+            let (_, searched) =
+                support::call_tool(&reader_app, &reader_token, "search_notes", json!({ "limit": 5 })).await;
+            let listed = &searched["result"]["structuredContent"]["notes"][0];
+            let listed_version = listed["version"].as_i64().expect("listed version");
+            let listed_expected = format!("revision{listed_version}");
+            assert_eq!(listed["title"], listed_expected, "search_notes mixed revision title");
+            assert_eq!(
+                listed["tags"],
+                json!([listed_expected]),
+                "search_notes mixed revision tags"
+            );
+            observed += 1;
+            if observed >= 200 {
+                break;
+            }
+        }
+    });
+
+    for next in 2..=25_i64 {
+        let label = format!("revision{next}");
+        succeed(
+            &app,
+            &writer,
+            "update_note",
+            json!({
+                "space": personal.get(),
+                "id": note_id,
+                "expected_version": next - 1,
+                "title": label,
+                "body": label,
+                "tags": [label],
+            }),
+        )
+        .await;
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    reader_task.await.expect("reader task completes without torn reads");
+
+    Ok(())
 }

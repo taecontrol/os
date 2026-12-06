@@ -1,3 +1,4 @@
+import { router } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 import type { Status } from './ui';
 
@@ -95,7 +96,7 @@ export function authorName(byline: Byline) {
 }
 
 function foldCharacter(character: string) {
-    return character.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '');
+    return character.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
 export function fold(text: string) {
@@ -178,4 +179,33 @@ export function notesHref(filters: Partial<NoteFilters>) {
     if (filters.tag) search.set('tag', filters.tag);
     const query = search.toString();
     return query === '' ? '/notes' : `/notes?${query}`;
+}
+
+let listReturn: { noteId: number; href: string; stop: () => void } | null = null;
+
+export function rememberNotesList(noteId: number) {
+    if (typeof window === 'undefined') return;
+    clearNotesListReturn();
+    const href = `${window.location.pathname}${window.location.search}`;
+    const scrollY = window.scrollY;
+    const stop = router.on('navigate', (event) => {
+        const current = `${window.location.pathname}${window.location.search}`;
+        if (current === href && event.detail.page.component === 'Notes/Index') {
+            clearNotesListReturn();
+            window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
+        } else if (event.detail.page.component !== 'Notes/Show') {
+            clearNotesListReturn();
+        }
+    });
+    listReturn = { noteId, href, stop };
+}
+
+export function notesListReturn(noteId: number): string | null {
+    return listReturn !== null && listReturn.noteId === noteId ? listReturn.href : null;
+}
+
+export function clearNotesListReturn() {
+    if (listReturn === null) return;
+    listReturn.stop();
+    listReturn = null;
 }

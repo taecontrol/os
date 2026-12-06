@@ -68,7 +68,10 @@ impl Title {
         if trimmed.is_empty() {
             return Err(Problem::TitleBlank);
         }
-        if trimmed.chars().any(|ch| ch.is_control() || gate::is_bidi_control(ch)) {
+        if trimmed
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') || gate::is_bidi_control(ch))
+        {
             return Err(Problem::TitleForbiddenCharacters);
         }
         if trimmed.chars().count() > TITLE_MAX_CHARS {
@@ -92,7 +95,10 @@ impl Body {
             return Err(Problem::BodyTooLong);
         }
         let composed: String = raw.replace("\r\n", "\n").replace('\r', "\n").nfc().collect();
-        if composed.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t') {
+        if composed
+            .chars()
+            .any(|ch| (('\u{0000}'..='\u{001F}').contains(&ch) && ch != '\n' && ch != '\t') || ch == '\u{007F}')
+        {
             return Err(Problem::BodyForbiddenCharacters);
         }
         if composed.chars().count() > BODY_MAX_CHARS {
@@ -114,10 +120,7 @@ impl Tag {
     pub fn parse(raw: &str) -> Result<Self, Problem> {
         let composed: String = raw.trim().nfc().collect::<String>().to_lowercase().nfc().collect();
         let length = composed.chars().count();
-        let well_formed = (1..=TAG_MAX_CHARS).contains(&length)
-            && composed
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || ch == '-' || ch == '_');
+        let well_formed = (1..=TAG_MAX_CHARS).contains(&length) && TAG_PATTERN.is_match(&composed);
         if !well_formed {
             return Err(Problem::TagMalformed(raw.chars().take(TAG_MAX_CHARS * 2).collect()));
         }
@@ -198,9 +201,9 @@ impl Terms {
 }
 
 pub fn fold(text: &str) -> String {
-    text.to_lowercase()
-        .nfkd()
+    text.nfkd()
         .filter(|ch| !is_combining_mark(*ch))
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
@@ -284,6 +287,8 @@ fn like_pattern(term: &str) -> String {
     pattern
 }
 
+static TAG_PATTERN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\p{L}\p{Nd}_-]+$").expect("tag pattern compiles"));
 static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(```|~~~)").expect("fence pattern compiles"));
 static BLOCK_MARKER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(#{1,6}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)*")

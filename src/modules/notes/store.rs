@@ -7,9 +7,10 @@ use serde::{Serialize, Serializer};
 use super::text::{self, Body, Tags, Terms, Title};
 use crate::config::database::reserve_sqlite_writer;
 use crate::gate::Admission;
-use crate::models::{Connection, Liveness, Space, User};
+use crate::models::{Connection, Liveness, User};
 
-const COLUMNS: [&str; 9] = [
+const PAGE_COLUMNS: [&str; 10] = [
+    "notes.user_id",
     "notes.id",
     "notes.space_id",
     "notes.title",
@@ -155,7 +156,7 @@ impl Cursor {
         Some(Self { updated_at, id })
     }
 
-    fn after(row: &Row) -> Self {
+    fn after(row: &Loaded) -> Self {
         Self {
             updated_at: row.updated_at,
             id: row.id,
@@ -259,9 +260,10 @@ pub struct NamedConnection {
 }
 
 #[derive(db::FromRow)]
-struct Row {
+struct JoinedRow {
     id: i64,
     space_id: i64,
+    space_name: String,
     title: String,
     body: String,
     version: i64,
@@ -269,6 +271,57 @@ struct Row {
     edited_by_connection_id: Option<i64>,
     created_at: Timestamp,
     updated_at: Timestamp,
+    tag: Option<String>,
+}
+
+struct Loaded {
+    id: i64,
+    space: SpaceRef,
+    title: String,
+    body: String,
+    version: i64,
+    created_by_connection_id: Option<i64>,
+    edited_by_connection_id: Option<i64>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    tags: Vec<String>,
+}
+
+fn collapse(rows: Vec<JoinedRow>) -> Vec<Loaded> {
+    let mut loaded: Vec<Loaded> = Vec::new();
+    for row in rows {
+        if let Some(last) = loaded.last_mut()
+            && last.id == row.id
+        {
+            if let Some(tag) = row.tag {
+                last.tags.push(tag);
+            }
+            continue;
+        }
+        let mut tags = Vec::new();
+        if let Some(tag) = row.tag {
+            tags.push(tag);
+        }
+        loaded.push(Loaded {
+            id: row.id,
+            space: SpaceRef {
+                id: row.space_id,
+                name: row.space_name,
+            },
+            title: row.title,
+            body: row.body,
+            version: row.version,
+            created_by_connection_id: row.created_by_connection_id,
+            edited_by_connection_id: row.edited_by_connection_id,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            tags,
+        });
+    }
+    for item in &mut loaded {
+        item.tags.sort();
+    }
+    loaded
 }
 
 #[derive(db::FromRow)]
@@ -304,13 +357,41 @@ pub async fn search(within: &Within, filter: &Filter) -> laravel::Result<Found> 
         );
     }
 
-    let mut rows: Vec<Row> = query
-        .select(COLUMNS)
+    let page = query
+        .select(PAGE_COLUMNS)
         .order_by(col("notes.updated_at").desc())
         .order_by(col("notes.id").desc())
-        .limit(filter.limit + 1)
+        .limit(filter.limit + 1);
+
+    let joined: Vec<JoinedRow> = db::table(db::sub(page, "page"))
+        .use_write_connection()
+        .join(
+            "spaces",
+            col("spaces.user_id").eq(col("page.user_id")) & col("spaces.id").eq(col("page.space_id")),
+        )
+        .left_join(
+            "note_tags",
+            col("note_tags.user_id").eq(col("page.user_id")) & col("note_tags.note_id").eq(col("page.id")),
+        )
+        .select((
+            "page.id",
+            "page.space_id",
+            col("spaces.name").alias("space_name"),
+            "page.title",
+            "page.body",
+            "page.version",
+            "page.created_by_connection_id",
+            "page.edited_by_connection_id",
+            "page.created_at",
+            "page.updated_at",
+            "note_tags.tag",
+        ))
+        .order_by(col("page.updated_at").desc())
+        .order_by(col("page.id").desc())
         .get()
         .await?;
+
+    let mut rows = collapse(joined);
     let next = if rows.len() as u64 > filter.limit {
         rows.truncate(usize::try_from(filter.limit).unwrap_or(usize::MAX));
         rows.last().map(Cursor::after)
@@ -318,23 +399,19 @@ pub async fn search(within: &Within, filter: &Filter) -> laravel::Result<Found> 
         None
     };
 
-    let (tags, spaces) = hydrate(within.user_id, &rows).await?;
     let notes = rows
         .into_iter()
-        .filter_map(|row| {
-            let space = spaces.get(&row.space_id)?.clone();
-            Some(Summary {
-                id: NoteId(row.id),
-                excerpt: text::excerpt(&row.body, &filter.terms),
-                tags: tags.get(&row.id).cloned().unwrap_or_default(),
-                space,
-                title: row.title,
-                version: row.version,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                created_by: Author::of(row.created_by_connection_id),
-                edited_by: Author::of(row.edited_by_connection_id),
-            })
+        .map(|row| Summary {
+            id: NoteId(row.id),
+            excerpt: text::excerpt(&row.body, &filter.terms),
+            tags: row.tags,
+            space: row.space,
+            title: row.title,
+            version: row.version,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            created_by: Author::of(row.created_by_connection_id),
+            edited_by: Author::of(row.edited_by_connection_id),
         })
         .collect();
 
@@ -342,25 +419,41 @@ pub async fn search(within: &Within, filter: &Filter) -> laravel::Result<Found> 
 }
 
 pub async fn get(within: &Within, id: NoteId) -> laravel::Result<Option<Note>> {
-    let row: Option<Row> = within
+    let joined: Vec<JoinedRow> = within
         .notes()
         .filter(col("notes.id").eq(id.0))
-        .select(COLUMNS)
-        .first()
+        .join(
+            "spaces",
+            col("spaces.user_id").eq(col("notes.user_id")) & col("spaces.id").eq(col("notes.space_id")),
+        )
+        .left_join(
+            "note_tags",
+            col("note_tags.user_id").eq(col("notes.user_id")) & col("note_tags.note_id").eq(col("notes.id")),
+        )
+        .select((
+            "notes.id",
+            "notes.space_id",
+            col("spaces.name").alias("space_name"),
+            "notes.title",
+            "notes.body",
+            "notes.version",
+            "notes.created_by_connection_id",
+            "notes.edited_by_connection_id",
+            "notes.created_at",
+            "notes.updated_at",
+            "note_tags.tag",
+        ))
+        .get()
         .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
 
-    let (mut tags, spaces) = hydrate(within.user_id, std::slice::from_ref(&row)).await?;
-    let Some(space) = spaces.get(&row.space_id).cloned() else {
+    let Some(row) = collapse(joined).into_iter().next() else {
         return Ok(None);
     };
 
     Ok(Some(Note {
         id: NoteId(row.id),
-        space,
-        tags: tags.remove(&row.id).unwrap_or_default(),
+        space: row.space,
+        tags: row.tags,
         title: row.title,
         body: row.body,
         version: row.version,
@@ -372,7 +465,7 @@ pub async fn get(within: &Within, id: NoteId) -> laravel::Result<Option<Note>> {
 }
 
 pub async fn tags(within: &Within) -> laravel::Result<Vec<String>> {
-    db::table("note_tags")
+    let mut tags: Vec<String> = db::table("note_tags")
         .use_write_connection()
         .filter(col("note_tags.user_id").eq(within.user_id))
         .filter(col("note_tags.note_id").is_in(within.notes().select(["notes.id"])))
@@ -380,7 +473,9 @@ pub async fn tags(within: &Within) -> laravel::Result<Vec<String>> {
         .distinct()
         .order_by("note_tags.tag")
         .pluck("tag")
-        .await
+        .await?;
+    tags.sort();
+    Ok(tags)
 }
 
 pub async fn count(within: &Within) -> laravel::Result<u64> {
@@ -562,46 +657,4 @@ async fn receipt(place: &InSpace, id: NoteId) -> laravel::Result<Receipt> {
         version: stamp.version,
         updated_at: stamp.updated_at,
     })
-}
-
-async fn hydrate(user_id: i64, rows: &[Row]) -> laravel::Result<(HashMap<i64, Vec<String>>, HashMap<i64, SpaceRef>)> {
-    if rows.is_empty() {
-        return Ok((HashMap::new(), HashMap::new()));
-    }
-    let note_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
-    let mut space_ids: Vec<i64> = rows.iter().map(|row| row.space_id).collect();
-    space_ids.sort_unstable();
-    space_ids.dedup();
-
-    let pairs: Vec<(i64, String)> = db::table("note_tags")
-        .use_write_connection()
-        .filter(col("user_id").eq(user_id) & col("note_id").is_in(note_ids))
-        .select(["note_id", "tag"])
-        .order_by("note_id")
-        .order_by("tag")
-        .get()
-        .await?;
-    let mut tags: HashMap<i64, Vec<String>> = HashMap::new();
-    for (note_id, tag) in pairs {
-        tags.entry(note_id).or_default().push(tag);
-    }
-
-    let spaces = Space::query()
-        .use_write_connection()
-        .filter(Space::user_id.eq(user_id) & Space::id.is_in(space_ids))
-        .get()
-        .await?
-        .into_iter()
-        .map(|space| {
-            (
-                space.id,
-                SpaceRef {
-                    id: space.id,
-                    name: space.name,
-                },
-            )
-        })
-        .collect();
-
-    Ok((tags, spaces))
 }

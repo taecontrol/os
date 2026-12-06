@@ -262,6 +262,11 @@ void test('the owner browses, searches, filters, and pages through notes, and re
     await mobile.waitForURL(/\/notes$/);
     await mobile.waitForFunction(() => document.querySelectorAll('a[data-note]').length === 30);
     assert.equal(await search.inputValue(), '');
+    assert.equal(
+        await search.evaluate((element) => element === document.activeElement),
+        true,
+        'Clear all returns keyboard focus to search',
+    );
 
     await mobile.getByRole('button', { name: 'Space: All Spaces' }).click();
     await mobile.getByRole('menuitem', { name: 'Mamasan' }).click();
@@ -278,6 +283,20 @@ void test('the owner browses, searches, filters, and pages through notes, and re
     );
     assert.match(mobile.url(), /query=receta/);
     assert.doesNotMatch(mobile.url(), /cursor=/);
+
+    const lastRecipe = mobile.locator('a[data-note]').last();
+    await lastRecipe.scrollIntoViewIfNeeded();
+    const scrollBeforeOpen = await mobile.evaluate(() => window.scrollY);
+    assert.ok(scrollBeforeOpen > 0, 'scrolled down before opening page-2 note');
+    await lastRecipe.click();
+    await mobile.waitForSelector('main[data-screen=note]');
+    await mobile.getByRole('link', { name: 'Notes' }).click();
+    await mobile.waitForSelector('main[data-screen=notes]');
+    await mobile.waitForFunction(() => document.querySelectorAll('a[data-note]').length === 32);
+    assert.match(mobile.url(), /space=\d+/);
+    assert.match(mobile.url(), /query=receta/);
+    assert.equal(await search.inputValue(), 'receta');
+    await mobile.waitForFunction(() => window.scrollY > 0);
 
     await mobile.goto('/notes');
     await mobile.locator(`a[data-note="${cafeId}"]`).click();
@@ -301,6 +320,8 @@ void test('the owner browses, searches, filters, and pages through notes, and re
     assert.equal(await mobile.getByRole('link', { name: 'Fuego' }).getAttribute('href'), 'mailto:hola@fuego.example');
     assert.equal(await mobile.getByRole('link', { name: 'esto no' }).count(), 0);
     assert.equal(await mobile.locator('a[href^="javascript"]').count(), 0);
+    assert.equal(await mobile.getByText('esto no).').count(), 0);
+    assert.equal(await mobile.getByText('esto no.').count(), 1);
     const code = await mobile.locator('main pre').evaluate((element) => ({
         scroll: element.scrollWidth,
         client: element.clientWidth,
@@ -381,4 +402,112 @@ void test('while notes is off, agents are refused but the owner still reads ever
     assert.equal(blocked.status(), 405);
     assert.equal(installation.noteCount(email), 37);
     await context.close();
+});
+
+void test('session recovery handles deleted Spaces, slow Space selection, long Space names, and live pause updates', async () => {
+    installation.setModule('notes', true);
+    const secondEmail = 'elena@example.com';
+    const { context: seedContext } = await installation.signedInPage(browser, secondEmail, 'Elena Ríos');
+    await seedContext.close();
+
+    const longSpaceName = 'LAKE_MONITORING_PROJECT_2026_Q4_NORTH_SHORE_SENSOR_ARRAY';
+    const fieldwork = installation.seedSpace(secondEmail, 'Fieldwork');
+    const archive = installation.seedSpace(secondEmail, 'Archive');
+    const longSpace = installation.seedSpace(secondEmail, longSpaceName);
+
+    const now = Date.now();
+    for (let index = 1; index <= 32; index += 1) {
+        installation.seedNote(secondEmail, {
+            spaceId: fieldwork,
+            title: `Transect ${index}`,
+            body: `Fieldwork reading ${index}`,
+            tags: ['coast'],
+            updatedAt: new Date(now - index * day),
+        });
+    }
+    installation.seedNote(secondEmail, {
+        spaceId: archive,
+        title: 'Estuary travel ledger',
+        body: 'Archive only note',
+        tags: ['ledger'],
+        updatedAt: new Date(now - 60 * day),
+    });
+    const longNoteId = installation.seedNote(secondEmail, {
+        spaceId: longSpace,
+        title: 'Sensor calibration',
+        body: 'North shore reading',
+        tags: ['sensors'],
+        updatedAt: new Date(now - day),
+    });
+
+    const phoneContext = await browser.newContext({ baseURL: installation.url, viewport: phone });
+    const page = await phoneContext.newPage();
+    page.setDefaultTimeout(20_000);
+    await page.goto('/login');
+    await page.fill('input[name=email]', secondEmail);
+    await page.fill('input[name=password]', 'violet kayak under the pier');
+    await page.press('input[name=password]', 'Enter');
+    await page.waitForSelector('main[data-screen=home]');
+
+    await page.goto(`/notes/${longNoteId}`);
+    await page.getByRole('heading', { name: 'Sensor calibration', level: 1 }).waitFor();
+    await assertNoHorizontalOverflow(page);
+
+    await page.goto('/notes');
+    await page.getByRole('button', { name: 'Space: All Spaces' }).click();
+    const menu = page.getByRole('menu');
+    await menu.waitFor();
+    const menuBox = await menu.boundingBox();
+    assert.ok(
+        menuBox && menuBox.x + menuBox.width <= phone.width,
+        `picker overflows mobile viewport: ${JSON.stringify(menuBox)}`,
+    );
+    await page.keyboard.press('Escape');
+
+    let delaySpace = true;
+    await page.route('**/notes*', async (route) => {
+        const url = route.request().url();
+        if (delaySpace && url.includes(`space=${archive}`) && !url.includes('query=')) {
+            await new Promise((resolve) => setTimeout(resolve, 450));
+        }
+        await route.continue().catch(() => {});
+    });
+    await page.getByRole('button', { name: 'Space: All Spaces' }).click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    await page.waitForTimeout(100);
+    const search = page.getByRole('searchbox', { name: 'Search notes' });
+    await search.fill('Transect');
+    await page.getByRole('status').filter({ hasText: 'No matches' }).waitFor();
+    assert.match(page.url(), new RegExp(`space=${archive}`));
+    assert.match(page.url(), /query=Transect/);
+    assert.equal(await page.getByRole('button', { name: 'Space: Archive' }).count(), 1);
+    delaySpace = false;
+    await page.unroute('**/notes*');
+
+    await page.goto(`/notes?space=${fieldwork}`);
+    await page.waitForFunction(() => document.querySelectorAll('a[data-note]').length === 30);
+    installation.setModule('notes', false);
+    await page.getByRole('button', { name: 'Load more' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('a[data-note]').length === 32);
+    await page.getByText('Notes are paused on this OS. Your agents can’t reach them.').waitFor();
+
+    installation.setModule('notes', true);
+    await page.goto(`/notes?space=${fieldwork}`);
+    await page.waitForFunction(() => document.querySelectorAll('a[data-note]').length === 30);
+    const spacesTab = await phoneContext.newPage();
+    await spacesTab.goto('/spaces');
+    await spacesTab.getByRole('button', { name: /^Fieldwork/ }).click();
+    await spacesTab.getByRole('dialog').getByRole('button', { name: 'Delete Space' }).click();
+    await spacesTab.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+    await spacesTab.getByRole('button', { name: /^Fieldwork/ }).waitFor({ state: 'detached' });
+    await spacesTab.close();
+
+    await page.getByRole('button', { name: 'Load more' }).click();
+    await page.getByRole('status').filter({ hasText: 'No matches' }).waitFor();
+    assert.equal(await page.locator('a[data-note]').count(), 0);
+    assert.equal(await page.getByText('Estuary travel ledger').count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Load more' }).count(), 0);
+    await page.getByRole('button', { name: 'Space: Unavailable Space' }).waitFor();
+
+    await phoneContext.close();
 });
