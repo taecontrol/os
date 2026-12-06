@@ -1,0 +1,396 @@
+import { Head, router } from '@inertiajs/react';
+import { Button } from '@ui-sdk/react/button';
+import { Input, InputClear, InputGroup } from '@ui-sdk/react/input';
+import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
+import { useEffect, useRef, useState } from 'react';
+import {
+    Highlight,
+    containsAll,
+    dayGroup,
+    notesColumn,
+    notesMain,
+    rowTime,
+    searchTerms,
+    type DayGroup,
+    type ListedNote,
+    type NoteFilters,
+    type NoteSpace,
+} from '../../components/notes';
+import {
+    BackButton,
+    ChevronDownIcon,
+    ChevronRightIcon,
+    LargeTitle,
+    Notice,
+    ScreenLink,
+    SectionLabel,
+    card,
+    focusRing,
+    insetDivider,
+    muted,
+    quietButton,
+    secondaryButton,
+} from '../../components/ui';
+
+interface Props {
+    account: number;
+    notes: ListedNote[];
+    nextCursor: string | null;
+    total: number;
+    spaces: NoteSpace[];
+    tags: string[];
+    filters: NoteFilters;
+    paused: boolean;
+    checkedAt: string;
+}
+
+const searchDelay = 250;
+const groupOrder: DayGroup[] = ['Today', 'Yesterday', 'Earlier'];
+
+function parameters(filters: NoteFilters) {
+    const result: Record<string, string | number> = {};
+    if (filters.query.trim() !== '') result.query = filters.query;
+    if (filters.space !== null) result.space = filters.space;
+    if (filters.tag !== null) result.tag = filters.tag;
+    return result;
+}
+
+function show(filters: NoteFilters) {
+    router.get('/notes', parameters(filters), {
+        preserveState: true,
+        preserveScroll: true,
+        replace: true,
+    });
+}
+
+export default function NotesIndex(props: Props) {
+    return <NotesScreen key={props.account} {...props} />;
+}
+
+function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, checkedAt }: Props) {
+    const [query, setQuery] = useState(filters.query);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const [loadMoreFailed, setLoadMoreFailed] = useState(false);
+    const pending = useRef<number | null>(null);
+    const now = new Date(checkedAt);
+    const terms = searchTerms(filters.query);
+
+    useEffect(
+        () => () => {
+            if (pending.current !== null) window.clearTimeout(pending.current);
+        },
+        [],
+    );
+
+    function search(next: string) {
+        setQuery(next);
+        if (pending.current !== null) window.clearTimeout(pending.current);
+        pending.current = window.setTimeout(() => {
+            pending.current = null;
+            show({ ...filters, query: next });
+        }, searchDelay);
+    }
+
+    function choose(change: Partial<NoteFilters>) {
+        if (pending.current !== null) {
+            window.clearTimeout(pending.current);
+            pending.current = null;
+        }
+        show({ ...filters, query, ...change });
+    }
+
+    function clearAll() {
+        setQuery('');
+        choose({ query: '', space: null, tag: null });
+    }
+
+    function loadMore() {
+        if (nextCursor === null || loadingMore) return;
+        setLoadingMore(true);
+        setLoadMoreFailed(false);
+        router.get(
+            '/notes',
+            { ...parameters(filters), cursor: nextCursor },
+            {
+                only: ['notes', 'nextCursor'],
+                preserveState: true,
+                preserveScroll: true,
+                preserveUrl: true,
+                onHttpException: (response: { status: number }) => {
+                    if (response.status === 401 || response.status === 419) return true;
+                    setLoadMoreFailed(true);
+                    return false;
+                },
+                onNetworkError: () => {
+                    setLoadMoreFailed(true);
+                    return false;
+                },
+                onFinish: () => setLoadingMore(false),
+            },
+        );
+    }
+
+    const groups = groupOrder
+        .map((label) => ({ label, items: notes.filter((note) => dayGroup(note.updatedAt, now) === label) }))
+        .filter((group) => group.items.length > 0);
+    const activeSpace = spaces.find((space) => space.id === filters.space) ?? null;
+
+    return (
+        <>
+            <Head title="Notes" />
+            <main data-screen="notes" className={notesMain}>
+                <div className={notesColumn}>
+                    <BackButton label="OS" href="/" screen="Home" />
+                    <LargeTitle>Notes</LargeTitle>
+                    {paused ? (
+                        <div className="mt-4">
+                            <Notice>Notes are paused on this OS. Your agents can’t reach them.</Notice>
+                        </div>
+                    ) : null}
+                    {total === 0 ? (
+                        <div data-testid="notes-empty" className={`mt-6 px-4 py-6 text-center ${card}`}>
+                            <h2 className="text-[16px] font-semibold">No notes yet</h2>
+                            <p className={`mt-1 text-[14px] leading-[19px] text-pretty ${muted}`}>
+                                Agents add notes to the Spaces you open to them.
+                            </p>
+                        </div>
+                    ) : (
+                        <>
+                            <div role="search" className="mt-4">
+                                <InputGroup className="flex h-11 items-center gap-2 rounded-[10px] bg-white px-3 ring-1 ring-black/[0.09] has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-neutral-900 dark:bg-neutral-900 dark:ring-white/[0.1] dark:has-[input:focus-visible]:ring-neutral-100">
+                                    <SearchIcon />
+                                    <Input
+                                        type="search"
+                                        value={query}
+                                        onValueChange={(value) => search(value)}
+                                        placeholder="Search"
+                                        aria-label="Search notes"
+                                        autoComplete="off"
+                                        spellCheck={false}
+                                        enterKeyHint="search"
+                                        className="h-full min-w-0 flex-1 bg-transparent text-[16px] text-neutral-900 outline-none placeholder:text-neutral-400 dark:text-neutral-100 dark:placeholder:text-neutral-500 [&::-webkit-search-cancel-button]:hidden"
+                                    />
+                                    <InputClear
+                                        aria-label="Clear search"
+                                        className={`-mr-1.5 grid size-8 shrink-0 place-items-center rounded-full text-neutral-500 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800 ${focusRing}`}
+                                    >
+                                        <CloseIcon />
+                                    </InputClear>
+                                </InputGroup>
+                            </div>
+                            <div className="mt-2.5 flex flex-wrap gap-2">
+                                <FilterChip
+                                    name="Space"
+                                    shown={activeSpace?.name ?? null}
+                                    empty="All Spaces"
+                                    options={spaces.map((space) => ({ value: String(space.id), label: space.name }))}
+                                    onChoose={(value) => choose({ space: value === null ? null : Number(value) })}
+                                />
+                                {tags.length > 0 || filters.tag !== null ? (
+                                    <FilterChip
+                                        name="Tag"
+                                        shown={filters.tag === null ? null : `#${filters.tag}`}
+                                        empty="All tags"
+                                        options={tags.map((tag) => ({ value: tag, label: `#${tag}` }))}
+                                        onChoose={(value) => choose({ tag: value })}
+                                    />
+                                ) : null}
+                            </div>
+                            {notes.length === 0 ? (
+                                <div className="mt-8 flex flex-col items-center gap-2 text-center">
+                                    <p role="status" className="text-[16px] font-semibold">
+                                        No matches
+                                    </p>
+                                    <Button onClick={clearAll} className={`${quietButton} !w-auto px-4`}>
+                                        Clear all
+                                    </Button>
+                                </div>
+                            ) : (
+                                <>
+                                    {groups.map((group) => (
+                                        <section key={group.label} aria-label={group.label}>
+                                            <SectionLabel>{group.label}</SectionLabel>
+                                            <div className={`overflow-hidden ${card}`}>
+                                                {group.items.map((note) => (
+                                                    <NoteRow
+                                                        key={note.id}
+                                                        note={note}
+                                                        terms={terms}
+                                                        showSpace={filters.space === null}
+                                                        now={now}
+                                                    />
+                                                ))}
+                                            </div>
+                                        </section>
+                                    ))}
+                                    {nextCursor !== null ? (
+                                        <div className="mt-4 space-y-2">
+                                            {loadMoreFailed ? (
+                                                <Notice announce>Couldn’t load more notes. Try again.</Notice>
+                                            ) : null}
+                                            <Button
+                                                onClick={loadMore}
+                                                disabled={loadingMore}
+                                                className={secondaryButton}
+                                            >
+                                                {loadingMore ? 'Loading…' : 'Load more'}
+                                            </Button>
+                                        </div>
+                                    ) : null}
+                                </>
+                            )}
+                        </>
+                    )}
+                </div>
+            </main>
+        </>
+    );
+}
+
+function NoteRow({
+    note,
+    terms,
+    showSpace,
+    now,
+}: {
+    note: ListedNote;
+    terms: string[];
+    showSpace: boolean;
+    now: Date;
+}) {
+    const excerpt = terms.length > 0 && !containsAll(note.title, terms) && note.excerpt !== '' ? note.excerpt : null;
+    return (
+        <ScreenLink
+            href={`/notes/${note.id}`}
+            screen="Notes/Show"
+            change="enter"
+            data-note={note.id}
+            className={`${insetDivider} flex items-center gap-3 px-4 py-3 not-first:before:left-4 outline-none transition-colors duration-150 hover:bg-neutral-50 focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-500)] active:bg-neutral-100 dark:hover:bg-neutral-800/60 dark:focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-400)] dark:active:bg-neutral-800 tight:px-3`}
+        >
+            <span className="min-w-0 flex-1">
+                <span className="block text-[16px] leading-[21px] font-medium [overflow-wrap:anywhere]">
+                    <Highlight text={note.title} terms={terms} />
+                </span>
+                {excerpt !== null ? (
+                    <span
+                        className={`mt-0.5 line-clamp-2 block text-[14px] leading-[19px] [overflow-wrap:anywhere] ${muted}`}
+                    >
+                        <Highlight text={excerpt} terms={terms} />
+                    </span>
+                ) : null}
+                <span className={`mt-1 flex items-baseline gap-x-2 text-[13px] leading-[18px] ${muted}`}>
+                    <span className="flex min-w-0 flex-1 flex-wrap gap-x-2">
+                        {showSpace ? (
+                            <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                                {note.space.name}
+                            </span>
+                        ) : null}
+                        {note.tags.map((tag) => (
+                            <span key={tag} className="[overflow-wrap:anywhere]">
+                                #{tag}
+                            </span>
+                        ))}
+                    </span>
+                    <time dateTime={note.updatedAt} className="shrink-0 tabular-nums">
+                        {rowTime(note.updatedAt, now)}
+                    </time>
+                </span>
+            </span>
+            <ChevronRightIcon />
+        </ScreenLink>
+    );
+}
+
+function FilterChip({
+    name,
+    shown,
+    empty,
+    options,
+    onChoose,
+}: {
+    name: string;
+    shown: string | null;
+    empty: string;
+    options: { value: string; label: string }[];
+    onChoose: (value: string | null) => void;
+}) {
+    const chip = `flex h-9 items-center gap-1.5 rounded-lg text-[15px] font-medium select-none ${focusRing}`;
+    return (
+        <span className="flex">
+            <Menu onAction={(value) => onChoose(value === '' ? null : value)}>
+                <MenuTrigger
+                    aria-label={`${name}: ${shown ?? empty}`}
+                    className={
+                        shown === null
+                            ? `${chip} bg-white px-3 text-neutral-900 ring-1 ring-black/[0.09] hover:bg-neutral-50 dark:bg-neutral-900 dark:text-neutral-100 dark:ring-white/[0.1] dark:hover:bg-neutral-800`
+                            : `${chip} max-w-[60vw] rounded-r-none bg-neutral-900 pr-1.5 pl-3 text-white dark:bg-neutral-100 dark:text-neutral-900`
+                    }
+                >
+                    <span className="truncate">{shown ?? empty}</span>
+                    {shown === null ? <ChevronDownIcon /> : null}
+                </MenuTrigger>
+                <MenuContent
+                    align="start"
+                    sideOffset={6}
+                    collisionPadding={16}
+                    className="z-50 max-h-[min(360px,var(--available-height))] min-w-[200px] overflow-y-auto rounded-[12px] bg-white p-1.5 shadow-[0_8px_30px_rgb(0_0_0/0.14)] ring-1 ring-black/[0.07] outline-none dark:bg-neutral-900 dark:ring-white/[0.1]"
+                >
+                    <MenuItem value="" className={menuItem}>
+                        {empty}
+                    </MenuItem>
+                    {options.map((option) => (
+                        <MenuItem key={option.value} value={option.value} className={menuItem}>
+                            {option.label}
+                        </MenuItem>
+                    ))}
+                </MenuContent>
+            </Menu>
+            {shown !== null ? (
+                <Button
+                    onClick={() => onChoose(null)}
+                    aria-label={`Clear ${name} filter`}
+                    className={`grid h-9 w-8 place-items-center rounded-r-lg bg-neutral-900 pr-1 text-white/80 hover:text-white dark:bg-neutral-100 dark:text-neutral-900/70 dark:hover:text-neutral-900 ${focusRing}`}
+                >
+                    <CloseIcon />
+                </Button>
+            ) : null}
+        </span>
+    );
+}
+
+const menuItem =
+    'flex min-h-10 cursor-default items-center rounded-lg px-3 text-[15px] text-neutral-900 outline-none select-none data-highlighted:bg-neutral-100 dark:text-neutral-100 dark:data-highlighted:bg-neutral-800';
+
+function SearchIcon() {
+    return (
+        <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            className="size-[18px] shrink-0 text-neutral-400 dark:text-neutral-500"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+        >
+            <circle cx="9" cy="9" r="5.5" />
+            <path d="m13.2 13.2 3.3 3.3" />
+        </svg>
+    );
+}
+
+function CloseIcon() {
+    return (
+        <svg
+            aria-hidden="true"
+            viewBox="0 0 16 16"
+            className="size-4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        >
+            <path d="m4 4 8 8M12 4l-8 8" />
+        </svg>
+    );
+}

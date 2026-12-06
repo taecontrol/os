@@ -47,6 +47,12 @@ interface Props {
     clients: ClientListing[];
     pushKey: string | null;
     spaces: SpacesSummary;
+    notes: NotesSummary | null;
+}
+
+interface NotesSummary {
+    count: number;
+    paused: boolean;
 }
 
 const homeRowLimit = 3;
@@ -91,7 +97,18 @@ function signOut() {
     });
 }
 
-function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl, clients, pushKey, spaces }: Props) {
+function HomeScreen({
+    name,
+    email,
+    recentEntries,
+    connections,
+    checkedAt,
+    mcpUrl,
+    clients,
+    pushKey,
+    spaces,
+    notes,
+}: Props) {
     const [creatingSpace, setCreatingSpace] = useState(false);
     const { refreshFailed } = useFreshConnections();
     const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed);
@@ -176,6 +193,23 @@ function HomeScreen({ name, email, recentEntries, connections, checkedAt, mcpUrl
                         </Button>
                     )}
                 </div>
+                {notes !== null ? (
+                    <>
+                        <SectionLabel>Notes</SectionLabel>
+                        <div className={`overflow-hidden ${card}`}>
+                            <Button
+                                render={<ScreenLink href="/notes" screen="Notes/Index" change="enter" />}
+                                className={`${groupRowButton} flex min-h-12 items-center gap-3 px-4 py-2.5 tight:px-3`}
+                            >
+                                <span className="flex-1 text-[16px] leading-[21px] font-medium">All notes</span>
+                                <span className={`text-[15px] tabular-nums ${muted}`}>
+                                    {notes.paused ? 'Paused' : notes.count > 0 ? notes.count : null}
+                                </span>
+                                <ChevronRightIcon />
+                            </Button>
+                        </div>
+                    </>
+                ) : null}
                 <SectionLabel>Connections</SectionLabel>
                 {connections.length === 0 ? (
                     <FirstConnection mcpUrl={mcpUrl} clients={clients} from="home" />

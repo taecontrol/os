@@ -8,7 +8,7 @@ pub fn create() -> Application {
 }
 
 pub fn configure() -> ApplicationBuilder {
-    configure_shipping(Vec::new())
+    configure_shipping(crate::shipped())
 }
 
 pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {

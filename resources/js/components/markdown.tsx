@@ -1,18 +1,28 @@
 import { Fragment, type ReactNode } from 'react';
 
+type ListItem = { text: string; task: 'open' | 'done' | null };
+
 type Block =
     | { kind: 'heading'; level: 1 | 2 | 3; text: string }
     | { kind: 'code'; text: string }
     | { kind: 'quote'; lines: string[] }
-    | { kind: 'unordered'; items: string[] }
+    | { kind: 'unordered'; items: ListItem[] }
     | { kind: 'ordered'; items: string[] }
+    | { kind: 'rule' }
     | { kind: 'paragraph'; lines: string[] };
+
+const rulePattern = /^(?:-[ \t]*){3,}$|^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$/;
+const headingPattern = /^(#{1,6})\s+(.+?)(?:\s+#+)?$/;
+const bulletPattern = /^[-*+]\s+(.*)$/;
+const taskPattern = /^\[([ xX])\]\s+(.*)$/;
 
 function isSafeHref(raw: string): string | null {
     const trimmed = raw.trim();
     try {
         const parsed = new URL(trimmed);
-        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+            return parsed.toString();
+        }
     } catch {
         return null;
     }
@@ -21,7 +31,8 @@ function isSafeHref(raw: string): string | null {
 
 function renderInline(text: string): ReactNode[] {
     const nodes: ReactNode[] = [];
-    const tokenPattern = /!\[([^\]]*)\]\([^)]+\)|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g;
+    const tokenPattern =
+        /!\[([^\]]*)\]\([^)]+\)|\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|~~([^~]+)~~|(?<![\p{L}\p{N}])_([^_\s][^_]*)_(?![\p{L}\p{N}])/gu;
     let last = 0;
     let match: RegExpExecArray | null = tokenPattern.exec(text);
     let key = 0;
@@ -60,14 +71,20 @@ function renderInline(text: string): ReactNode[] {
                     {match[4]}
                 </code>,
             );
-        } else if (match[5] !== undefined) {
+        } else if (match[5] !== undefined || match[6] !== undefined) {
             nodes.push(
                 <strong key={key++} className="font-semibold text-neutral-900 dark:text-neutral-100">
-                    {match[5]}
+                    {match[5] ?? match[6]}
                 </strong>,
             );
-        } else if (match[6] !== undefined) {
-            nodes.push(<em key={key++}>{match[6]}</em>);
+        } else if (match[7] !== undefined || match[9] !== undefined) {
+            nodes.push(<em key={key++}>{match[7] ?? match[9]}</em>);
+        } else if (match[8] !== undefined) {
+            nodes.push(
+                <del key={key++} className="text-neutral-500 dark:text-neutral-400">
+                    {match[8]}
+                </del>,
+            );
         }
         last = match.index + match[0].length;
         match = tokenPattern.exec(text);
@@ -84,8 +101,9 @@ function startsSpecialBlock(trimmed: string) {
     return (
         trimmed === '' ||
         trimmed.startsWith('```') ||
-        /^#{1,3}\s+/.test(trimmed) ||
-        /^[-*]\s+/.test(trimmed) ||
+        rulePattern.test(trimmed) ||
+        headingPattern.test(trimmed) ||
+        bulletPattern.test(trimmed) ||
         /^\d+\.\s+/.test(trimmed) ||
         /^>\s?/.test(trimmed)
     );
@@ -116,7 +134,13 @@ function parseBlocks(source: string): Block[] {
             continue;
         }
 
-        const headingMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+        if (rulePattern.test(trimmed)) {
+            blocks.push({ kind: 'rule' });
+            index += 1;
+            continue;
+        }
+
+        const headingMatch = headingPattern.exec(trimmed);
         if (headingMatch) {
             const hashes = headingMatch[1]?.length ?? 2;
             const level: 1 | 2 | 3 = hashes === 1 ? 1 : hashes === 2 ? 2 : 3;
@@ -138,13 +162,19 @@ function parseBlocks(source: string): Block[] {
             continue;
         }
 
-        if (/^[-*]\s+/.test(trimmed)) {
-            const items: string[] = [];
+        if (bulletPattern.test(trimmed)) {
+            const items: ListItem[] = [];
             while (index < lines.length) {
                 const candidate = (lines[index] ?? '').trim();
-                const itemMatch = /^[-*]\s+(.+)$/.exec(candidate);
-                if (!itemMatch) break;
-                items.push(itemMatch[1] ?? '');
+                const itemMatch = bulletPattern.exec(candidate);
+                if (!itemMatch || rulePattern.test(candidate)) break;
+                const text = itemMatch[1] ?? '';
+                const taskMatch = taskPattern.exec(text);
+                items.push(
+                    taskMatch
+                        ? { text: taskMatch[2] ?? '', task: taskMatch[1] === ' ' ? 'open' : 'done' }
+                        : { text, task: null },
+                );
                 index += 1;
             }
             if (items.length > 0) blocks.push({ kind: 'unordered', items });
@@ -175,6 +205,35 @@ function parseBlocks(source: string): Block[] {
     }
 
     return blocks;
+}
+
+function TaskBox({ done }: { done: boolean }) {
+    return (
+        <span
+            role="img"
+            aria-label={done ? 'Done' : 'Not done'}
+            className={`mt-[3px] grid size-[18px] shrink-0 place-items-center rounded-[5px] ${
+                done
+                    ? 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900'
+                    : 'ring-[1.5px] ring-neutral-400 ring-inset dark:ring-neutral-500'
+            }`}
+        >
+            {done ? (
+                <svg
+                    aria-hidden="true"
+                    viewBox="0 0 16 16"
+                    className="size-3"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2.4}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                >
+                    <path d="m3.5 8.5 3 3 6-7" />
+                </svg>
+            ) : null}
+        </span>
+    );
 }
 
 export function SafeMarkdown({ content }: { content: string }) {
@@ -217,7 +276,7 @@ export function SafeMarkdown({ content }: { content: string }) {
                     return (
                         <pre
                             key={index}
-                            className="overflow-x-auto rounded-lg bg-neutral-100 px-3 py-2.5 font-mono text-[13px] leading-[19px] text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100"
+                            className="rounded-lg bg-neutral-100 px-3 py-2.5 font-mono text-[13px] leading-[19px] break-words whitespace-pre-wrap text-neutral-900 [overflow-wrap:anywhere] dark:bg-neutral-800 dark:text-neutral-100"
                         >
                             <code>{block.text}</code>
                         </pre>
@@ -240,12 +299,31 @@ export function SafeMarkdown({ content }: { content: string }) {
                     );
                 }
 
+                if (block.kind === 'rule') {
+                    return <hr key={index} className="my-1 border-neutral-200 dark:border-neutral-800" />;
+                }
+
                 if (block.kind === 'unordered') {
                     return (
                         <ul key={index} className="list-disc space-y-1.5 pl-5">
-                            {block.items.map((item, itemIndex) => (
-                                <li key={itemIndex}>{renderInline(item)}</li>
-                            ))}
+                            {block.items.map((item, itemIndex) =>
+                                item.task === null ? (
+                                    <li key={itemIndex}>{renderInline(item.text)}</li>
+                                ) : (
+                                    <li key={itemIndex} className="-ml-5 flex list-none items-start gap-2">
+                                        <TaskBox done={item.task === 'done'} />
+                                        <span
+                                            className={
+                                                item.task === 'done'
+                                                    ? 'text-neutral-500 line-through dark:text-neutral-400'
+                                                    : undefined
+                                            }
+                                        >
+                                            {renderInline(item.text)}
+                                        </span>
+                                    </li>
+                                ),
+                            )}
                         </ul>
                     );
                 }

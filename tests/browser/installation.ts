@@ -15,6 +15,19 @@ const startupBudget = 30_000;
 
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 
+function micros(date: Date) {
+    return date
+        .toISOString()
+        .replace(
+            /\.(\d{3})Z$/,
+            (_, millis: string) => `.${millis}${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}Z`,
+        );
+}
+
+function foldedWords(text: string) {
+    return text.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').split(/\s+/).filter(Boolean).join(' ');
+}
+
 export function fingerprint(address: string) {
     return createHash('sha256').update(address).digest('hex').slice(0, 12);
 }
@@ -28,7 +41,7 @@ export class Installation {
     private readonly binary: string;
     private readonly probe: boolean;
 
-    constructor(port: number, options: { probe?: boolean } = {}) {
+    constructor(port: number, options: { probe?: boolean; modules?: string } = {}) {
         this.probe = options.probe ?? false;
         this.binary = this.probe ? probeBinary : defaultBinary;
         this.url = `http://127.0.0.1:${port}`;
@@ -49,6 +62,7 @@ export class Installation {
             LOG_CHANNEL: 'stderr',
             LOG_LEVEL: 'warn',
             ...(options.probe ? { MODULES: 'probe' } : {}),
+            ...(options.modules ? { MODULES: options.modules } : {}),
         };
     }
 
@@ -223,6 +237,70 @@ export class Installation {
                 'INSERT INTO grants (user_id, connection_id, capability, mode, space_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
             )
             .run(this.userId(email), options.connectionId, options.capability, 'allow', options.spaceId, now, now);
+    }
+
+    seedAgentToken(email: string, connectionId: number): string {
+        const token = `os_at_${randomBytes(24).toString('hex')}`;
+        const now = new Date().toISOString();
+        this.db()
+            .prepare(
+                'INSERT INTO agent_tokens (user_id, connection_id, hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+            )
+            .run(this.userId(email), connectionId, createHash('sha256').update(token).digest('hex'), now, now);
+        return token;
+    }
+
+    async callTool(token: string, name: string, args: Record<string, unknown>) {
+        const response = await fetch(`${this.url}/mcp`, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${token}`,
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream',
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+        });
+        if (!response.ok) throw new Error(`${name} answered HTTP ${response.status}`);
+        const reply = (await response.json()) as {
+            result?: { isError: boolean; structuredContent: Record<string, unknown> };
+        };
+        if (!reply.result) throw new Error(`${name} answered ${JSON.stringify(reply)}`);
+        return reply.result;
+    }
+
+    seedNote(
+        email: string,
+        note: { spaceId: number; title: string; body?: string; tags?: string[]; updatedAt?: Date },
+    ): number {
+        const user = this.userId(email);
+        const body = note.body ?? '';
+        const at = micros(note.updatedAt ?? new Date());
+        const result = this.db()
+            .prepare(
+                'INSERT INTO notes (user_id, space_id, title, body, search_key, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)',
+            )
+            .run(user, note.spaceId, note.title, body, `${foldedWords(note.title)}\n${foldedWords(body)}`, at, at);
+        const id = Number(result.lastInsertRowid);
+        for (const tag of note.tags ?? []) {
+            this.db().prepare('INSERT INTO note_tags (user_id, note_id, tag) VALUES (?, ?, ?)').run(user, id, tag);
+        }
+        return id;
+    }
+
+    moveNote(id: number, to: { updatedAt: Date; createdAt?: Date }) {
+        const updated = micros(to.updatedAt);
+        this.db()
+            .prepare('UPDATE notes SET updated_at = ?, created_at = ? WHERE id = ?')
+            .run(updated, micros(to.createdAt ?? to.updatedAt), id);
+    }
+
+    noteCount(email: string): number {
+        const row = this.db()
+            .prepare('SELECT COUNT(*) AS count FROM notes WHERE user_id = ?')
+            .get(this.userId(email)) as {
+            count: number;
+        };
+        return Number(row.count);
     }
 
     spaceGrants(connectionId: number, spaceId: number): string[] {
