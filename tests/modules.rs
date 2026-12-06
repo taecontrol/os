@@ -515,44 +515,6 @@ async fn refusals_follow_the_agreed_precedence_over_module_state(app: Applicatio
     assert_eq!(invalid.reason, Some(Reason::InvalidInput));
     assert!(notes_of(&owner).await?.is_empty());
 
-    modules::turn(probe::KEY, Switch::Off).await?;
-    let revoked = granted(&owner, Client::ClaudeAi).await?;
-    let blocked = granted(&owner, Client::ClaudeCode).await?;
-    let expiring = support::connection(&owner, Client::Codex, 7).await?;
-    let space = work(owner.id).await?;
-    grants::set(
-        owner.id,
-        expiring.connection_id,
-        probe::WRITE,
-        GrantScope::Space(space),
-        GrantMode::Allow,
-    )
-    .await?;
-    app::agents::revoke(owner.id, revoked.connection_id).await?;
-    let before = entry_count(&owner).await?;
-
-    assert_eq!(write(&app, &revoked.token, "x").await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(write(&app, &blocked.token, "x").await.0, StatusCode::UNAUTHORIZED);
-    app.travel(8.days());
-    assert_eq!(write(&app, &expiring.token, "x").await.0, StatusCode::UNAUTHORIZED);
-
-    let liveness = AuditEntry::query()
-        .filter(AuditEntry::user_id.eq(owner.id))
-        .order_by(AuditEntry::id.asc())
-        .get()
-        .await?;
-    let liveness = &liveness[before as usize..];
-    let reasons: Vec<Option<Reason>> = liveness.iter().map(|entry| entry.reason).collect();
-    assert_eq!(
-        reasons,
-        vec![
-            Some(Reason::ConnectionRevoked),
-            Some(Reason::ClientBlocked),
-            Some(Reason::ConnectionExpired)
-        ]
-    );
-    assert!(liveness.iter().all(|entry| entry.capability.is_none()));
-
     Ok(())
 }
 

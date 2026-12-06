@@ -314,7 +314,6 @@ async fn resubscribing_increments_revision_and_spares_subscription_from_stale_41
 
     let owner_clone = owner.clone();
     let endpoint_clone = endpoint.clone();
-    let (transport, _) = FakeTransport::new(move |_| Answer::Gone);
     struct RenewingTransport {
         owner: app::models::User,
         endpoint: String,
@@ -337,7 +336,6 @@ async fn resubscribing_increments_revision_and_spares_subscription_from_stale_41
             })
         }
     }
-    let _ = transport;
     app.swap_as::<dyn PushTransport>(Arc::new(RenewingTransport {
         owner: owner_clone,
         endpoint: endpoint_clone,
