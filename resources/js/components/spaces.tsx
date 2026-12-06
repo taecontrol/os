@@ -989,7 +989,7 @@ async function fetchAccess(connectionId: number): Promise<SpaceAccess> {
 
 type ConnectionStep = { kind: 'pick' } | { kind: 'create' } | { kind: 'pair'; spaceId: number };
 
-export function useConnectionSpaces(connection: Holder) {
+export function useConnectionSpaces(connection: Holder, refreshKey?: string) {
     const [access, setAccess] = useState<SpaceAccess | null>(null);
     const [failed, setFailed] = useState(false);
     const [step, setStep] = useState<ConnectionStep | null>(null);
@@ -1022,7 +1022,7 @@ export function useConnectionSpaces(connection: Holder) {
         return () => {
             current = false;
         };
-    }, [id]);
+    }, [id, refreshKey]);
 
     const back = () => {
         setReturned(true);

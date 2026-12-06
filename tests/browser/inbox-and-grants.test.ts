@@ -418,6 +418,15 @@ void test('a connection sheet shows that connection’s own latest entries from 
     await page.locator(`[data-connection="${quiet}"]`).click();
     await latestShown([backup]);
 
+    const newer = installation.seedEntry(email, {
+        connectionId: quiet,
+        startedAt: now + 60,
+        message: 'Morning summary ready',
+    });
+    const notifySwitch = dialog.getByRole('switch', { name: 'Allow Claude Desktop to send you notifications' });
+    await notifySwitch.click();
+    await latestShown([newer, backup]);
+
     await context.close();
 });
 

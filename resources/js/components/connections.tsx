@@ -397,7 +397,11 @@ function Detail({
     const ended = isEnded(connection);
     const connected = new Date(connection.connectedAt);
     const ends = new Date(connection.endsAt);
-    const spaces = useConnectionSpaces(connection);
+    const checkedAt = (usePage().props as { checkedAt?: string | number }).checkedAt;
+    const spaces = useConnectionSpaces(
+        connection,
+        `${connection.liveness}:${connection.notificationsAllowed}:${checkedAt ?? ''}`,
+    );
     const latest = spaces.recent;
     if (spaces.step) return spaces.step;
     return (
