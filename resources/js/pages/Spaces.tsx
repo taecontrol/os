@@ -9,7 +9,6 @@ import {
     allPaused,
     holdersOf,
     isOpen,
-    reloadPageProps,
     visit,
     type SpaceCapability,
     type SpaceGrantRow,
@@ -83,8 +82,12 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
     function handleMissing() {
         setNotice('This Space was deleted.');
         router.flushAll();
-        hide();
-        void reloadPageProps(['spaces', 'grants', 'capabilities', 'connections', 'checkedAt']);
+        router.visit('/spaces', {
+            replace: true,
+            preserveState: true,
+            preserveScroll: true,
+            only: ['spaces', 'grants', 'capabilities', 'connections', 'selectedSpaceId', 'checkedAt'],
+        });
     }
 
     const row = (space: SpaceListing) => {

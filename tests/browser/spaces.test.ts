@@ -320,8 +320,11 @@ void test('rapid grant toggles, dropped responses, fresh connection reads, inlin
     });
     await writeSwitch.click();
     await readSwitch.click();
+    await sheet.getByRole('button', { name: 'Done' }).click();
     await until(() => installation.spaceGrants(claude, mamasanId).length === 0);
     await page.unroute(`**/connections/${claude}/spaces/${mamasanId}/grants/probe.write`);
+    await sheet.getByRole('button', { name: 'Give access to a Space' }).click();
+    await sheet.getByRole('button', { name: 'Mamasan' }).click();
 
     let droppedOnce = false;
     await page.route(`**/connections/${claude}/spaces/${mamasanId}/grants/probe.write`, async (route) => {
@@ -380,6 +383,22 @@ void test('rapid grant toggles, dropped responses, fresh connection reads, inlin
     } finally {
         installation.setModule('probe', true);
     }
+
+    const secondTab = await context.newPage();
+    await page.goto('/spaces');
+    await page.getByRole('button', { name: /^Mamasan/ }).click();
+    await sheet.getByRole('button', { name: /Claude on iPhone/ }).click();
+    await secondTab.goto('/spaces');
+    await secondTab.getByRole('button', { name: /^Mamasan/ }).click();
+    await secondTab.getByRole('dialog').getByRole('button', { name: 'Delete Space' }).click();
+    await secondTab.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+    await secondTab.getByText('No Spaces yet').waitFor();
+    await secondTab.close();
+
+    await sheet.getByRole('switch', { name: 'Read notes in Mamasan for Claude on iPhone' }).click();
+    await page.getByText('This Space was deleted.').waitFor();
+    await page.getByText('No Spaces yet').waitFor();
+    assert.equal(await page.getByRole('button', { name: /^Mamasan/ }).count(), 0);
 
     await context.close();
 });

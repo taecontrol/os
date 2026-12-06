@@ -450,6 +450,17 @@ export function ToggleRow({
 
 type SyncState = 'idle' | 'confirming' | 'unconfirmed';
 
+const pairQueues = new Map<string, Promise<void>>();
+
+function enqueuePair(key: string, work: () => Promise<void>) {
+    const previous = pairQueues.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(work);
+    pairQueues.set(key, next);
+    void next.finally(() => {
+        if (pairQueues.get(key) === next) pairQueues.delete(key);
+    });
+}
+
 export function PairEditor({
     space,
     connection,
@@ -477,11 +488,11 @@ export function PairEditor({
     const [sync, setSync] = useState<SyncState>('idle');
     const [problem, setProblem] = useState<string | null>(null);
     const [removing, setRemoving] = useState(false);
-    const queue = useRef<Promise<void>>(Promise.resolve());
     const mounted = useRef(true);
     const ended = hasEnded(connection.liveness);
     const paused = allPaused(capabilities);
     const path = `/connections/${connection.id}/spaces/${space.id}`;
+    const queueKey = `${connection.id}:${space.id}`;
 
     useEffect(() => {
         mounted.current = true;
@@ -491,10 +502,9 @@ export function PairEditor({
     }, []);
 
     async function reconcile(): Promise<boolean> {
-        if (!mounted.current) return false;
-        setSync('confirming');
+        if (mounted.current) setSync('confirming');
         const ok = await onSynced();
-        if (!mounted.current) return false;
+        if (!mounted.current) return ok;
         if (ok) {
             setPending({});
             setSync('idle');
@@ -509,14 +519,12 @@ export function PairEditor({
         setProblem(null);
         setPending((current) => ({ ...current, [capability]: on }));
 
-        queue.current = queue.current.then(async () => {
-            if (!mounted.current) return;
+        enqueuePair(queueKey, async () => {
             const outcome = await sendJson(
                 on ? 'PUT' : 'DELETE',
                 `${path}/grants/${capability}`,
                 on ? { mode: 'allow' } : undefined,
             );
-            if (!mounted.current) return;
             if (outcome.kind === 'auth') {
                 window.location.reload();
                 return;
@@ -531,6 +539,7 @@ export function PairEditor({
                 return;
             }
             if (outcome.kind === 'validation') {
+                if (!mounted.current) return;
                 setProblem(outcome.message);
                 setPending((current) => {
                     const next = { ...current };
@@ -563,11 +572,9 @@ export function PairEditor({
         setProblem(null);
         setRemoving(true);
 
-        queue.current = queue.current.then(async () => {
-            if (!mounted.current) return;
+        enqueuePair(queueKey, async () => {
             const outcome = await sendJson('DELETE', path);
-            if (!mounted.current) return;
-            setRemoving(false);
+            if (mounted.current) setRemoving(false);
             if (outcome.kind === 'auth') {
                 window.location.reload();
                 return;
@@ -582,7 +589,7 @@ export function PairEditor({
                 return;
             }
             if (outcome.kind === 'validation') {
-                setProblem(outcome.message);
+                if (mounted.current) setProblem(outcome.message);
                 return;
             }
             if (outcome.kind === 'ok') {
