@@ -70,7 +70,7 @@ export function Page({ name, top, children }: { name: string; top?: ReactNode; c
     return (
         <main
             data-screen={name}
-            className="min-h-dvh px-[calc(var(--safe-left)+16px)] pt-[calc(var(--safe-top)+12px)] pb-[calc(var(--safe-bottom)+32px)] [view-transition-name:screen] roomy:pt-[max(7vh,32px)]"
+            className="px-[calc(var(--safe-left)+16px)] pt-[calc(var(--safe-top)+12px)] pb-[calc(var(--safe-bottom)+32px)] [view-transition-name:screen] roomy:pt-[max(7vh,32px)]"
         >
             <div className="mx-auto w-full max-w-[420px] roomy:max-w-[480px]">
                 {top ?? <div className="h-2" />}

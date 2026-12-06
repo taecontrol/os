@@ -137,7 +137,7 @@ export default function Consent(props: Props) {
             <Head title={`Connect ${props.client}`} />
             <main
                 data-screen="consent"
-                className="flex min-h-dvh flex-col px-[calc(var(--safe-left)+16px)] pt-[calc(var(--safe-top)+28px)] [view-transition-name:screen] tight:pt-[calc(var(--safe-top)+16px)] roomy:justify-center roomy:py-10"
+                className="flex flex-col px-[calc(var(--safe-left)+16px)] pt-[calc(var(--safe-top)+28px)] [view-transition-name:screen] tight:pt-[calc(var(--safe-top)+16px)] roomy:min-h-svh roomy:justify-center roomy:py-10"
             >
                 <form
                     ref={form}

@@ -471,3 +471,93 @@ void test('keyboard focus stays on Done in the connection sheet when a revocatio
 
     await context.close();
 });
+
+void test('short mobile screens size to their content instead of stretching to viewport height', async () => {
+    const email = 'short-screens@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Sol Navarro', {
+        width: 390,
+        height: 844,
+    });
+
+    async function assertNotScrollable(path: string, screen: string) {
+        await page.goto(path);
+        await page.waitForSelector(`main[data-screen=${screen}]`);
+        const metrics = await page.evaluate(() => {
+            window.scrollTo(0, 300);
+            const main = document.querySelector('main');
+            return {
+                bodyHeight: document.body.getBoundingClientRect().height,
+                mainHeight: main ? main.getBoundingClientRect().height : 0,
+                innerHeight: window.innerHeight,
+                scrollHeight: document.documentElement.scrollHeight,
+                clientHeight: document.documentElement.clientHeight,
+                scrollY: window.scrollY,
+            };
+        });
+        assert.ok(
+            metrics.bodyHeight < metrics.innerHeight,
+            `${path}: body height ${metrics.bodyHeight} should stay below viewport ${metrics.innerHeight}`,
+        );
+        assert.ok(
+            metrics.mainHeight < metrics.innerHeight,
+            `${path}: main height ${metrics.mainHeight} should stay below viewport ${metrics.innerHeight}`,
+        );
+        assert.equal(metrics.scrollHeight, metrics.clientHeight, `${path}: should not overflow vertically`);
+        assert.equal(metrics.scrollY, 0, `${path}: should not scroll`);
+    }
+
+    await assertNotScrollable('/inbox', 'inbox');
+    await assertNotScrollable('/spaces', 'spaces');
+    await assertNotScrollable('/connections', 'connections');
+
+    const conn = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude Desktop' });
+    const now = Math.floor(Date.now() / 1000);
+    for (let index = 1; index <= 20; index += 1) {
+        installation.seedEntry(email, {
+            connectionId: conn,
+            outcome: 'succeeded',
+            startedAt: now - index * 60,
+            message: `Scrollable entry ${index}`,
+        });
+    }
+
+    await page.goto('/inbox');
+    await page.waitForSelector('main[data-screen=inbox]');
+    const scrollable = await page.evaluate(() => {
+        window.scrollTo(0, 200);
+        return {
+            scrollHeight: document.documentElement.scrollHeight,
+            clientHeight: document.documentElement.clientHeight,
+            scrollY: window.scrollY,
+        };
+    });
+    assert.ok(scrollable.scrollHeight > scrollable.clientHeight);
+    assert.ok(scrollable.scrollY > 0);
+
+    await context.close();
+
+    const guest = await browser.newContext({
+        baseURL: installation.url,
+        viewport: { width: 390, height: 844 },
+    });
+    const loginPage = await guest.newPage();
+    await loginPage.goto('/login');
+    await loginPage.waitForSelector('main[data-screen=login]');
+    const loginMetrics = await loginPage.evaluate(() => {
+        window.scrollTo(0, 300);
+        const main = document.querySelector('main');
+        return {
+            bodyHeight: document.body.getBoundingClientRect().height,
+            mainHeight: main ? main.getBoundingClientRect().height : 0,
+            innerHeight: window.innerHeight,
+            scrollHeight: document.documentElement.scrollHeight,
+            clientHeight: document.documentElement.clientHeight,
+            scrollY: window.scrollY,
+        };
+    });
+    assert.ok(loginMetrics.bodyHeight < loginMetrics.innerHeight);
+    assert.ok(loginMetrics.mainHeight < loginMetrics.innerHeight);
+    assert.equal(loginMetrics.scrollHeight, loginMetrics.clientHeight);
+    assert.equal(loginMetrics.scrollY, 0);
+    await guest.close();
+});
