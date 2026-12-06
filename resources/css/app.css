@@ -247,6 +247,7 @@ body {
 
 ::view-transition-old(screen),
 ::view-transition-new(screen) {
+    height: auto;
     mix-blend-mode: normal;
     transform-origin: 50% 30%;
 }

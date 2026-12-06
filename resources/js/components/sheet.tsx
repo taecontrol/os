@@ -32,7 +32,7 @@ export function Screen({ name, sheet, children }: { name: string; sheet?: boolea
             ref={main}
             data-screen={name}
             data-short={short ? '' : undefined}
-            className="flex min-h-dvh flex-col pt-[calc(var(--safe-top)+20px)] pr-[calc(var(--safe-right)+16px)] pb-[calc(var(--safe-bottom)+24px)] pl-[calc(var(--safe-left)+16px)] [view-transition-name:screen] short:pt-[calc(var(--safe-top)+12px)] roomy:justify-center roomy:pb-[12vh]"
+            className="flex flex-col pt-[calc(var(--safe-top)+20px)] pr-[calc(var(--safe-right)+16px)] pb-[calc(var(--safe-bottom)+24px)] pl-[calc(var(--safe-left)+16px)] [view-transition-name:screen] short:pt-[calc(var(--safe-top)+12px)] roomy:min-h-svh roomy:justify-center roomy:pb-[12vh]"
         >
             <div
                 className={`relative mx-auto w-full max-w-[380px] ${sheet ? 'roomy:max-w-[444px] roomy:rounded-[22px] roomy:bg-neutral-100/70 roomy:px-8 roomy:pt-9 roomy:pb-8 roomy:shadow-[0_30px_60px_-30px_oklch(0_0_0/0.25)] roomy:ring-1 roomy:ring-black/[0.05] dark:roomy:bg-neutral-900/50 dark:roomy:ring-white/[0.06]' : ''}`}

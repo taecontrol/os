@@ -179,7 +179,7 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
             <Head title={selectedEntry ? `Entry ${selectedEntry.id} · Inbox` : 'Inbox'} />
             <main
                 data-screen="inbox"
-                className="min-h-dvh px-[calc(var(--safe-left)+16px)] pt-[calc(var(--safe-top)+12px)] pb-[calc(var(--safe-bottom)+32px)] [view-transition-name:screen] roomy:pt-[max(5vh,28px)]"
+                className="px-[calc(var(--safe-left)+16px)] pt-[calc(var(--safe-top)+12px)] pb-[calc(var(--safe-bottom)+32px)] [view-transition-name:screen] roomy:pt-[max(5vh,28px)]"
             >
                 <div
                     className={`mx-auto w-full ${
