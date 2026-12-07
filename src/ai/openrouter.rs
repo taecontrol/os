@@ -168,12 +168,7 @@ impl Settings {
         let config = laravel::config();
         let ai = config.section::<Ai>();
         let key = ai.openrouter_key.clone().filter(|key| !key.is_blank())?;
-        let model = ai
-            .embeddings_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|model| !model.is_empty())?
-            .to_owned();
+        let model = ai.embeddings_model().to_owned();
         let Some(endpoint) = endpoint(ai.openrouter_base_url.as_deref()) else {
             tracing::warn!(
                 "OS ignores OpenRouter because OPENROUTER_BASE_URL isn't an HTTPS origin with an empty or /api/v1 path"

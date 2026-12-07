@@ -250,6 +250,58 @@ fn only_https_origins_with_an_empty_or_api_v1_path_are_accepted() {
     }
 }
 
+fn key_only_app() -> Application {
+    app::testing::configure().with_env("OPENROUTER_API_KEY", KEY).create()
+}
+
+fn blank_model_app() -> Application {
+    app::testing::configure()
+        .with_env("OPENROUTER_API_KEY", KEY)
+        .with_env("AI_EMBEDDINGS_MODEL", "   ")
+        .create()
+}
+
+fn chosen_model_app() -> Application {
+    app::testing::configure()
+        .with_env("OPENROUTER_API_KEY", KEY)
+        .with_env("AI_EMBEDDINGS_MODEL", "openai/text-embedding-3-small")
+        .create()
+}
+
+async fn assert_embeds_with(model: &str) -> laravel::Result<()> {
+    let http = client::fake()
+        .with(
+            "openrouter.ai/*",
+            json!({ "model": model, "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }] }),
+        )
+        .prevent_stray_requests();
+
+    let profile = Embeddings::profile().await.expect("OpenRouter is configured");
+    assert_eq!(profile.model, model);
+
+    let response = Embeddings::of(["probe"]).generate().await?;
+    assert_eq!(response.model.model, model);
+    http.assert_sent_count(1)
+        .assert_sent(|request| request.data()["model"] == model);
+
+    Ok(())
+}
+
+#[laravel::test(app = key_only_app)]
+async fn the_key_alone_embeds_with_bge_m3(_app: Application) -> laravel::Result<()> {
+    assert_embeds_with("baai/bge-m3").await
+}
+
+#[laravel::test(app = blank_model_app)]
+async fn a_blank_model_falls_back_to_bge_m3(_app: Application) -> laravel::Result<()> {
+    assert_embeds_with("baai/bge-m3").await
+}
+
+#[laravel::test(app = chosen_model_app)]
+async fn a_configured_model_replaces_bge_m3(_app: Application) -> laravel::Result<()> {
+    assert_embeds_with("openai/text-embedding-3-small").await
+}
+
 #[laravel::test(app = insecure_base_app)]
 async fn an_insecure_base_url_leaves_openrouter_unconfigured(_app: Application) -> laravel::Result<()> {
     let http = client::fake();
