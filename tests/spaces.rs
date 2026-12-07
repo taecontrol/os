@@ -419,7 +419,10 @@ async fn the_schema_scopes_grants_and_space_owned_rows_to_their_user(_app: Appli
             .await?
         }
     };
-    assert_eq!(tables, vec!["audit_entries", "grants", "probe_notes"]);
+    assert_eq!(
+        tables,
+        vec!["audit_entries", "grants", "probe_notes", "transfer_tickets"]
+    );
 
     for table in tables {
         let cascades = space_foreign_key_cascades(driver, &table).await?;

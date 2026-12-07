@@ -107,14 +107,14 @@ pub enum Author {
 }
 
 impl Author {
-    const fn of(connection_id: Option<i64>) -> Self {
+    pub(super) const fn of(connection_id: Option<i64>) -> Self {
         match connection_id {
             Some(id) => Self::Connection(id),
             None => Self::User,
         }
     }
 
-    const fn connection_id(self) -> Option<i64> {
+    pub(super) const fn connection_id(self) -> Option<i64> {
         match self {
             Self::User => None,
             Self::Connection(id) => Some(id),
@@ -159,7 +159,19 @@ impl InSpace {
         }
     }
 
-    fn note(&self, id: NoteId) -> Builder {
+    pub(super) const fn user_id(&self) -> i64 {
+        self.user_id
+    }
+
+    pub(super) fn space(&self) -> &SpaceRef {
+        &self.space
+    }
+
+    pub(super) const fn author(&self) -> Author {
+        self.author
+    }
+
+    pub(super) fn note(&self, id: NoteId) -> Builder {
         db::table("notes")
             .filter(col("user_id").eq(self.user_id) & col("space_id").eq(self.space.id) & col("id").eq(id.0))
     }
@@ -773,15 +785,20 @@ pub async fn update(
 }
 
 pub async fn delete(place: &InSpace, id: NoteId, expected_version: i64) -> laravel::Result<Written<Removed>> {
-    db::transaction_with_attempts(3, async |_| {
+    let (written, claim_ids) = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
         let version: Option<i64> = place.note(id).lock_for_update().value("version").await?;
         let Some(version) = version else {
-            return Ok(Written::NotFound);
+            return Ok((Written::NotFound, Vec::new()));
         };
         if version != expected_version {
-            return Ok(Written::VersionConflict);
+            return Ok((Written::VersionConflict, Vec::new()));
         }
+
+        let claim_ids: Vec<String> = db::table("note_attachments")
+            .filter(col("user_id").eq(place.user_id) & col("note_id").eq(id.0))
+            .pluck("claim_id")
+            .await?;
 
         let deleted = place
             .note(id)
@@ -789,15 +806,28 @@ pub async fn delete(place: &InSpace, id: NoteId, expected_version: i64) -> larav
             .delete()
             .await?;
         if deleted != 1 {
-            return Ok(Written::VersionConflict);
+            return Ok((Written::VersionConflict, Vec::new()));
         }
 
-        Ok(Written::Done(Removed {
-            id,
-            space: place.space.clone(),
-        }))
+        Ok((
+            Written::Done(Removed {
+                id,
+                space: place.space.clone(),
+            }),
+            claim_ids,
+        ))
     })
-    .await
+    .await?;
+
+    if !claim_ids.is_empty() && matches!(written, Written::Done(_)) {
+        let keys: Vec<String> = claim_ids
+            .iter()
+            .map(|claim_id| crate::storage_claims::object_key(claim_id))
+            .collect();
+        crate::storage_claims::delete_objects(&keys).await;
+    }
+
+    Ok(written)
 }
 
 pub async fn connections_named(user_id: i64, authors: &[Author]) -> laravel::Result<HashMap<i64, NamedConnection>> {

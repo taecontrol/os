@@ -238,7 +238,11 @@ pub fn json_object(value: Value) -> Arc<JsonObject> {
 }
 
 pub fn reply_ok(text: impl Into<String>, structured: Value) -> CallToolResult {
-    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+    reply_blocks(vec![ContentBlock::text(text)], structured)
+}
+
+pub fn reply_blocks(blocks: Vec<ContentBlock>, structured: Value) -> CallToolResult {
+    let mut result = CallToolResult::success(blocks);
     result.structured_content = Some(structured);
     result
 }

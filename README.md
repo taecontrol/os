@@ -80,7 +80,7 @@ pnpm run build
 
 ## Deploy to Laravel Cloud
 
-Create an application on [Laravel Cloud](https://laravel.com/cloud) pointing at this repository, attach a PostgreSQL database, and configure the environment commands:
+Create an application on [Laravel Cloud](https://laravel.com/cloud) pointing at this repository, attach a PostgreSQL database and a private Object Storage bucket (set as the default disk for file attachments), and configure the environment commands:
 
 - Build commands:
 

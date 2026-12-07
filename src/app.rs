@@ -8,6 +8,8 @@ use crate::http::middleware::{HandleInertiaRequests, guard_mcp_origin};
 use crate::models::PrimaryUsers;
 use crate::modules::{self, Module, Modules};
 use crate::routes;
+use crate::storage_claims;
+use crate::transfers;
 
 pub fn configure() -> ApplicationBuilder {
     configure_shipping(shipped())
@@ -20,6 +22,7 @@ pub fn shipped() -> Vec<Module> {
 pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
+            providers.add(storage_claims::Provider);
             providers.add(Modules::new(modules));
         })
         .with_migrations(laravel::db::migrations!("database/migrations"))
@@ -46,6 +49,7 @@ pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
             middleware.replace(TrimStrings::except(["body"]));
             middleware.replace(ConvertEmptyStringsToNull::except(["body", "title"]));
             middleware.append(guard_mcp_origin);
+            middleware.append(transfers::audit_rejected_payloads);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });

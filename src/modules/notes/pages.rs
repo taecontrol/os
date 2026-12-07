@@ -1,4 +1,6 @@
 use laravel::auth::Authenticated;
+use laravel::http::UploadedFile;
+use laravel::http::middleware::{LimitBody, LimitUploads, Timeout};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -7,6 +9,9 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::KEY;
+use super::attachments::{
+    self, Attached, AttachmentId, Bytes, FileName, Incoming, NameError, RemovedOutcome, UploadKey,
+};
 use super::store::{self, Author, Cursor, Draft, Filter, InSpace, NoteId, Patch, SpaceRef, Summary, Within, Written};
 use super::text::{Body, Problem, Tags, Terms, Title};
 use crate::http::handlers::space_grants;
@@ -20,12 +25,21 @@ pub fn routes(route: &mut Router) {
     route.get("/notes", index);
     route.get("/notes/new", create);
     route.get("/notes/{note}", show);
+    route.get("/notes/{note}/attachments/{attachment}", download_attachment);
 }
 
-pub fn write_routes(route: &mut Router) {
-    route.post("/notes", store);
-    route.patch("/notes/{note}", update);
-    route.delete("/notes/{note}", destroy);
+pub fn write_routes(uploads: LimitUploads) -> impl FnOnce(&mut Router) + 'static {
+    move |route: &mut Router| {
+        route.post("/notes", store);
+        route.patch("/notes/{note}", update);
+        route.delete("/notes/{note}", destroy);
+        route.post("/notes/{note}/attachments", attach_file).middleware((
+            uploads,
+            LimitBody::bytes(8_192),
+            Timeout::after(5.minutes()),
+        ));
+        route.delete("/notes/{note}/attachments/{attachment}", detach_file);
+    }
 }
 
 #[laravel::query]
@@ -66,6 +80,15 @@ pub struct NoteChanges {
 pub struct NoteRemoval {
     #[validate(required, min_value(1))]
     expected_version: Option<i64>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct NewAttachment {
+    #[validate(required)]
+    file: UploadedFile,
+    filename: Option<String>,
+    submission_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -122,6 +145,17 @@ struct Shown {
     updated_at: Timestamp,
     created_by: Byline,
     edited_by: Byline,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShownAttachment {
+    id: AttachmentId,
+    filename: String,
+    media_type: String,
+    size_bytes: i64,
+    created_at: Timestamp,
+    added_by: Byline,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -185,14 +219,25 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
     Ok(page)
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Page> {
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    Params(id): Params<i64>,
+    request: Request,
+) -> laravel::Result<Page> {
     let Some(id) = NoteId::parse(id) else {
         laravel::abort!(404);
     };
     let Some(note) = store::get(&Within::owner(&user), id).await? else {
         laravel::abort!(404);
     };
-    let named = store::connections_named(user.id, &[note.created_by, note.edited_by]).await?;
+    let confirmed_upload = match request.header("x-upload-key").and_then(UploadKey::parse) {
+        Some(key) => attachments::find_owner_upload(user.id, id, &key).await?,
+        None => None,
+    };
+    let listed_attachments = attachments::list(&Within::owner(&user), id).await?;
+    let mut authors = vec![note.created_by, note.edited_by];
+    authors.extend(listed_attachments.iter().map(|attachment| attachment.added_by));
+    let named = store::connections_named(user.id, &authors).await?;
     let byline = |author: Author| match author {
         Author::User => Byline::You,
         Author::Connection(id) => named.get(&id).map_or(Byline::Removed, |connection| Byline::Connection {
@@ -200,6 +245,17 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
             status: connection.liveness,
         }),
     };
+    let shown_attachments: Vec<ShownAttachment> = listed_attachments
+        .into_iter()
+        .map(|attachment| ShownAttachment {
+            id: attachment.id,
+            filename: attachment.filename,
+            media_type: attachment.media_type,
+            size_bytes: attachment.size_bytes,
+            created_at: attachment.created_at,
+            added_by: byline(attachment.added_by),
+        })
+        .collect();
     let shown = Shown {
         id: note.id,
         created_by: byline(note.created_by),
@@ -219,6 +275,9 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
         props! {
             account => user.id,
             note => shown,
+            attachments => shown_attachments,
+            attachmentMaxBytes => attachments::max_bytes(),
+            confirmedUpload => confirmed_upload,
             tags => inertia::optional(async move || store::tags(&Within::owner(&user)).await),
             paused => is_paused().await?,
             checkedAt => laravel::now().timestamp(),
@@ -323,6 +382,118 @@ pub async fn destroy(
             invalid!(expected_version => "This note changed since you opened it. Check it, then delete it again.");
         }
         Written::NotFound => laravel::abort!(404),
+    }
+}
+
+pub async fn attach_file(
+    Authenticated(user): Authenticated<User>,
+    Params(id): Params<i64>,
+    input: ValidRequest<NewAttachment>,
+) -> laravel::Result<Response> {
+    let expects_json = space_grants::wants_json(input.request());
+    let (body, _) = input.into_parts();
+    let owned = owned_place(&user, id).await?;
+    let raw_name = body.filename.as_deref().unwrap_or_else(|| body.file.client_name());
+    let name = match FileName::parse(raw_name) {
+        Ok(name) => name,
+        Err(NameError::Empty) => invalid!(file => "Choose a file with a valid name."),
+        Err(NameError::TooLong) => invalid!(file => "File names can be at most 255 characters."),
+    };
+    let upload_key = body.submission_key.as_deref().and_then(UploadKey::parse);
+
+    match attachments::attach(
+        &owned.place,
+        owned.id,
+        Incoming {
+            name,
+            bytes: Bytes::Received(body.file),
+            upload_key,
+            check_module_on: true,
+        },
+    )
+    .await?
+    {
+        Attached::New(info) | Attached::AlreadyAttached(info) => {
+            if expects_json {
+                Ok(private_json(json!({ "id": info.id.get() })))
+            } else {
+                Ok(Redirect::to(format!("/notes/{}", owned.id.get())).into_response())
+            }
+        }
+        Attached::TooLarge { max_bytes } => {
+            invalid!(file => format!("Files can be up to {}.", format_size(max_bytes)));
+        }
+        Attached::NoteFull => {
+            invalid!(file => format!(
+                "A note can have at most {} attachments.",
+                attachments::ATTACHMENTS_PER_NOTE_MAX
+            ));
+        }
+        Attached::NoteMissing => laravel::abort!(404),
+        Attached::ModulePaused => Err(laravel::abort_with(
+            409,
+            "Notes is turned off on this OS right now, so nothing was changed. Your data is kept, and you can still read it.",
+        )),
+        Attached::Expired => Err(laravel::abort_with(
+            408,
+            "The upload took too long to finish. Try attaching the file again.",
+        )),
+    }
+}
+
+pub async fn detach_file(
+    Authenticated(user): Authenticated<User>,
+    Params((note_id, attachment_id)): Params<(i64, i64)>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let Some(attachment_id) = AttachmentId::parse(attachment_id) else {
+        laravel::abort!(404);
+    };
+    let owned = owned_place(&user, note_id).await?;
+
+    match attachments::remove(&owned.place, attachment_id, Some(owned.id), true).await? {
+        RemovedOutcome::Done(_) => {
+            if space_grants::wants_json(&request) {
+                Ok(private_json(json!({ "removed": true })))
+            } else {
+                Ok(Redirect::to(format!("/notes/{}", owned.id.get())).into_response())
+            }
+        }
+        RemovedOutcome::NotFound => laravel::abort!(404),
+        RemovedOutcome::ModulePaused => Err(laravel::abort_with(
+            409,
+            "Notes is turned off on this OS right now, so nothing was changed. Your data is kept, and you can still read it.",
+        )),
+    }
+}
+
+pub async fn download_attachment(
+    Authenticated(user): Authenticated<User>,
+    Params((note_id, attachment_id)): Params<(i64, i64)>,
+) -> laravel::Result<Response> {
+    let (Some(note_id), Some(attachment_id)) = (NoteId::parse(note_id), AttachmentId::parse(attachment_id)) else {
+        laravel::abort!(404);
+    };
+    let Some(stored) = attachments::find_for_note(&Within::owner(&user), note_id, attachment_id).await? else {
+        laravel::abort!(404);
+    };
+
+    attachments::download(&stored)
+}
+
+fn format_size(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    const KIB: u64 = 1024;
+    if bytes >= MIB {
+        if bytes.is_multiple_of(MIB) {
+            format!("{} MB", bytes / MIB)
+        } else {
+            format!("{:.1} MB", bytes as f64 / MIB as f64)
+        }
+    } else if bytes >= KIB {
+        format!("{} KB", bytes / KIB)
+    } else {
+        format!("{bytes} B")
     }
 }
 

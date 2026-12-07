@@ -95,6 +95,24 @@ pub async fn authenticate(bearer: Option<&str>) -> Result<Agent, Refusal> {
         .map_err(Refusal::Unavailable)?
         .ok_or(Refusal::Invalid)?;
 
+    admit(connection, now).await
+}
+
+pub async fn resume(user_id: i64, connection_id: i64) -> Result<Agent, Refusal> {
+    let now = laravel::now().timestamp();
+
+    let connection = Connection::query()
+        .use_write_connection()
+        .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(user_id))
+        .first()
+        .await
+        .map_err(Refusal::Unavailable)?
+        .ok_or(Refusal::Invalid)?;
+
+    admit(connection, now).await
+}
+
+async fn admit(connection: Connection, now: Timestamp) -> Result<Agent, Refusal> {
     let liveness = connection.liveness(now);
     if liveness != Liveness::Active {
         if gate::refuse_connection(connection.user_id, connection.id, liveness)

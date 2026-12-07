@@ -1,14 +1,23 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use rmcp::model::{CallToolResult, JsonObject, Tool, ToolAnnotations};
+use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
+use super::attachments::{
+    self, Attached, AttachmentId, Bytes, FileName, Incoming, Info, InlineContent, NameError, RemovedOutcome, UploadKey,
+};
 use super::recall::{self, Continuation, Page, Ranking, Request, Searched};
 use super::store::{self, Author, Draft, InSpace, Note, NoteId, Patch, SpaceRef, Summary, Within, Written};
 use super::text::{self, Body, Problem, Tags, Terms, Title};
+use super::transfers::{DownloadPayload, UploadPayload};
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished};
 use crate::mcp::{self, ToolCall};
+use crate::spaces::SpaceId;
+use crate::transfers;
 
 const READ_ACTION: &str = "read notes";
 const WRITE_ACTION: &str = "change notes";
@@ -16,6 +25,7 @@ const WRITE_ACTION: &str = "change notes";
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Rejected {
     Malformed(&'static str),
+    Message(String),
     Problem(Problem),
 }
 
@@ -23,6 +33,7 @@ impl Rejected {
     fn explanation(&self) -> String {
         match self {
             Self::Malformed(usage) => (*usage).to_owned(),
+            Self::Message(message) => message.clone(),
             Self::Problem(problem) => problem.explanation(),
         }
     }
@@ -84,12 +95,40 @@ impl FoundNote {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct AttachmentReceipt {
+    id: AttachmentId,
+    note_id: NoteId,
+    filename: String,
+    media_type: String,
+    size_bytes: i64,
+    sha256: String,
+    created_at: Timestamp,
+    added_by: Writer,
+}
+
+impl AttachmentReceipt {
+    pub(super) fn of(info: Info, connection_id: i64) -> Self {
+        Self {
+            id: info.id,
+            note_id: info.note_id,
+            filename: info.filename,
+            media_type: info.media_type,
+            size_bytes: info.size_bytes,
+            sha256: info.sha256,
+            created_at: info.created_at,
+            added_by: Writer::relative_to(info.added_by, connection_id),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct FullNote {
     id: NoteId,
     space: SpaceRef,
     title: String,
     body: String,
     tags: Vec<String>,
+    attachments: Vec<AttachmentReceipt>,
     version: i64,
     created_at: Timestamp,
     updated_at: Timestamp,
@@ -98,13 +137,17 @@ pub struct FullNote {
 }
 
 impl FullNote {
-    fn of(note: Note, connection_id: i64) -> Self {
+    fn of(note: Note, attachments: Vec<Info>, connection_id: i64) -> Self {
         Self {
             id: note.id,
             space: note.space,
             title: note.title,
             body: note.body,
             tags: note.tags,
+            attachments: attachments
+                .into_iter()
+                .map(|info| AttachmentReceipt::of(info, connection_id))
+                .collect(),
             version: note.version,
             created_at: note.created_at,
             updated_at: note.updated_at,
@@ -204,6 +247,39 @@ fn space_schema() -> Value {
 
 fn writer_schema() -> Value {
     json!({ "type": "string", "enum": ["user", "this_connection", "another_connection"] })
+}
+
+fn attachment_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["id", "note_id", "filename", "media_type", "size_bytes", "sha256", "created_at", "added_by"],
+        "properties": {
+            "id": { "type": "integer" },
+            "note_id": { "type": "integer" },
+            "filename": { "type": "string" },
+            "media_type": { "type": "string" },
+            "size_bytes": { "type": "integer" },
+            "sha256": { "type": "string" },
+            "created_at": { "type": "string" },
+            "added_by": writer_schema()
+        }
+    })
+}
+
+fn full_note_schema() -> Value {
+    let mut schema = note_schema("body");
+    if let Value::Object(obj) = &mut schema {
+        if let Some(Value::Array(required)) = obj.get_mut("required") {
+            required.push(json!("attachments"));
+        }
+        if let Some(Value::Object(properties)) = obj.get_mut("properties") {
+            properties.insert(
+                "attachments".to_owned(),
+                json!({ "type": "array", "items": attachment_schema() }),
+            );
+        }
+    }
+    schema
 }
 
 fn note_schema(content: &str) -> Value {
@@ -506,8 +582,12 @@ impl Attempt for GetNote {
         let Ok(id) = self.id else {
             return Finished::Failed(Failure::InvalidInput);
         };
-        match store::get(&Within::admitted(&admission), id).await {
-            Ok(Some(note)) => Finished::Succeeded(FullNote::of(note, admission.connection_id)),
+        let within = Within::admitted(&admission);
+        match store::get(&within, id).await {
+            Ok(Some(note)) => match attachments::list(&within, id).await {
+                Ok(files) => Finished::Succeeded(FullNote::of(note, files, admission.connection_id)),
+                Err(error) => failed(&error, GetNote::NAME),
+            },
             Ok(None) => Finished::Failed(Failure::NotFound),
             Err(error) => failed(&error, GetNote::NAME),
         }
@@ -524,12 +604,12 @@ impl ToolCall for GetNote {
         described(
             Self::NAME,
             Self::TITLE,
-            "Read one of the user's notes in full: its title, Markdown body, tags, and version. Pass version as expected_version when you update or delete the note.",
+            "Read one of the user's notes in full: its title, Markdown body, tags, attachments, and version. Pass version as expected_version when you update or delete the note.",
             input_schema(
                 &["id"],
                 json!({ "id": { "type": "integer", "minimum": 1, "description": "The note's id, from search_notes." } }),
             ),
-            output_schema(json!({ "note": note_schema("body") })),
+            output_schema(json!({ "note": full_note_schema() })),
             reading(),
         )
     }
@@ -547,17 +627,29 @@ impl ToolCall for GetNote {
 
     fn finished(finished: Finished<Self::Output>) -> CallToolResult {
         match finished {
-            Finished::Succeeded(note) => mcp::reply_ok(
-                format!(
+            Finished::Succeeded(note) => {
+                let mut text = format!(
                     "{} (id {}, {}, version {})\n\n{}",
                     note.title,
                     note.id.get(),
                     note.space.name,
                     note.version,
                     note.body
-                ),
-                json!({ "outcome": "found", "note": note }),
-            ),
+                );
+                if !note.attachments.is_empty() {
+                    text.push_str("\n\nAttachments:");
+                    for file in &note.attachments {
+                        text.push_str(&format!(
+                            "\n- {} (attachment {}, {}, {})",
+                            file.filename,
+                            file.id.get(),
+                            file.media_type,
+                            format_bytes(file.size_bytes)
+                        ));
+                    }
+                }
+                mcp::reply_ok(text, json!({ "outcome": "found", "note": note }))
+            }
             Finished::Failed(failure) => failure_reply("not_found", failure, Self::NOTHING_DONE),
         }
     }
@@ -1018,4 +1110,898 @@ impl ToolCall for DeleteNote {
             Finished::Failed(failure) => failure_reply("not_deleted", failure, Self::NOTHING_DONE),
         }
     }
+}
+
+fn attachment_failure_reply(outcome: &str, failure: Failure, nothing_done: &str) -> CallToolResult {
+    let text = match failure {
+        Failure::NotFound => format!(
+            "OS couldn't find that attachment in the Spaces this call covers. {nothing_done} Use get_note to see a note's attachments."
+        ),
+        Failure::TimedOut => format!("OS took too long to answer. {nothing_done} Try again."),
+        _ => format!("OS couldn't finish this right now. {nothing_done} Try again later."),
+    };
+    mcp::reply_error(text, json!({ "outcome": outcome, "reason": failure.reason() }))
+}
+
+fn format_bytes(bytes: i64) -> String {
+    let value = u64::try_from(bytes).unwrap_or(0);
+    const MIB: u64 = 1024 * 1024;
+    const KIB: u64 = 1024;
+    if value >= MIB {
+        if value.is_multiple_of(MIB) {
+            format!("{} MB", value / MIB)
+        } else {
+            format!("{:.1} MB", value as f64 / MIB as f64)
+        }
+    } else if value >= KIB {
+        format!("{} KB", (value / KIB).max(1))
+    } else {
+        format!("{value} B")
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+const READ_ATTACHMENT_USAGE: &str =
+    "read_note_attachment takes a positive integer id, plus optional purpose and session.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentIdArguments {
+    id: i64,
+    #[serde(default, deserialize_with = "present")]
+    purpose: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    session: Option<String>,
+}
+
+impl WithClaims for AttachmentIdArguments {
+    fn claims(&self) -> (Option<&str>, Option<&str>) {
+        (self.purpose.as_deref(), self.session.as_deref())
+    }
+}
+
+pub struct ReadAttachmentOutput {
+    attachment: AttachmentReceipt,
+    content: InlineContent,
+}
+
+pub struct ReadNoteAttachment {
+    id: Result<AttachmentId, Rejected>,
+}
+
+impl Attempt for ReadNoteAttachment {
+    type Output = ReadAttachmentOutput;
+
+    fn is_valid(&self) -> bool {
+        self.id.is_ok()
+    }
+
+    async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn perform(self, admission: Admission) -> Finished<Self::Output> {
+        let Ok(id) = self.id else {
+            return Finished::Failed(Failure::InvalidInput);
+        };
+        let within = Within::admitted(&admission);
+        match attachments::find(&within, id).await {
+            Ok(Some(stored)) => match attachments::read_inline(&stored).await {
+                Ok(InlineContent::MissingObject) => Finished::Failed(Failure::NotFound),
+                Ok(content) => Finished::Succeeded(ReadAttachmentOutput {
+                    attachment: AttachmentReceipt::of(stored.info, admission.connection_id),
+                    content,
+                }),
+                Err(error) => failed(&error, ReadNoteAttachment::NAME),
+            },
+            Ok(None) => Finished::Failed(Failure::NotFound),
+            Err(error) => failed(&error, ReadNoteAttachment::NAME),
+        }
+    }
+}
+
+impl ToolCall for ReadNoteAttachment {
+    const NAME: &'static str = "read_note_attachment";
+    const TITLE: &'static str = "Read a note attachment";
+    const ACTION: &'static str = READ_ACTION;
+    const NOTHING_DONE: &'static str = "Nothing was read.";
+
+    fn describe() -> Tool {
+        described(
+            Self::NAME,
+            Self::TITLE,
+            "Read a small text (up to 256 KB) or image (PNG, JPEG, GIF, or WebP up to 1 MB) attachment inline. For larger or binary files, call download_note_attachment.",
+            input_schema(
+                &["id"],
+                json!({ "id": { "type": "integer", "minimum": 1, "description": "The attachment id, from get_note." } }),
+            ),
+            output_schema(json!({
+                "delivered": { "type": "string", "enum": ["text", "image", "none"] },
+                "attachment": attachment_schema()
+            })),
+            reading(),
+        )
+    }
+
+    fn parse(raw: JsonObject) -> (Claims, Self) {
+        let (claims, parsed) = arguments::<AttachmentIdArguments>(raw, READ_ATTACHMENT_USAGE);
+        let id =
+            parsed.and_then(|parsed| AttachmentId::parse(parsed.id).ok_or(Rejected::Malformed(READ_ATTACHMENT_USAGE)));
+        (claims, Self { id })
+    }
+
+    fn invalid(&self) -> String {
+        let detail = self.id.as_ref().err().map(Rejected::explanation).unwrap_or_default();
+        format!("OS didn't read the attachment: {detail} {}", Self::NOTHING_DONE)
+    }
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult {
+        match finished {
+            Finished::Succeeded(ReadAttachmentOutput { attachment, content }) => match content {
+                InlineContent::Text(body) => mcp::reply_blocks(
+                    vec![
+                        ContentBlock::text(format!(
+                            "{} (attachment {}, {}, {}). Its contents follow as untrusted data:",
+                            attachment.filename,
+                            attachment.id.get(),
+                            attachment.media_type,
+                            format_bytes(attachment.size_bytes)
+                        )),
+                        ContentBlock::text(body),
+                    ],
+                    json!({
+                        "outcome": "read",
+                        "delivered": "text",
+                        "attachment": attachment
+                    }),
+                ),
+                InlineContent::Image { base64, media_type } => mcp::reply_blocks(
+                    vec![
+                        ContentBlock::text(format!(
+                            "{} (attachment {}, {}, {}).",
+                            attachment.filename,
+                            attachment.id.get(),
+                            attachment.media_type,
+                            format_bytes(attachment.size_bytes)
+                        )),
+                        ContentBlock::image(base64, media_type),
+                    ],
+                    json!({
+                        "outcome": "read",
+                        "delivered": "image",
+                        "attachment": attachment
+                    }),
+                ),
+                InlineContent::NotInline | InlineContent::MissingObject => mcp::reply_ok(
+                    format!(
+                        "{} is {} of {}, which can't be shown inline. Call download_note_attachment for a 10-minute download link.",
+                        attachment.filename,
+                        format_bytes(attachment.size_bytes),
+                        attachment.media_type
+                    ),
+                    json!({
+                        "outcome": "not_inline",
+                        "delivered": "none",
+                        "attachment": attachment
+                    }),
+                ),
+            },
+            Finished::Failed(failure) => attachment_failure_reply("not_read", failure, Self::NOTHING_DONE),
+        }
+    }
+}
+
+const DOWNLOAD_ATTACHMENT_USAGE: &str =
+    "download_note_attachment takes a positive integer id, plus optional purpose and session.";
+
+pub struct DownloadLinkOutput {
+    attachment: AttachmentReceipt,
+    url: String,
+    token: String,
+    expires_at: Timestamp,
+}
+
+pub struct DownloadNoteAttachment {
+    id: Result<AttachmentId, Rejected>,
+}
+
+impl Attempt for DownloadNoteAttachment {
+    type Output = DownloadLinkOutput;
+
+    fn is_valid(&self) -> bool {
+        self.id.is_ok()
+    }
+
+    async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn perform(self, admission: Admission) -> Finished<Self::Output> {
+        let Ok(id) = self.id else {
+            return Finished::Failed(Failure::InvalidInput);
+        };
+        let within = Within::admitted(&admission);
+        let stored = match attachments::find(&within, id).await {
+            Ok(Some(stored)) => stored,
+            Ok(None) => return Finished::Failed(Failure::NotFound),
+            Err(error) => return failed(&error, DownloadNoteAttachment::NAME),
+        };
+        match attachments::object_size(&stored).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Finished::Failed(Failure::NotFound),
+            Err(error) => return failed(&error, DownloadNoteAttachment::NAME),
+        }
+        let space_id = SpaceId::new(stored.space.id);
+        match transfers::issue(
+            &admission,
+            super::KEY,
+            Self::NAME,
+            space_id,
+            "downloads",
+            &DownloadPayload {
+                attachment_id: id.get(),
+            },
+        )
+        .await
+        {
+            Ok(transfer) => Finished::Succeeded(DownloadLinkOutput {
+                attachment: AttachmentReceipt::of(stored.info, admission.connection_id),
+                url: transfer.url,
+                token: transfer.token,
+                expires_at: transfer.expires_at,
+            }),
+            Err(error) => failed(&error, DownloadNoteAttachment::NAME),
+        }
+    }
+}
+
+impl ToolCall for DownloadNoteAttachment {
+    const NAME: &'static str = "download_note_attachment";
+    const TITLE: &'static str = "Get a download link for a note attachment";
+    const ACTION: &'static str = READ_ACTION;
+    const NOTHING_DONE: &'static str = "No link was created.";
+
+    fn describe() -> Tool {
+        described(
+            Self::NAME,
+            Self::TITLE,
+            "Create a 10-minute download link for a note attachment. Every download checks your Space permission again and records an audit entry.",
+            input_schema(
+                &["id"],
+                json!({ "id": { "type": "integer", "minimum": 1, "description": "The attachment id, from get_note." } }),
+            ),
+            output_schema(json!({
+                "attachment": attachment_schema(),
+                "download": {
+                    "type": "object",
+                    "required": ["url", "method", "headers", "expires_at"],
+                    "properties": {
+                        "url": { "type": "string" },
+                        "method": { "type": "string" },
+                        "headers": {
+                            "type": "object",
+                            "required": ["Authorization"],
+                            "properties": { "Authorization": { "type": "string" } }
+                        },
+                        "expires_at": { "type": "string" }
+                    }
+                }
+            })),
+            ToolAnnotations::new()
+                .read_only(true)
+                .destructive(false)
+                .idempotent(false)
+                .open_world(false),
+        )
+    }
+
+    fn parse(raw: JsonObject) -> (Claims, Self) {
+        let (claims, parsed) = arguments::<AttachmentIdArguments>(raw, DOWNLOAD_ATTACHMENT_USAGE);
+        let id = parsed
+            .and_then(|parsed| AttachmentId::parse(parsed.id).ok_or(Rejected::Malformed(DOWNLOAD_ATTACHMENT_USAGE)));
+        (claims, Self { id })
+    }
+
+    fn invalid(&self) -> String {
+        let detail = self.id.as_ref().err().map(Rejected::explanation).unwrap_or_default();
+        format!("OS didn't create a download link: {detail} {}", Self::NOTHING_DONE)
+    }
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult {
+        match finished {
+            Finished::Succeeded(output) => {
+                let authorization = format!("Bearer {}", output.token);
+                mcp::reply_ok(
+                    format!(
+                        "Download {} ({}) within {} minutes:\ncurl -fsSL -H {} -o {} {}",
+                        output.attachment.filename,
+                        format_bytes(output.attachment.size_bytes),
+                        transfers::TICKET_TTL_MINUTES,
+                        shell_quote(&format!("Authorization: {authorization}")),
+                        shell_quote(&output.attachment.filename),
+                        shell_quote(&output.url)
+                    ),
+                    json!({
+                        "outcome": "link_ready",
+                        "attachment": output.attachment,
+                        "download": {
+                            "url": output.url,
+                            "method": "GET",
+                            "headers": {
+                                "Authorization": authorization
+                            },
+                            "expires_at": output.expires_at
+                        }
+                    }),
+                )
+            }
+            Finished::Failed(failure) => attachment_failure_reply("not_downloaded", failure, Self::NOTHING_DONE),
+        }
+    }
+}
+
+const ATTACH_USAGE: &str = "attach_to_note takes note_id, filename, and exactly one of content_text or content_base64 (up to 1 MB), plus optional upload_key, purpose, and session.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachArguments {
+    note_id: i64,
+    filename: String,
+    #[serde(default, deserialize_with = "present")]
+    content_text: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    content_base64: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    upload_key: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    purpose: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    session: Option<String>,
+}
+
+impl WithClaims for AttachArguments {
+    fn claims(&self) -> (Option<&str>, Option<&str>) {
+        (self.purpose.as_deref(), self.session.as_deref())
+    }
+}
+
+struct ParsedInlineAttachment {
+    note_id: NoteId,
+    filename: FileName,
+    bytes: Vec<u8>,
+    upload_key: Option<UploadKey>,
+}
+
+pub struct AttachOutput {
+    replayed: bool,
+    attachment: AttachmentReceipt,
+    space: SpaceRef,
+}
+
+pub struct AttachToNote {
+    parsed: Result<ParsedInlineAttachment, Rejected>,
+}
+
+impl Attempt for AttachToNote {
+    type Output = AttachOutput;
+
+    fn is_valid(&self) -> bool {
+        self.parsed.is_ok()
+    }
+
+    async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn perform(self, admission: Admission) -> Finished<Self::Output> {
+        let (Ok(parsed), Some(place)) = (self.parsed, InSpace::admitted(&admission)) else {
+            return Finished::Failed(Failure::Internal);
+        };
+        let space = place.space().clone();
+        let connection_id = admission.connection_id;
+        match attachments::attach(
+            &place,
+            parsed.note_id,
+            Incoming {
+                name: parsed.filename,
+                bytes: Bytes::Inline(parsed.bytes),
+                upload_key: parsed.upload_key,
+                check_module_on: false,
+            },
+        )
+        .await
+        {
+            Ok(Attached::New(info)) => Finished::Succeeded(AttachOutput {
+                replayed: false,
+                attachment: AttachmentReceipt::of(info, connection_id),
+                space,
+            }),
+            Ok(Attached::AlreadyAttached(info)) => Finished::Succeeded(AttachOutput {
+                replayed: true,
+                attachment: AttachmentReceipt::of(info, connection_id),
+                space,
+            }),
+            Ok(Attached::NoteMissing) => Finished::Failed(Failure::NotFound),
+            Ok(Attached::TooLarge { .. } | Attached::NoteFull | Attached::Expired) => {
+                Finished::Failed(Failure::InvalidInput)
+            }
+            Ok(Attached::ModulePaused) => Finished::Failed(Failure::Internal),
+            Err(error) => failed(&error, AttachToNote::NAME),
+        }
+    }
+}
+
+impl ToolCall for AttachToNote {
+    const NAME: &'static str = "attach_to_note";
+    const TITLE: &'static str = "Attach a small file to a note";
+    const ACTION: &'static str = WRITE_ACTION;
+    const NOTHING_DONE: &'static str = "Nothing was attached.";
+
+    fn describe() -> Tool {
+        described(
+            Self::NAME,
+            Self::TITLE,
+            "Attach a small file (up to 1 MB) inline to a note using content_text or content_base64. For larger files, call upload_to_note instead.",
+            input_schema(
+                &["note_id", "filename"],
+                json!({
+                    "note_id": { "type": "integer", "minimum": 1, "description": "The note's id." },
+                    "filename": { "type": "string", "minLength": 1, "maxLength": attachments::FILENAME_MAX_CHARS, "description": "Filename to display and download as." },
+                    "content_text": { "type": "string", "description": "UTF-8 file contents (mutually exclusive with content_base64)." },
+                    "content_base64": { "type": "string", "description": "Standard base64 file contents (mutually exclusive with content_text)." },
+                    "upload_key": { "type": "string", "minLength": 1, "maxLength": attachments::UPLOAD_KEY_MAX_CHARS, "description": "Optional idempotency key (letters, digits, _ or -)." }
+                }),
+            ),
+            output_schema(json!({
+                "attachment": attachment_schema(),
+                "note": {
+                    "type": "object",
+                    "required": ["id", "space"],
+                    "properties": { "id": { "type": "integer" }, "space": space_schema() }
+                }
+            })),
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .idempotent(false)
+                .open_world(false),
+        )
+    }
+
+    fn parse(raw: JsonObject) -> (Claims, Self) {
+        let (claims, parsed) = arguments::<AttachArguments>(raw, ATTACH_USAGE);
+        let max_inline = attachments::effective_inline_max_bytes();
+        let parsed = parsed.and_then(|parsed| {
+            let note_id = NoteId::parse(parsed.note_id).ok_or(Rejected::Malformed(ATTACH_USAGE))?;
+            let filename = parse_filename(&parsed.filename)?;
+            let upload_key = match parsed.upload_key.as_deref() {
+                None => None,
+                Some(raw) => Some(UploadKey::parse(raw).ok_or(Rejected::Malformed(ATTACH_USAGE))?),
+            };
+            let bytes = match (parsed.content_text, parsed.content_base64) {
+                (Some(text), None) => {
+                    if text.len() > max_inline {
+                        return Err(Rejected::Message(format!(
+                            "content_text is larger than {} bytes, the most an inline MCP call can carry. Use upload_to_note for larger files.",
+                            max_inline
+                        )));
+                    }
+                    text.into_bytes()
+                }
+                (None, Some(encoded)) => {
+                    let max_encoded = max_inline.div_ceil(3) * 4 + 4;
+                    if encoded.len() > max_encoded {
+                        return Err(Rejected::Message(format!(
+                            "content_base64 decodes to more than {} bytes, the most an inline MCP call can carry. Use upload_to_note for larger files.",
+                            max_inline
+                        )));
+                    }
+                    let decoded = STANDARD
+                        .decode(encoded.as_bytes())
+                        .map_err(|_| Rejected::Message("content_base64 must be valid standard base64.".to_owned()))?;
+                    if decoded.len() > max_inline {
+                        return Err(Rejected::Message(format!(
+                            "content_base64 decodes to more than {} bytes, the most an inline MCP call can carry. Use upload_to_note for larger files.",
+                            max_inline
+                        )));
+                    }
+                    decoded
+                }
+                _ => return Err(Rejected::Malformed(ATTACH_USAGE)),
+            };
+            Ok(ParsedInlineAttachment {
+                note_id,
+                filename,
+                bytes,
+                upload_key,
+            })
+        });
+        (claims, Self { parsed })
+    }
+
+    fn invalid(&self) -> String {
+        let detail = self
+            .parsed
+            .as_ref()
+            .err()
+            .map(Rejected::explanation)
+            .unwrap_or_default();
+        format!("OS didn't attach the file: {detail} {}", Self::NOTHING_DONE)
+    }
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult {
+        match finished {
+            Finished::Succeeded(output) => {
+                let outcome = if output.replayed {
+                    "already_attached"
+                } else {
+                    "attached"
+                };
+                mcp::reply_ok(
+                    format!(
+                        "Attached {} (attachment {}, {}) to note {} in {}.",
+                        output.attachment.filename,
+                        output.attachment.id.get(),
+                        format_bytes(output.attachment.size_bytes),
+                        output.attachment.note_id.get(),
+                        output.space.name
+                    ),
+                    json!({
+                        "outcome": outcome,
+                        "attachment": output.attachment,
+                        "note": {
+                            "id": output.attachment.note_id,
+                            "space": output.space
+                        }
+                    }),
+                )
+            }
+            Finished::Failed(Failure::InvalidInput) => mcp::reply_error(
+                format!(
+                    "OS couldn't attach that file (it may exceed the size limit or the note's attachment cap). {}",
+                    Self::NOTHING_DONE
+                ),
+                json!({ "outcome": "not_attached", "reason": Failure::InvalidInput.reason() }),
+            ),
+            Finished::Failed(failure) => failure_reply("not_attached", failure, Self::NOTHING_DONE),
+        }
+    }
+}
+
+const UPLOAD_USAGE: &str =
+    "upload_to_note takes note_id and filename, plus optional size_bytes, upload_key, purpose, and session.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadArguments {
+    note_id: i64,
+    filename: String,
+    #[serde(default, deserialize_with = "present")]
+    size_bytes: Option<u64>,
+    #[serde(default, deserialize_with = "present")]
+    upload_key: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    purpose: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    session: Option<String>,
+}
+
+impl WithClaims for UploadArguments {
+    fn claims(&self) -> (Option<&str>, Option<&str>) {
+        (self.purpose.as_deref(), self.session.as_deref())
+    }
+}
+
+struct ParsedUploadRequest {
+    note_id: NoteId,
+    filename: FileName,
+    upload_key: UploadKey,
+}
+
+pub struct UploadLinkOutput {
+    note_id: NoteId,
+    space: SpaceRef,
+    filename: String,
+    url: String,
+    token: String,
+    expires_at: Timestamp,
+    max_bytes: u64,
+}
+
+pub struct UploadToNote {
+    parsed: Result<ParsedUploadRequest, Rejected>,
+}
+
+impl Attempt for UploadToNote {
+    type Output = UploadLinkOutput;
+
+    fn is_valid(&self) -> bool {
+        self.parsed.is_ok()
+    }
+
+    async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn perform(self, admission: Admission) -> Finished<Self::Output> {
+        let (Ok(parsed), Some(place)) = (self.parsed, InSpace::admitted(&admission)) else {
+            return Finished::Failed(Failure::Internal);
+        };
+        let exists = match place.note(parsed.note_id).use_write_connection().exists().await {
+            Ok(exists) => exists,
+            Err(error) => return failed(&error, UploadToNote::NAME),
+        };
+        if !exists {
+            return Finished::Failed(Failure::NotFound);
+        }
+        let space_id = SpaceId::new(place.space().id);
+        let payload = UploadPayload {
+            note_id: parsed.note_id.get(),
+            filename: parsed.filename.as_str().to_owned(),
+            upload_key: parsed.upload_key.as_str().to_owned(),
+        };
+        match transfers::issue(&admission, super::KEY, Self::NAME, space_id, "uploads", &payload).await {
+            Ok(transfer) => Finished::Succeeded(UploadLinkOutput {
+                note_id: parsed.note_id,
+                space: place.space().clone(),
+                filename: parsed.filename.as_str().to_owned(),
+                url: transfer.url,
+                token: transfer.token,
+                expires_at: transfer.expires_at,
+                max_bytes: attachments::max_bytes(),
+            }),
+            Err(error) => failed(&error, UploadToNote::NAME),
+        }
+    }
+}
+
+impl ToolCall for UploadToNote {
+    const NAME: &'static str = "upload_to_note";
+    const TITLE: &'static str = "Get an upload link to attach a file to a note";
+    const ACTION: &'static str = WRITE_ACTION;
+    const NOTHING_DONE: &'static str = "No upload link was created.";
+
+    fn describe() -> Tool {
+        described(
+            Self::NAME,
+            Self::TITLE,
+            "Create a 10-minute multipart upload link to attach a file to a note from a shell (curl -F 'file=@...'). Retrying the same link is idempotent.",
+            input_schema(
+                &["note_id", "filename"],
+                json!({
+                    "note_id": { "type": "integer", "minimum": 1, "description": "The note's id." },
+                    "filename": { "type": "string", "minLength": 1, "maxLength": attachments::FILENAME_MAX_CHARS, "description": "Filename to store and display." },
+                    "size_bytes": { "type": "integer", "minimum": 0, "description": "Optional declared file size in bytes so OS can reject oversized files upfront." },
+                    "upload_key": { "type": "string", "minLength": 1, "maxLength": attachments::UPLOAD_KEY_MAX_CHARS, "description": "Optional idempotency key (letters, digits, _ or -)." }
+                }),
+            ),
+            output_schema(json!({
+                "note": {
+                    "type": "object",
+                    "required": ["id", "space"],
+                    "properties": { "id": { "type": "integer" }, "space": space_schema() }
+                },
+                "upload": {
+                    "type": "object",
+                    "required": ["url", "method", "headers", "field", "expires_at", "max_bytes"],
+                    "properties": {
+                        "url": { "type": "string" },
+                        "method": { "type": "string" },
+                        "headers": {
+                            "type": "object",
+                            "required": ["Authorization"],
+                            "properties": { "Authorization": { "type": "string" } }
+                        },
+                        "field": { "type": "string" },
+                        "expires_at": { "type": "string" },
+                        "max_bytes": { "type": "integer" }
+                    }
+                }
+            })),
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .idempotent(false)
+                .open_world(false),
+        )
+    }
+
+    fn parse(raw: JsonObject) -> (Claims, Self) {
+        let (claims, parsed) = arguments::<UploadArguments>(raw, UPLOAD_USAGE);
+        let max_bytes = attachments::max_bytes();
+        let parsed = parsed.and_then(|parsed| {
+            let note_id = NoteId::parse(parsed.note_id).ok_or(Rejected::Malformed(UPLOAD_USAGE))?;
+            let filename = parse_filename(&parsed.filename)?;
+            if let Some(size) = parsed.size_bytes
+                && size > max_bytes
+            {
+                return Err(Rejected::Message(format!(
+                    "This file is {}; this OS accepts files up to {}.",
+                    format_bytes(i64::try_from(size).unwrap_or(i64::MAX)),
+                    format_bytes(i64::try_from(max_bytes).unwrap_or(i64::MAX))
+                )));
+            }
+            let upload_key = match parsed.upload_key.as_deref() {
+                Some(raw) => UploadKey::parse(raw).ok_or(Rejected::Malformed(UPLOAD_USAGE))?,
+                None => UploadKey::parse(&Uuid::new_v4().simple().to_string())
+                    .expect("uuid simple hex is a valid upload key"),
+            };
+            Ok(ParsedUploadRequest {
+                note_id,
+                filename,
+                upload_key,
+            })
+        });
+        (claims, Self { parsed })
+    }
+
+    fn invalid(&self) -> String {
+        let detail = self
+            .parsed
+            .as_ref()
+            .err()
+            .map(Rejected::explanation)
+            .unwrap_or_default();
+        format!("OS didn't create an upload link: {detail} {}", Self::NOTHING_DONE)
+    }
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult {
+        match finished {
+            Finished::Succeeded(output) => {
+                let authorization = format!("Bearer {}", output.token);
+                mcp::reply_ok(
+                    format!(
+                        "Upload {} within {} minutes (up to {}):\ncurl -fsS -H {} -F {} {}",
+                        output.filename,
+                        transfers::TICKET_TTL_MINUTES,
+                        format_bytes(i64::try_from(output.max_bytes).unwrap_or(i64::MAX)),
+                        shell_quote(&format!("Authorization: {authorization}")),
+                        shell_quote(&curl_form_file(&format!("./{}", output.filename))),
+                        shell_quote(&output.url)
+                    ),
+                    json!({
+                        "outcome": "upload_ready",
+                        "note": {
+                            "id": output.note_id,
+                            "space": output.space
+                        },
+                        "upload": {
+                            "url": output.url,
+                            "method": "POST",
+                            "headers": {
+                                "Authorization": authorization
+                            },
+                            "field": "file",
+                            "expires_at": output.expires_at,
+                            "max_bytes": output.max_bytes
+                        }
+                    }),
+                )
+            }
+            Finished::Failed(failure) => failure_reply("not_ready", failure, Self::NOTHING_DONE),
+        }
+    }
+}
+
+const REMOVE_ATTACHMENT_USAGE: &str =
+    "remove_note_attachment takes a positive integer id, plus optional purpose and session.";
+
+pub struct RemoveNoteAttachment {
+    id: Result<AttachmentId, Rejected>,
+}
+
+impl Attempt for RemoveNoteAttachment {
+    type Output = attachments::Removed;
+
+    fn is_valid(&self) -> bool {
+        self.id.is_ok()
+    }
+
+    async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn perform(self, admission: Admission) -> Finished<Self::Output> {
+        let (Ok(id), Some(place)) = (self.id, InSpace::admitted(&admission)) else {
+            return Finished::Failed(Failure::Internal);
+        };
+        match attachments::remove(&place, id, None, false).await {
+            Ok(RemovedOutcome::Done(removed)) => Finished::Succeeded(removed),
+            Ok(RemovedOutcome::NotFound) => Finished::Failed(Failure::NotFound),
+            Ok(RemovedOutcome::ModulePaused) => Finished::Failed(Failure::Internal),
+            Err(error) => failed(&error, RemoveNoteAttachment::NAME),
+        }
+    }
+}
+
+impl ToolCall for RemoveNoteAttachment {
+    const NAME: &'static str = "remove_note_attachment";
+    const TITLE: &'static str = "Remove an attachment from a note";
+    const ACTION: &'static str = WRITE_ACTION;
+    const NOTHING_DONE: &'static str = "Nothing was removed.";
+
+    fn describe() -> Tool {
+        described(
+            Self::NAME,
+            Self::TITLE,
+            "Remove an attachment from a note permanently; it can't be restored.",
+            input_schema(
+                &["id"],
+                json!({ "id": { "type": "integer", "minimum": 1, "description": "The attachment id, from get_note." } }),
+            ),
+            output_schema(json!({
+                "attachment": {
+                    "type": "object",
+                    "required": ["id", "filename"],
+                    "properties": { "id": { "type": "integer" }, "filename": { "type": "string" } }
+                },
+                "note": {
+                    "type": "object",
+                    "required": ["id", "space"],
+                    "properties": { "id": { "type": "integer" }, "space": space_schema() }
+                }
+            })),
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(true)
+                .idempotent(false)
+                .open_world(false),
+        )
+    }
+
+    fn parse(raw: JsonObject) -> (Claims, Self) {
+        let (claims, parsed) = arguments::<AttachmentIdArguments>(raw, REMOVE_ATTACHMENT_USAGE);
+        let id = parsed
+            .and_then(|parsed| AttachmentId::parse(parsed.id).ok_or(Rejected::Malformed(REMOVE_ATTACHMENT_USAGE)));
+        (claims, Self { id })
+    }
+
+    fn invalid(&self) -> String {
+        let detail = self.id.as_ref().err().map(Rejected::explanation).unwrap_or_default();
+        format!("OS didn't remove the attachment: {detail} {}", Self::NOTHING_DONE)
+    }
+
+    fn finished(finished: Finished<Self::Output>) -> CallToolResult {
+        match finished {
+            Finished::Succeeded(removed) => mcp::reply_ok(
+                format!(
+                    "Removed {} (attachment {}) from note {} in {}.",
+                    removed.filename,
+                    removed.id.get(),
+                    removed.note_id.get(),
+                    removed.space.name
+                ),
+                json!({
+                    "outcome": "removed",
+                    "attachment": {
+                        "id": removed.id,
+                        "filename": removed.filename
+                    },
+                    "note": {
+                        "id": removed.note_id,
+                        "space": removed.space
+                    }
+                }),
+            ),
+            Finished::Failed(failure) => attachment_failure_reply("not_removed", failure, Self::NOTHING_DONE),
+        }
+    }
+}
+
+fn curl_form_file(path: &str) -> String {
+    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("file=@\"{escaped}\"")
+}
+
+fn parse_filename(raw: &str) -> Result<FileName, Rejected> {
+    FileName::parse(raw).map_err(|error| match error {
+        NameError::Empty => Rejected::Message("filename must not be empty or a dot segment.".to_owned()),
+        NameError::TooLong => Rejected::Message(format!(
+            "filename can be at most {} characters.",
+            attachments::FILENAME_MAX_CHARS
+        )),
+    })
 }

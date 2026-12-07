@@ -1142,3 +1142,217 @@ void test('new note and edit mode stay free of horizontal overflow at 32px root 
     await assertNoHorizontalOverflow(page);
     await context.close();
 });
+
+void test('owner attaches, downloads, and removes files on a note, and downloads still work while paused', async () => {
+    const { context, page } = await signIn(phone);
+    const noteId = installation.seedNote(email, {
+        spaceId: personalId,
+        title: 'Rental contract',
+        body: 'Key documents attached.',
+    });
+
+    await page.goto(`/notes/${noteId}`);
+    await page.getByRole('heading', { name: 'Rental contract', level: 1 }).waitFor();
+    await page.getByTestId('note-attachments').waitFor();
+
+    const sampleContent = 'item,amount\nrent,1200\n';
+    await page.getByTestId('attachment-input').setInputFiles({
+        name: 'rent-schedule.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from(sampleContent, 'utf8'),
+    });
+
+    const downloadLink = page.getByRole('link', { name: 'rent-schedule.csv' });
+    await downloadLink.waitFor();
+    const href = await downloadLink.getAttribute('href');
+    assert.ok(href && href.startsWith(`/notes/${noteId}/attachments/`), `unexpected href: ${href}`);
+
+    const fetched = await page.request.get(href);
+    assert.equal(fetched.status(), 200);
+    assert.equal(await fetched.text(), sampleContent);
+    assert.equal(fetched.headers()['content-type'], 'application/octet-stream');
+    assert.equal(fetched.headers()['x-content-type-options'], 'nosniff');
+    assert.equal(fetched.headers()['cache-control'], 'private, no-store');
+
+    await page.evaluate(() => {
+        document.documentElement.style.fontSize = '32px';
+    });
+    await assertNoHorizontalOverflow(page);
+    await page.evaluate(() => {
+        document.documentElement.style.fontSize = '';
+    });
+
+    installation.setModule('notes', false);
+    try {
+        await page.reload();
+        await downloadLink.waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Attach file' }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: 'Remove rent-schedule.csv' }).count(), 0);
+        const pausedFetch = await page.request.get(href);
+        assert.equal(pausedFetch.status(), 200);
+        assert.equal(await pausedFetch.text(), sampleContent);
+    } finally {
+        installation.setModule('notes', true);
+    }
+
+    await page.reload();
+    await page.getByRole('button', { name: 'Remove rent-schedule.csv' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+    await page.getByText('No files attached yet.').waitFor();
+    await page
+        .getByTestId('note-attachments')
+        .getByRole('status')
+        .filter({ hasText: 'Removed rent-schedule.csv.' })
+        .waitFor();
+    const afterRemove = await page.request.get(href);
+    assert.equal(afterRemove.status(), 404);
+
+    await context.close();
+});
+
+void test('attachments stay usable in edit mode and recover from lost replies, timeouts, deleted notes, and focus/dialog edge cases', async () => {
+    const { context, page } = await signIn(phone);
+    const noteId = installation.seedNote(email, {
+        spaceId: proyectosId,
+        title: 'Calibration log',
+        body: 'Initial reading.',
+    });
+
+    await page.goto(`/notes/${noteId}`);
+    await page.getByRole('button', { name: 'Edit' }).click();
+    await bodyEditor(page).waitFor();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Calibration log (unsaved edit)');
+
+    await page.getByTestId('attachment-input').setInputFiles({
+        name: 'June "Field" 32.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from('col\n1\n', 'utf8'),
+    });
+    await page.getByRole('link', { name: 'June "Field" 32.csv' }).waitFor();
+    await page
+        .getByTestId('note-attachments')
+        .getByRole('status')
+        .filter({ hasText: 'Attached June "Field" 32.csv.' })
+        .waitFor();
+    assert.equal(await page.getByRole('textbox', { name: 'Title' }).inputValue(), 'Calibration log (unsaved edit)');
+    assert.equal(installation.note(noteId)?.version, 1);
+
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Discard' }).click();
+    await page.getByRole('heading', { name: 'Calibration log', level: 1 }).waitFor();
+
+    const longName = 'Calibration_Certificate_2026_Section_B_BeforeService.pdf';
+    await page.getByTestId('attachment-input').setInputFiles({
+        name: longName,
+        mimeType: 'application/pdf',
+        buffer: Buffer.from('%PDF-1.4\n1\n', 'utf8'),
+    });
+    await page.getByRole('link', { name: longName }).waitFor();
+
+    const attachBtn = page.getByRole('button', { name: 'Attach file' });
+    await attachBtn.focus();
+    await page.keyboard.press('Shift+Tab');
+    const focusedTag = await page.evaluate(() => ({
+        tag: document.activeElement?.tagName,
+        type: (document.activeElement as HTMLInputElement | null)?.type ?? null,
+    }));
+    assert.notEqual(focusedTag.type, 'file', 'hidden native file input must stay out of tab order');
+
+    await page.evaluate(() => {
+        document.documentElement.style.fontSize = '32px';
+    });
+    const removeLongBtn = page.getByRole('button', { name: `Remove ${longName}` });
+    await removeLongBtn.click();
+    const dialog = page.getByRole('alertdialog');
+    await dialog.waitFor();
+    const clipped = await dialog.evaluate((element) => {
+        const desc = element.querySelector('p');
+        return desc !== null && desc.scrollWidth > desc.clientWidth + 1;
+    });
+    assert.equal(clipped, false, 'removal dialog filename must wrap inside the dialog');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    const focusedAfterCancel = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+    assert.equal(focusedAfterCancel, `Remove ${longName}`);
+    await page.evaluate(() => {
+        document.documentElement.style.fontSize = '';
+    });
+
+    let dropUploadReply = true;
+    await page.route(`**/notes/${noteId}/attachments`, async (route) => {
+        if (route.request().method() === 'POST' && dropUploadReply) {
+            dropUploadReply = false;
+            await route.fetch();
+            await route.abort('failed');
+            return;
+        }
+        await route.continue();
+    });
+    await page.getByTestId('attachment-input').setInputFiles({
+        name: 'Field  report.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from('saved before drop', 'utf8'),
+    });
+    await page.getByRole('link', { name: 'Field report.csv' }).waitFor();
+    await page
+        .getByTestId('note-attachments')
+        .getByRole('status')
+        .filter({ hasText: 'Attached Field report.csv.' })
+        .waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Retry upload' }).count(), 0);
+    assert.equal(await page.getByTestId('note-attachments').getByRole('alert').count(), 0);
+    await page.unroute(`**/notes/${noteId}/attachments`);
+
+    let timeoutOnce = true;
+    await page.route(`**/notes/${noteId}/attachments`, async (route) => {
+        if (route.request().method() === 'POST' && timeoutOnce) {
+            timeoutOnce = false;
+            await route.abort('timedout');
+            return;
+        }
+        await route.continue();
+    });
+    await page.getByTestId('attachment-input').setInputFiles({
+        name: 'after-timeout.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('retried cleanly', 'utf8'),
+    });
+    await page.getByRole('button', { name: 'Retry upload' }).waitFor();
+    await page.unroute(`**/notes/${noteId}/attachments`);
+    await page.getByRole('button', { name: 'Retry upload' }).click();
+    await page.getByRole('link', { name: 'after-timeout.txt' }).waitFor();
+
+    let timeoutRemoveReply = true;
+    await page.route(`**/notes/${noteId}/attachments/*`, async (route) => {
+        if (route.request().method() === 'DELETE' && timeoutRemoveReply) {
+            timeoutRemoveReply = false;
+            await route.fetch();
+            await route.abort('timedout');
+            return;
+        }
+        await route.continue();
+    });
+    await page.getByRole('button', { name: 'Remove after-timeout.txt' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+    await page.getByRole('link', { name: 'after-timeout.txt' }).waitFor({ state: 'detached' });
+    await page
+        .getByTestId('note-attachments')
+        .getByRole('status')
+        .filter({ hasText: 'Removed after-timeout.txt.' })
+        .waitFor();
+    await page.unroute(`**/notes/${noteId}/attachments/*`);
+
+    await page.getByRole('button', { name: 'Remove Field report.csv' }).click();
+    await page.getByRole('alertdialog').waitFor();
+    const deleted = await installation.callTool(agentToken, 'delete_note', {
+        space: proyectosId,
+        id: noteId,
+        expected_version: 1,
+    });
+    assert.equal(deleted.structuredContent.outcome, 'deleted');
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+    await page.waitForSelector('main[data-screen=notes]');
+    assert.match(page.url(), /\/notes$/);
+
+    await context.close();
+});
