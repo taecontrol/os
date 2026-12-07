@@ -1289,11 +1289,18 @@ void test('attachments stay usable in edit mode and recover from lost replies, t
         await route.continue();
     });
     await page.getByTestId('attachment-input').setInputFiles({
-        name: 'committed-reply-lost.txt',
-        mimeType: 'text/plain',
+        name: 'Field  report.csv',
+        mimeType: 'text/csv',
         buffer: Buffer.from('saved before drop', 'utf8'),
     });
-    await page.getByRole('link', { name: 'committed-reply-lost.txt' }).waitFor();
+    await page.getByRole('link', { name: 'Field report.csv' }).waitFor();
+    await page
+        .getByTestId('note-attachments')
+        .getByRole('status')
+        .filter({ hasText: 'Attached Field report.csv.' })
+        .waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Retry upload' }).count(), 0);
+    assert.equal(await page.getByTestId('note-attachments').getByRole('alert').count(), 0);
     await page.unroute(`**/notes/${noteId}/attachments`);
 
     let timeoutOnce = true;
@@ -1315,12 +1322,12 @@ void test('attachments stay usable in edit mode and recover from lost replies, t
     await page.getByRole('button', { name: 'Retry upload' }).click();
     await page.getByRole('link', { name: 'after-timeout.txt' }).waitFor();
 
-    let dropRemoveReply = true;
+    let timeoutRemoveReply = true;
     await page.route(`**/notes/${noteId}/attachments/*`, async (route) => {
-        if (route.request().method() === 'DELETE' && dropRemoveReply) {
-            dropRemoveReply = false;
+        if (route.request().method() === 'DELETE' && timeoutRemoveReply) {
+            timeoutRemoveReply = false;
             await route.fetch();
-            await route.abort('failed');
+            await route.abort('timedout');
             return;
         }
         await route.continue();
@@ -1328,9 +1335,14 @@ void test('attachments stay usable in edit mode and recover from lost replies, t
     await page.getByRole('button', { name: 'Remove after-timeout.txt' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
     await page.getByRole('link', { name: 'after-timeout.txt' }).waitFor({ state: 'detached' });
+    await page
+        .getByTestId('note-attachments')
+        .getByRole('status')
+        .filter({ hasText: 'Removed after-timeout.txt.' })
+        .waitFor();
     await page.unroute(`**/notes/${noteId}/attachments/*`);
 
-    await page.getByRole('button', { name: 'Remove committed-reply-lost.txt' }).click();
+    await page.getByRole('button', { name: 'Remove Field report.csv' }).click();
     await page.getByRole('alertdialog').waitFor();
     const deleted = await installation.callTool(agentToken, 'delete_note', {
         space: proyectosId,

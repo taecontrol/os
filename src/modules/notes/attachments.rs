@@ -561,6 +561,25 @@ fn is_inline_text(media_type: &str) -> bool {
     base.starts_with("text/") || base == "application/json"
 }
 
+pub async fn find_owner_upload(user_id: i64, note_id: NoteId, key: &UploadKey) -> laravel::Result<Option<String>> {
+    let hash = submission_hash(user_id, Author::User, note_id, key);
+    db::table("note_attachments")
+        .use_write_connection()
+        .join(
+            "private_storage_claims",
+            col("private_storage_claims.user_id").eq(col("note_attachments.user_id"))
+                & col("private_storage_claims.id").eq(col("note_attachments.claim_id")),
+        )
+        .filter(
+            col("note_attachments.user_id").eq(user_id)
+                & col("note_attachments.note_id").eq(note_id.get())
+                & col("note_attachments.submission_hash").eq(hash.as_str())
+                & col("private_storage_claims.expires_at").is_null(),
+        )
+        .value("note_attachments.filename")
+        .await
+}
+
 async fn existing_by_submission(place: &InSpace, note_id: NoteId, hash: &str) -> laravel::Result<Option<Info>> {
     let row: Option<AttachmentRow> = db::table("note_attachments")
         .use_write_connection()

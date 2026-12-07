@@ -818,14 +818,26 @@ function AttachmentsSection({
     }
 
     function reloadAttachments(callbacks?: {
-        onLoaded?: (next: ShownAttachment[]) => void;
+        headers?: Record<string, string>;
+        onLoaded?: (state: { attachments: ShownAttachment[]; confirmedUpload: string | null }) => void;
         onUnreachable?: () => void;
     }) {
+        const only =
+            callbacks?.headers !== undefined
+                ? ['attachments', 'paused', 'checkedAt', 'confirmedUpload']
+                : ['attachments', 'paused', 'checkedAt'];
         router.reload({
-            only: ['attachments', 'paused', 'checkedAt'],
+            only,
+            headers: callbacks?.headers,
             onSuccess: (page) => {
-                const next = (page.props as { attachments?: ShownAttachment[] }).attachments ?? [];
-                callbacks?.onLoaded?.(next);
+                const props = page.props as {
+                    attachments?: ShownAttachment[];
+                    confirmedUpload?: string | null;
+                };
+                callbacks?.onLoaded?.({
+                    attachments: props.attachments ?? [],
+                    confirmedUpload: props.confirmedUpload ?? null,
+                });
             },
             onHttpException: (response: { status: number }) => {
                 if (response.status === 401 || response.status === 419) return true;
@@ -843,20 +855,18 @@ function AttachmentsSection({
         });
     }
 
-    function recoverUpload(file: File, knownIds: Set<number>) {
+    function recoverUpload(submissionKey: string) {
         setProblem('Couldn’t confirm whether this file attached. Checking OS…');
         reloadAttachments({
-            onLoaded: (next) => {
-                const landed = next.some(
-                    (item) => !knownIds.has(item.id) && item.filename === file.name && item.sizeBytes === file.size,
-                );
-                if (landed) {
+            headers: { 'X-Upload-Key': submissionKey },
+            onLoaded: ({ confirmedUpload }) => {
+                if (confirmedUpload !== null) {
                     pendingKey.current = null;
                     pendingFile.current = null;
                     resetInput();
                     router.flushAll();
                     setProblem(null);
-                    setAnnouncement(`Attached ${file.name}.`);
+                    setAnnouncement(`Attached ${confirmedUpload}.`);
                     restoreAttachFocusIfLost();
                     return;
                 }
@@ -869,7 +879,6 @@ function AttachmentsSection({
     }
 
     function sendFile(file: File, submissionKey: string) {
-        const knownIds = new Set(attachments.map((item) => item.id));
         setProblem(null);
         setAnnouncement('');
         setUploading(true);
@@ -894,7 +903,7 @@ function AttachmentsSection({
 
         function handleUnconfirmed() {
             if (!finishUpload()) return;
-            recoverUpload(file, knownIds);
+            recoverUpload(submissionKey);
         }
 
         xhr.open('POST', `/notes/${noteId}/attachments`);
@@ -916,8 +925,9 @@ function AttachmentsSection({
                 resetInput();
                 router.flushAll();
                 reloadAttachments({
-                    onLoaded: () => {
-                        setAnnouncement(`Attached ${file.name}.`);
+                    headers: { 'X-Upload-Key': submissionKey },
+                    onLoaded: ({ confirmedUpload }) => {
+                        setAnnouncement(`Attached ${confirmedUpload ?? file.name}.`);
                         restoreAttachFocusIfLost();
                     },
                     onUnreachable: () => {
@@ -956,7 +966,7 @@ function AttachmentsSection({
                 leaveMissingNote();
                 return;
             }
-            recoverUpload(file, knownIds);
+            recoverUpload(submissionKey);
         };
 
         xhr.onerror = handleUnconfirmed;
@@ -984,22 +994,63 @@ function AttachmentsSection({
         sendFile(pendingFile.current, pendingKey.current);
     }
 
+    function recoverRemove(target: ShownAttachment) {
+        setProblem('Couldn’t confirm whether this attachment was removed. Checking OS…');
+        reloadAttachments({
+            onLoaded: ({ attachments: next }) => {
+                const stillPresent = next.some((item) => item.id === target.id);
+                if (!stillPresent) {
+                    router.flushAll();
+                    setProblem(null);
+                    setAnnouncement(`Removed ${target.filename}.`);
+                    restoreAttachFocusIfLost();
+                    return;
+                }
+                setProblem('Couldn’t remove this attachment. Try again.');
+            },
+            onUnreachable: () => {
+                setProblem(
+                    'Couldn’t confirm whether this attachment was removed. Check your connection and try again.',
+                );
+            },
+        });
+    }
+
     function confirmRemove() {
         const target = removing;
         if (target === null) return;
         setProblem(null);
         setAnnouncement('');
         setBusyRemoveId(target.id);
-        router.delete(`/notes/${noteId}/attachments/${target.id}`, {
-            preserveScroll: true,
-            only: ['attachments', 'paused', 'checkedAt'],
-            onSuccess: () => {
-                router.flushAll();
-                setAnnouncement(`Removed ${target.filename}.`);
-                restoreAttachFocusIfLost();
+        setRemoving(null);
+        void fetch(`/notes/${noteId}/attachments/${target.id}`, {
+            method: 'DELETE',
+            credentials: 'same-origin',
+            headers: {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-XSRF-TOKEN': xsrfToken(),
             },
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+        })
+            .then((response) => {
+                setBusyRemoveId(null);
+                if (response.ok) {
+                    router.flushAll();
+                    reloadAttachments({
+                        onLoaded: () => {
+                            setAnnouncement(`Removed ${target.filename}.`);
+                            restoreAttachFocusIfLost();
+                        },
+                        onUnreachable: () => {
+                            setProblem('Removed the attachment, but OS couldn’t refresh the list. Reload to check.');
+                        },
+                    });
+                    return;
+                }
+                if (response.status === 401 || response.status === 419) {
+                    window.location.reload();
+                    return;
+                }
                 if (response.status === 404) {
                     reloadAttachments({
                         onLoaded: () => {
@@ -1013,43 +1064,19 @@ function AttachmentsSection({
                             );
                         },
                     });
-                    return false;
+                    return;
                 }
                 if (response.status === 409) {
                     setProblem('Notes was paused on this OS, so nothing was removed.');
                     reloadAttachments();
-                    return false;
+                    return;
                 }
-                setProblem('Couldn’t remove this attachment. Try again.');
-                return false;
-            },
-            onNetworkError: () => {
-                setProblem('Couldn’t confirm whether this attachment was removed. Checking OS…');
-                reloadAttachments({
-                    onLoaded: (next) => {
-                        const stillPresent = next.some((item) => item.id === target.id);
-                        if (!stillPresent) {
-                            router.flushAll();
-                            setProblem(null);
-                            setAnnouncement(`Removed ${target.filename}.`);
-                            restoreAttachFocusIfLost();
-                            return;
-                        }
-                        setProblem('Couldn’t remove this attachment. Try again.');
-                    },
-                    onUnreachable: () => {
-                        setProblem(
-                            'Couldn’t confirm whether this attachment was removed. Check your connection and try again.',
-                        );
-                    },
-                });
-                return false;
-            },
-            onFinish: () => {
+                recoverRemove(target);
+            })
+            .catch(() => {
                 setBusyRemoveId(null);
-                setRemoving(null);
-            },
-        });
+                recoverRemove(target);
+            });
     }
 
     return (

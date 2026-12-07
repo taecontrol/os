@@ -979,15 +979,20 @@ fn notes_config_inline_arithmetic_and_private_disk_guard_fail_closed() {
         .validate(),
         Ok(10 * 1024 * 1024)
     );
-    for invalid in ["", "   ", "0", "-1", "257", "5MB", "abc"] {
-        assert!(
-            Notes {
-                attachment_max_mib: Some(invalid.to_owned())
-            }
-            .validate()
-            .is_err(),
-            "{invalid}"
-        );
+    let empty_env_app = app::testing::configure()
+        .with_env("MODULES", "notes")
+        .with_env("NOTES_ATTACHMENT_MAX_MIB", "")
+        .create();
+    assert_eq!(
+        empty_env_app.config().section::<Notes>().validate(),
+        Ok(25 * 1024 * 1024)
+    );
+    for invalid in ["   ", "0", "-1", "257", "5MB", "abc"] {
+        let invalid_app = app::testing::configure()
+            .with_env("MODULES", "notes")
+            .with_env("NOTES_ATTACHMENT_MAX_MIB", invalid)
+            .create();
+        assert!(invalid_app.config().section::<Notes>().validate().is_err(), "{invalid}");
     }
 
     let public_app = app::testing::configure().with_env("FILESYSTEM_DISK", "public").create();

@@ -219,12 +219,20 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
     Ok(page)
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Page> {
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    Params(id): Params<i64>,
+    request: Request,
+) -> laravel::Result<Page> {
     let Some(id) = NoteId::parse(id) else {
         laravel::abort!(404);
     };
     let Some(note) = store::get(&Within::owner(&user), id).await? else {
         laravel::abort!(404);
+    };
+    let confirmed_upload = match request.header("x-upload-key").and_then(UploadKey::parse) {
+        Some(key) => attachments::find_owner_upload(user.id, id, &key).await?,
+        None => None,
     };
     let listed_attachments = attachments::list(&Within::owner(&user), id).await?;
     let mut authors = vec![note.created_by, note.edited_by];
@@ -269,6 +277,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
             note => shown,
             attachments => shown_attachments,
             attachmentMaxBytes => attachments::max_bytes(),
+            confirmedUpload => confirmed_upload,
             tags => inertia::optional(async move || store::tags(&Within::owner(&user)).await),
             paused => is_paused().await?,
             checkedAt => laravel::now().timestamp(),
@@ -435,14 +444,21 @@ pub async fn attach_file(
 pub async fn detach_file(
     Authenticated(user): Authenticated<User>,
     Params((note_id, attachment_id)): Params<(i64, i64)>,
-) -> laravel::Result<Redirect> {
+    request: Request,
+) -> laravel::Result<Response> {
     let Some(attachment_id) = AttachmentId::parse(attachment_id) else {
         laravel::abort!(404);
     };
     let owned = owned_place(&user, note_id).await?;
 
     match attachments::remove(&owned.place, attachment_id, Some(owned.id), true).await? {
-        RemovedOutcome::Done(_) => Ok(Redirect::to(format!("/notes/{}", owned.id.get()))),
+        RemovedOutcome::Done(_) => {
+            if space_grants::wants_json(&request) {
+                Ok(private_json(json!({ "removed": true })))
+            } else {
+                Ok(Redirect::to(format!("/notes/{}", owned.id.get())).into_response())
+            }
+        }
         RemovedOutcome::NotFound => laravel::abort!(404),
         RemovedOutcome::ModulePaused => Err(laravel::abort_with(
             409,
