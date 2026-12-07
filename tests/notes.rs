@@ -792,7 +792,9 @@ async fn reads_name_authors_relative_to_the_calling_connection_only(app: Applica
 }
 
 #[laravel::test(app = notes_app)]
-async fn search_folds_accents_escapes_symbols_and_ands_terms_and_tags(app: Application) -> laravel::Result<()> {
+async fn search_folds_accents_escapes_symbols_matches_any_word_and_every_phrase_and_tag(
+    app: Application,
+) -> laravel::Result<()> {
     turn_on().await?;
     let owner = support::user("search@example.com").await?;
     let personal = space(&owner, "Personal").await?;
@@ -851,7 +853,7 @@ async fn search_folds_accents_escapes_symbols_and_ands_terms_and_tags(app: Appli
     assert_eq!(search(json!({ "query": "cafe" })).await, vec![cafe]);
     assert_eq!(search(json!({ "query": "CAFÉ" })).await, vec![cafe]);
     assert_eq!(search(json!({ "query": "nandu" })).await, vec![nandu]);
-    assert_eq!(search(json!({ "query": "ÑANDÚ rio" })).await, vec![nandu]);
+    assert_eq!(search(json!({ "query": "ÑANDÚ rio" })).await, vec![nandu, thousand]);
     assert_eq!(search(json!({ "query": "20 °c" })).await, vec![celsius]);
     assert_eq!(search(json!({ "query": "20 ℃" })).await, vec![celsius]);
     assert_eq!(search(json!({ "query": "κόσμος" })).await, vec![greek]);
@@ -872,7 +874,8 @@ async fn search_folds_accents_escapes_symbols_and_ands_terms_and_tags(app: Appli
     assert_eq!(search(json!({ "query": "amigos" })).await, vec![holax, bang]);
     assert_eq!(search(json!({ "query": "\"con leche\"" })).await, vec![cafe]);
     assert!(search(json!({ "query": "\"leche con\"" })).await.is_empty());
-    assert!(search(json!({ "query": "cafe viaje" })).await.is_empty());
+    assert_eq!(search(json!({ "query": "cafe viaje" })).await, vec![cafe]);
+    assert!(search(json!({ "query": "cafe \"viaje\"" })).await.is_empty());
     assert_eq!(search(json!({ "tags": ["compras"] })).await, vec![percent, cafe]);
     assert_eq!(search(json!({ "tags": ["compras", "cafe"] })).await, vec![cafe]);
     assert_eq!(

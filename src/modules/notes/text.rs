@@ -167,8 +167,23 @@ impl Tags {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Word,
+    Phrase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Term {
+    folded: String,
+    kind: Kind,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Terms(Vec<String>);
+pub struct Terms {
+    terms: Vec<Term>,
+    original: String,
+}
 
 impl Terms {
     pub fn parse(raw: &str) -> Result<Self, Problem> {
@@ -183,20 +198,54 @@ impl Terms {
             return Err(Problem::TooManyTerms);
         }
 
-        Ok(Self(terms))
+        Ok(Self {
+            terms,
+            original: collapsed(raw),
+        })
     }
 
     pub fn within_limits(raw: &str) -> Self {
         let bounded: String = raw.chars().take(QUERY_MAX_CHARS).collect();
-        Self(tokenize(&bounded).into_iter().take(TERMS_MAX).collect())
+        Self {
+            terms: tokenize(&bounded).into_iter().take(TERMS_MAX).collect(),
+            original: collapsed(&bounded),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.terms.is_empty()
+    }
+
+    pub fn has_words(&self) -> bool {
+        self.terms.iter().any(|term| term.kind == Kind::Word)
+    }
+
+    pub fn original(&self) -> &str {
+        &self.original
+    }
+
+    pub fn words(&self) -> Vec<&str> {
+        self.of_kind(Kind::Word)
     }
 
     pub fn patterns(&self) -> Vec<String> {
-        self.0.iter().map(|term| like_pattern(term)).collect()
+        self.terms.iter().map(|term| like_pattern(&term.folded)).collect()
+    }
+
+    pub fn word_patterns(&self) -> Vec<String> {
+        self.of_kind(Kind::Word).into_iter().map(like_pattern).collect()
+    }
+
+    pub fn phrase_patterns(&self) -> Vec<String> {
+        self.of_kind(Kind::Phrase).into_iter().map(like_pattern).collect()
+    }
+
+    fn of_kind(&self, kind: Kind) -> Vec<&str> {
+        self.terms
+            .iter()
+            .filter(|term| term.kind == kind)
+            .map(|term| term.folded.as_str())
+            .collect()
     }
 }
 
@@ -215,9 +264,9 @@ pub fn excerpt(body: &str, terms: &Terms) -> String {
     let plain: Vec<char> = plain_text(body).chars().collect();
     let (folded, origins) = folded_with_origins(&plain);
     let first_match = terms
-        .0
+        .terms
         .iter()
-        .filter_map(|term| folded.find(term.as_str()))
+        .filter_map(|term| folded.find(term.folded.as_str()))
         .min()
         .and_then(|byte| origins.get(byte).copied());
 
@@ -246,28 +295,36 @@ pub fn excerpt(body: &str, terms: &Terms) -> String {
     shown
 }
 
-fn tokenize(raw: &str) -> Vec<String> {
+fn tokenize(raw: &str) -> Vec<Term> {
     let mut terms = Vec::new();
     let mut rest = raw;
     while let Some(start) = rest.find(|ch: char| !ch.is_whitespace()) {
         rest = &rest[start..];
-        let (term, remainder) = match rest.strip_prefix('"') {
+        let (term, remainder, kind) = match rest.strip_prefix('"') {
             Some(quoted) => match quoted.find('"') {
-                Some(close) => (&quoted[..close], &quoted[close + 1..]),
-                None => (quoted, ""),
+                Some(close) => (&quoted[..close], &quoted[close + 1..], Kind::Phrase),
+                None => (quoted, "", Kind::Phrase),
             },
             None => {
                 let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-                (&rest[..end], &rest[end..])
+                (&rest[..end], &rest[end..], Kind::Word)
             }
         };
         let folded = folded_words(term);
         if !folded.is_empty() {
-            terms.push(folded);
+            terms.push(Term { folded, kind });
         }
         rest = remainder;
     }
     terms
+}
+
+fn collapsed(raw: &str) -> String {
+    raw.nfc()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn folded_words(text: &str) -> String {

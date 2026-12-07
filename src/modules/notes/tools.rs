@@ -4,9 +4,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use super::store::{
-    self, Author, Cursor, Draft, Filter, Found, InSpace, Note, NoteId, Patch, SpaceRef, Summary, Within, Written,
-};
+use super::recall::{self, Continuation, Page, Ranking, Request, Searched};
+use super::store::{self, Author, Draft, InSpace, Note, NoteId, Patch, SpaceRef, Summary, Within, Written};
 use super::text::{self, Body, Problem, Tags, Terms, Title};
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished};
 use crate::mcp::{self, ToolCall};
@@ -118,7 +117,24 @@ impl FullNote {
 #[derive(Clone, Debug, Serialize)]
 pub struct Listing {
     notes: Vec<FoundNote>,
-    next_cursor: Option<Cursor>,
+    next_cursor: Option<String>,
+    ranking: Ranking,
+    ranking_note: Option<&'static str>,
+}
+
+impl Listing {
+    fn of(page: Page, connection_id: i64) -> Self {
+        Self {
+            notes: page
+                .notes
+                .into_iter()
+                .map(|summary| FoundNote::of(summary, connection_id))
+                .collect(),
+            next_cursor: page.next_cursor,
+            ranking: page.ranking,
+            ranking_note: page.ranking_note,
+        }
+    }
 }
 
 fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -299,14 +315,14 @@ impl WithClaims for SearchArguments {
 }
 
 pub struct SearchNotes {
-    filter: Result<Filter, Rejected>,
+    request: Result<Request, Rejected>,
 }
 
 impl Attempt for SearchNotes {
     type Output = Listing;
 
     fn is_valid(&self) -> bool {
-        self.filter.is_ok()
+        self.request.is_ok()
     }
 
     async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
@@ -314,17 +330,12 @@ impl Attempt for SearchNotes {
     }
 
     async fn perform(self, admission: Admission) -> Finished<Self::Output> {
-        let Ok(filter) = self.filter else {
+        let Ok(request) = self.request else {
             return Finished::Failed(Failure::InvalidInput);
         };
-        match store::search(&Within::admitted(&admission), &filter).await {
-            Ok(Found { notes, next }) => Finished::Succeeded(Listing {
-                notes: notes
-                    .into_iter()
-                    .map(|summary| FoundNote::of(summary, admission.connection_id))
-                    .collect(),
-                next_cursor: next,
-            }),
+        match recall::find(&Within::admitted(&admission), &admission, &request).await {
+            Ok(Searched::Page(page)) => Finished::Succeeded(Listing::of(page, admission.connection_id)),
+            Ok(Searched::Restart) => Finished::Failed(Failure::InvalidInput),
             Err(error) => failed(&error, SearchNotes::NAME),
         }
     }
@@ -340,11 +351,11 @@ impl ToolCall for SearchNotes {
         described(
             Self::NAME,
             Self::TITLE,
-            "Find the user's notes, newest first. query matches words in the title and body regardless of case and accents; wrap a phrase in double quotes to match it exactly. tags keeps only notes that have every listed tag. Returns summaries with an excerpt; call get_note for the full Markdown body. Pass next_cursor back as cursor to get the next page.",
+            "Find the user's notes. Without query, returns notes newest first. With query, returns the best matches first: notes that use any of its words, and, when this OS has meaning search set up, notes that mean the same thing in other words or languages. Words match regardless of case and accents; wrap a phrase in double quotes to require it exactly. tags keeps only notes that have every listed tag. ranking says how results were ordered, and ranking_note explains when only literal words were matched. When meaning search is set up, the query text is sent to the installation's embeddings provider. Returns summaries with an excerpt; call get_note for the full Markdown body. Pass next_cursor back as cursor, with the same query and tags, to get the next page.",
             input_schema(
                 &[],
                 json!({
-                    "query": { "type": "string", "minLength": 1, "maxLength": text::QUERY_MAX_CHARS, "description": "Optional. Up to 8 words or \"quoted phrases\"; every one must match." },
+                    "query": { "type": "string", "minLength": 1, "maxLength": text::QUERY_MAX_CHARS, "description": "Optional. Up to 8 words or \"quoted phrases\". Words are matched by relevance, and any of them can match; every quoted phrase must appear." },
                     "tags": { "type": "array", "maxItems": text::TAG_FILTERS_MAX, "items": { "type": "string", "maxLength": text::TAG_MAX_CHARS }, "description": "Optional. Only notes with every one of these tags." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": text::LIMIT_MAX, "description": "Optional. How many notes to return. Defaults to 20." },
                     "cursor": { "type": "string", "description": "Optional. The next_cursor from the previous page." }
@@ -352,15 +363,17 @@ impl ToolCall for SearchNotes {
             ),
             output_schema(json!({
                 "notes": { "type": "array", "items": note_schema("excerpt") },
-                "next_cursor": { "type": ["string", "null"] }
+                "next_cursor": { "type": ["string", "null"] },
+                "ranking": { "type": "string", "enum": ["hybrid", "keywords", "newest"] },
+                "ranking_note": { "type": ["string", "null"] }
             })),
-            reading(),
+            reading().open_world(true),
         )
     }
 
     fn parse(raw: JsonObject) -> (Claims, Self) {
         let (claims, parsed) = arguments::<SearchArguments>(raw, SEARCH_USAGE);
-        let filter = parsed.and_then(|parsed| {
+        let request = parsed.and_then(|parsed| {
             let terms = parsed
                 .query
                 .as_deref()
@@ -377,23 +390,23 @@ impl ToolCall for SearchNotes {
             if !(1..=text::LIMIT_MAX).contains(&limit) {
                 return Err(Rejected::Malformed(SEARCH_USAGE));
             }
-            let after = match parsed.cursor.as_deref() {
+            let cursor = match parsed.cursor.as_deref() {
                 None => None,
-                Some(raw) => Some(Cursor::parse(raw).ok_or(Rejected::Malformed(SEARCH_USAGE))?),
+                Some(raw) => Some(Continuation::parse(raw).ok_or(Rejected::Malformed(SEARCH_USAGE))?),
             };
-            Ok(Filter {
+            Ok(Request {
                 terms,
                 tags,
                 limit,
-                after,
+                cursor,
             })
         });
-        (claims, Self { filter })
+        (claims, Self { request })
     }
 
     fn invalid(&self) -> String {
         let detail = self
-            .filter
+            .request
             .as_ref()
             .err()
             .map(Rejected::explanation)
@@ -420,16 +433,37 @@ impl ToolCall for SearchNotes {
                             )
                         })
                         .collect();
-                    format!("Found these notes, newest first:\n{}", lines.join("\n"))
+                    let order = match listing.ranking {
+                        Ranking::Newest => "newest first",
+                        Ranking::Hybrid | Ranking::Keywords => "best matches first",
+                    };
+                    format!("Found these notes, {order}:\n{}", lines.join("\n"))
                 };
+                if let Some(note) = listing.ranking_note {
+                    text.push('\n');
+                    text.push_str(note);
+                }
                 if listing.next_cursor.is_some() {
                     text.push_str("\nMore notes match. Pass next_cursor as cursor to see them.");
                 }
-                mcp::reply_ok(
-                    text,
-                    json!({ "outcome": "found", "notes": listing.notes, "next_cursor": listing.next_cursor }),
-                )
+                let mut structured = json!({
+                    "outcome": "found",
+                    "ranking": listing.ranking,
+                    "notes": listing.notes,
+                    "next_cursor": listing.next_cursor
+                });
+                if let (Some(note), Value::Object(fields)) = (listing.ranking_note, &mut structured) {
+                    fields.insert("ranking_note".to_owned(), json!(note));
+                }
+                mcp::reply_ok(text, structured)
             }
+            Finished::Failed(Failure::InvalidInput) => mcp::reply_error(
+                format!(
+                    "This cursor no longer matches this search or the Spaces you can reach, or its results expired. Restart this search without cursor. {}",
+                    Self::NOTHING_DONE
+                ),
+                json!({ "outcome": "not_searched", "reason": Failure::InvalidInput.reason() }),
+            ),
             Finished::Failed(failure) => failure_reply("not_searched", failure, Self::NOTHING_DONE),
         }
     }

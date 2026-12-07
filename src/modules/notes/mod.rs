@@ -1,4 +1,5 @@
 pub mod pages;
+pub mod recall;
 pub mod store;
 pub mod text;
 pub mod tools;
@@ -30,5 +31,7 @@ pub fn module() -> Module {
             mount.migrations(laravel::db::migrations!("src/modules/notes/migrations"));
             mount.user_read_routes(pages::routes);
             mount.user_write_routes(pages::write_routes);
+            mount.schedule().job(recall::EmbedStaleNotes).daily();
+            mount.commands().add::<recall::EmbedStale>();
         })
 }
