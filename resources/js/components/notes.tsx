@@ -32,6 +32,27 @@ export interface ShownNote {
     editedBy: Byline;
 }
 
+export interface ShownAttachment {
+    id: number;
+    filename: string;
+    mediaType: string;
+    sizeBytes: number;
+    createdAt: string;
+    addedBy: Byline;
+}
+
+export function formatFileSize(bytes: number) {
+    const mib = 1024 * 1024;
+    const kib = 1024;
+    if (bytes >= mib) {
+        return bytes % mib === 0 ? `${bytes / mib} MB` : `${(bytes / mib).toFixed(1)} MB`;
+    }
+    if (bytes >= kib) {
+        return `${Math.max(1, Math.round(bytes / kib))} KB`;
+    }
+    return `${bytes} B`;
+}
+
 export interface NoteFilters {
     query: string;
     space: number | null;

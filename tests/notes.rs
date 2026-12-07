@@ -23,13 +23,18 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use support::{call_tool, latest_entry, structured};
 
-const SIX_TOOLS: [&str; 6] = [
+const NOTES_TOOLS: [&str; 11] = [
     "search_notes",
     "get_note",
     "list_note_tags",
+    "read_note_attachment",
+    "download_note_attachment",
     "create_note",
     "update_note",
     "delete_note",
+    "attach_to_note",
+    "upload_to_note",
+    "remove_note_attachment",
 ];
 
 fn notes_app() -> Application {
@@ -273,7 +278,7 @@ async fn notes_starts_off_and_its_six_tools_appear_only_while_it_is_on(app: Appl
 
     turn_on().await?;
     let mut expected = vec!["list_spaces"];
-    expected.extend(SIX_TOOLS);
+    expected.extend(NOTES_TOOLS);
     assert_eq!(support::tool_names(&app, &writer.token).await, expected);
     assert!(support::tool_names(&app, &stranger.token).await.is_empty());
 
@@ -283,7 +288,7 @@ async fn notes_starts_off_and_its_six_tools_appear_only_while_it_is_on(app: Appl
         listed["spaces"][0]["capabilities"],
         json!(["notes.read", "notes.write"])
     );
-    assert_eq!(listed["spaces"][0]["tools"], json!(SIX_TOOLS));
+    assert_eq!(listed["spaces"][0]["tools"], json!(NOTES_TOOLS));
 
     let (_, still_ungranted) = call_tool(&app, &stranger.token, "search_notes", json!({})).await;
     assert_eq!(structured(&still_ungranted)["reason"], "not_granted");
@@ -1286,7 +1291,7 @@ async fn without_notes_installed_home_has_no_notes_row_and_notes_screens_do_not_
         !support::tool_names(&app, &issued.token)
             .await
             .iter()
-            .any(|name| SIX_TOOLS.contains(&name.as_str()))
+            .any(|name| NOTES_TOOLS.contains(&name.as_str()))
     );
     let (_, unknown) = call_tool(&app, &issued.token, "search_notes", json!({})).await;
     assert_eq!(unknown["error"]["code"], -32602);

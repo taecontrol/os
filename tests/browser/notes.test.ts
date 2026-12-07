@@ -1142,3 +1142,65 @@ void test('new note and edit mode stay free of horizontal overflow at 32px root 
     await assertNoHorizontalOverflow(page);
     await context.close();
 });
+
+void test('owner attaches, downloads, and removes files on a note, and downloads still work while paused', async () => {
+    const { context, page } = await signIn(phone);
+    const noteId = installation.seedNote(email, {
+        spaceId: personalId,
+        title: 'Rental contract',
+        body: 'Key documents attached.',
+    });
+
+    await page.goto(`/notes/${noteId}`);
+    await page.getByRole('heading', { name: 'Rental contract', level: 1 }).waitFor();
+    await page.getByTestId('note-attachments').waitFor();
+
+    const sampleContent = 'item,amount\nrent,1200\n';
+    await page.getByTestId('attachment-input').setInputFiles({
+        name: 'rent-schedule.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from(sampleContent, 'utf8'),
+    });
+
+    const downloadLink = page.getByRole('link', { name: 'rent-schedule.csv' });
+    await downloadLink.waitFor();
+    const href = await downloadLink.getAttribute('href');
+    assert.ok(href && href.startsWith(`/notes/${noteId}/attachments/`), `unexpected href: ${href}`);
+
+    const fetched = await page.request.get(href);
+    assert.equal(fetched.status(), 200);
+    assert.equal(await fetched.text(), sampleContent);
+    assert.equal(fetched.headers()['content-type'], 'application/octet-stream');
+    assert.equal(fetched.headers()['x-content-type-options'], 'nosniff');
+    assert.equal(fetched.headers()['cache-control'], 'private, no-store');
+
+    await page.evaluate(() => {
+        document.documentElement.style.fontSize = '32px';
+    });
+    await assertNoHorizontalOverflow(page);
+    await page.evaluate(() => {
+        document.documentElement.style.fontSize = '';
+    });
+
+    installation.setModule('notes', false);
+    try {
+        await page.reload();
+        await downloadLink.waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Attach file' }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: 'Remove rent-schedule.csv' }).count(), 0);
+        const pausedFetch = await page.request.get(href);
+        assert.equal(pausedFetch.status(), 200);
+        assert.equal(await pausedFetch.text(), sampleContent);
+    } finally {
+        installation.setModule('notes', true);
+    }
+
+    await page.reload();
+    await page.getByRole('button', { name: 'Remove rent-schedule.csv' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
+    await page.getByText('No files attached yet.').waitFor();
+    const afterRemove = await page.request.get(href);
+    assert.equal(afterRemove.status(), 404);
+
+    await context.close();
+});

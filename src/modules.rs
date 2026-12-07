@@ -79,12 +79,14 @@ pub enum Turned {
 }
 
 type Mounter = Box<dyn Fn(&mut Mount<'_>) + Send + Sync>;
+type Checker = Box<dyn Fn(&Config) -> Result<(), String> + Send + Sync>;
 
 pub struct Module {
     key: ModuleKey,
     name: &'static str,
     capabilities: Vec<Capability>,
     mounter: Option<Mounter>,
+    checker: Option<Checker>,
 }
 
 impl Module {
@@ -94,6 +96,7 @@ impl Module {
             name,
             capabilities: Vec::new(),
             mounter: None,
+            checker: None,
         }
     }
 
@@ -107,6 +110,12 @@ impl Module {
     #[must_use]
     pub fn mount(mut self, mounter: impl Fn(&mut Mount<'_>) + Send + Sync + 'static) -> Self {
         self.mounter = Some(Box::new(mounter));
+        self
+    }
+
+    #[must_use]
+    pub fn check(mut self, checker: impl Fn(&Config) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        self.checker = Some(Box::new(checker));
         self
     }
 
@@ -131,6 +140,10 @@ pub struct Mount<'a> {
 }
 
 impl Mount<'_> {
+    pub fn config(&self) -> &Config {
+        self.app.config()
+    }
+
     pub fn migrations(&mut self, migrations: Migrations) -> &mut Self {
         self.app.migrations().add(migrations);
         self
@@ -147,6 +160,18 @@ impl Mount<'_> {
         let module = self.module;
         self.app.routing().web(move |route| {
             route.middleware((Authenticate, writes_while_on(module))).group(routes);
+        });
+        self
+    }
+
+    pub fn agent_transfer_routes(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
+        let key = self.module.key;
+        let prefix = format!("/transfers/{}", key.as_str());
+        self.app.routing().routes(move |route| {
+            route
+                .prefix(&prefix)
+                .middleware(crate::transfers::redeem(key))
+                .group(routes);
         });
         self
     }
@@ -195,6 +220,9 @@ impl Modules {
 
         let mut capabilities = Catalog::core();
         for module in &installed {
+            if let Some(checker) = &module.checker {
+                checker(config)?;
+            }
             capabilities.extend(module.capabilities.iter().cloned());
         }
         let catalog = Catalog::assemble(capabilities)?;

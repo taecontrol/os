@@ -44,6 +44,12 @@
 
 **Note**: a titled Markdown text with up to 16 tags that one user owns inside one Space. Agents granted `notes.read` search and read the notes in their admitted Spaces, and agents granted `notes.write` create, update, and delete them, naming the version they last read. The user reads every note in OS, even while the `notes` module is off, and creates, edits, and permanently deletes notes there while it is on.
 
+**Note attachment**: one immutable file owned by one user and attached to one note, stored as a single object on the installation's private disk. Attaching or removing a file never changes the note's text version or note meanings. The owner downloads attachments even while `notes` is off; agents read, upload, and remove attachments within their Space grants while `notes` is on.
+
+**Private storage claim**: a Core database record authorizing OS to retain one private object under `os-managed/v1/<uuid>`. Deleting the owning attachment, note, Space, or user removes the claim immediately in SQL, and Core's daily `storage:reap` pass removes unreferenced objects even when a module is paused or uninstalled.
+
+**Transfer ticket**: a short-lived opaque token minted by a gated agent tool for streaming bytes over HTTP. Core stores only its SHA-256 hash so filenames and IDs never appear in URLs, and every redemption re-enters the gate so revocation, grant changes, and module pauses apply live.
+
 **Note meaning**: the embedding of one note's title and body under one embedding profile, split into overlapping passages. It is derived data: editing the title or body drops it at once, and installation maintenance builds it again.
 
 **Embedding profile**: the identity of one way of embedding notes: provider, endpoint, model, dimensions, and passage recipe. Note meanings are compared only within one profile, so changing the model or dimensions in configuration starts a new index.

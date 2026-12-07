@@ -17,6 +17,8 @@ pub mod oauth;
 pub mod push;
 pub mod routes;
 pub mod spaces;
+pub mod storage_claims;
 pub mod testing;
+pub mod transfers;
 
 pub use app::{configure, configure_shipping, create, shipped};

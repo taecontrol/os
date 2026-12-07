@@ -2,7 +2,7 @@ import { Head, router, useForm, useRemember } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Input } from '@ui-sdk/react/input';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { xsrfToken } from '../../components/csrf';
 import { SafeMarkdown } from '../../components/markdown';
 import {
@@ -25,6 +25,7 @@ import {
     clearPendingNotesOrigin,
     consumeNotesListStale,
     draftKey,
+    formatFileSize,
     markNotesListStale,
     notesColumn,
     notesHref,
@@ -32,6 +33,7 @@ import {
     peekNotesOrigin,
     type NoteSpace,
     type NotesOrigin,
+    type ShownAttachment,
     type ShownNote,
 } from '../../components/notes';
 import { ConfirmAlert } from '../../components/overlays';
@@ -48,6 +50,8 @@ import {
 interface Props {
     account: number;
     note: ShownNote;
+    attachments: ShownAttachment[];
+    attachmentMaxBytes: number;
     tags?: string[];
     paused: boolean;
     checkedAt: string;
@@ -70,7 +74,7 @@ export default function NotesShow(props: Props) {
     return <NoteScreen key={`${props.account}-${props.note.id}`} {...props} />;
 }
 
-function NoteScreen({ note, tags, paused, checkedAt }: Props) {
+function NoteScreen({ note, attachments, attachmentMaxBytes, tags, paused, checkedAt }: Props) {
     const now = new Date(checkedAt);
     const [editing, setEditing] = useState(false);
     const [deleting, setDeleting] = useState(false);
@@ -233,6 +237,13 @@ function NoteScreen({ note, tags, paused, checkedAt }: Props) {
                                         <SafeMarkdown content={note.body} />
                                     </div>
                                 ) : null}
+                                <AttachmentsSection
+                                    noteId={note.id}
+                                    attachments={attachments}
+                                    maxBytes={attachmentMaxBytes}
+                                    paused={paused}
+                                    now={now}
+                                />
                                 {byline}
                             </article>
                         </>
@@ -733,6 +744,257 @@ function NoteEditing({
                 onConfirm={onClose}
             />
         </div>
+    );
+}
+
+function AttachmentsSection({
+    noteId,
+    attachments,
+    maxBytes,
+    paused,
+    now,
+}: {
+    noteId: number;
+    attachments: ShownAttachment[];
+    maxBytes: number;
+    paused: boolean;
+    now: Date;
+}) {
+    const fileInput = useRef<HTMLInputElement | null>(null);
+    const attachButton = useRef<HTMLButtonElement | null>(null);
+    const pendingKey = useRef<string | null>(null);
+    const pendingFile = useRef<File | null>(null);
+    const [uploading, setUploading] = useState(false);
+    const [progress, setProgress] = useState<number | null>(null);
+    const [problem, setProblem] = useState<string | null>(null);
+    const [removing, setRemoving] = useState<ShownAttachment | null>(null);
+    const [busyRemoveId, setBusyRemoveId] = useState<number | null>(null);
+
+    if (paused && attachments.length === 0) return null;
+
+    function resetInput() {
+        if (fileInput.current !== null) fileInput.current.value = '';
+    }
+
+    function sendFile(file: File, submissionKey: string) {
+        setProblem(null);
+        setUploading(true);
+        setProgress(null);
+        router.post(
+            `/notes/${noteId}/attachments`,
+            { file, submission_key: submissionKey },
+            {
+                forceFormData: true,
+                preserveScroll: true,
+                only: ['attachments', 'paused', 'checkedAt'],
+                onProgress: (event) => {
+                    if (event?.percentage !== undefined) setProgress(event.percentage);
+                },
+                onSuccess: () => {
+                    pendingKey.current = null;
+                    pendingFile.current = null;
+                    resetInput();
+                    router.flushAll();
+                },
+                onError: (errors: Record<string, string>) => {
+                    pendingKey.current = null;
+                    pendingFile.current = null;
+                    resetInput();
+                    setProblem(errors.file ?? 'Couldn’t attach this file. Try again.');
+                },
+                onHttpException: (response: { status: number }) => {
+                    if (response.status === 401 || response.status === 419) return true;
+                    resetInput();
+                    if (response.status === 413) {
+                        pendingKey.current = null;
+                        pendingFile.current = null;
+                        setProblem(
+                            `Files can be up to ${formatFileSize(maxBytes)}. This file is ${formatFileSize(file.size)}.`,
+                        );
+                        return false;
+                    }
+                    if (response.status === 409) {
+                        pendingKey.current = null;
+                        pendingFile.current = null;
+                        setProblem('Notes was paused on this OS, so nothing was attached.');
+                        router.reload({ only: ['paused', 'attachments', 'checkedAt'] });
+                        return false;
+                    }
+                    if (response.status === 404) {
+                        markNotesListStale();
+                        router.flushAll();
+                        router.visit('/notes', { replace: true });
+                        return false;
+                    }
+                    setProblem('Couldn’t attach this file. Try again.');
+                    return false;
+                },
+                onNetworkError: () => {
+                    setProblem('Couldn’t attach this file. Check your connection and try again.');
+                    return false;
+                },
+                onFinish: () => {
+                    setUploading(false);
+                    setProgress(null);
+                },
+            },
+        );
+    }
+
+    function onFileChange(event: ChangeEvent<HTMLInputElement>) {
+        const chosen = event.target.files?.[0];
+        if (!chosen) return;
+        if (chosen.size > maxBytes) {
+            resetInput();
+            setProblem(`Files can be up to ${formatFileSize(maxBytes)}. This file is ${formatFileSize(chosen.size)}.`);
+            return;
+        }
+        const key = draftKey();
+        pendingKey.current = key;
+        pendingFile.current = chosen;
+        sendFile(chosen, key);
+    }
+
+    function retryPending() {
+        if (pendingFile.current === null || pendingKey.current === null || uploading) return;
+        sendFile(pendingFile.current, pendingKey.current);
+    }
+
+    function confirmRemove() {
+        const target = removing;
+        if (target === null) return;
+        setProblem(null);
+        setBusyRemoveId(target.id);
+        router.delete(`/notes/${noteId}/attachments/${target.id}`, {
+            preserveScroll: true,
+            only: ['attachments', 'paused', 'checkedAt'],
+            onSuccess: () => router.flushAll(),
+            onHttpException: (response: { status: number }) => {
+                if (response.status === 401 || response.status === 419) return true;
+                if (response.status === 404) {
+                    router.reload({ only: ['attachments', 'checkedAt'] });
+                    return false;
+                }
+                if (response.status === 409) {
+                    setProblem('Notes was paused on this OS, so nothing was removed.');
+                    router.reload({ only: ['paused', 'attachments', 'checkedAt'] });
+                    return false;
+                }
+                setProblem('Couldn’t remove this attachment. Try again.');
+                return false;
+            },
+            onNetworkError: () => {
+                setProblem('Couldn’t remove this attachment. Check your connection and try again.');
+                return false;
+            },
+            onFinish: () => {
+                setBusyRemoveId(null);
+                setRemoving(null);
+            },
+        });
+    }
+
+    return (
+        <section
+            aria-label="Attachments"
+            data-testid="note-attachments"
+            className="mt-8 border-t border-neutral-200 pt-5 dark:border-neutral-800"
+        >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-neutral-700 dark:text-neutral-300">
+                    Attachments{attachments.length > 0 ? ` (${attachments.length})` : ''}
+                </h2>
+                {paused ? null : (
+                    <div className="flex items-center gap-2">
+                        <input
+                            ref={fileInput}
+                            type="file"
+                            data-testid="attachment-input"
+                            aria-label="Choose a file to attach"
+                            className="sr-only"
+                            disabled={uploading}
+                            onChange={onFileChange}
+                        />
+                        {pendingFile.current !== null && !uploading ? (
+                            <Button
+                                type="button"
+                                onClick={retryPending}
+                                className={`min-h-10 rounded-lg border border-neutral-300 px-3 text-[14px] font-medium text-neutral-800 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 ${focusRing}`}
+                            >
+                                Retry upload
+                            </Button>
+                        ) : null}
+                        <Button
+                            ref={attachButton}
+                            type="button"
+                            disabled={uploading}
+                            onClick={() => fileInput.current?.click()}
+                            className={`min-h-10 rounded-lg border border-neutral-300 px-3 text-[14px] font-medium text-neutral-900 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:text-neutral-100 dark:hover:bg-neutral-800 ${focusRing}`}
+                        >
+                            {uploading ? (progress !== null ? `Uploading ${progress}%…` : 'Uploading…') : 'Attach file'}
+                        </Button>
+                    </div>
+                )}
+            </div>
+            {problem !== null ? (
+                <div className="mt-3">
+                    <Notice announce>{problem}</Notice>
+                </div>
+            ) : null}
+            {attachments.length > 0 ? (
+                <ul className="mt-3 divide-y divide-neutral-200 dark:divide-neutral-800">
+                    {attachments.map((item) => (
+                        <li
+                            key={item.id}
+                            data-testid={`attachment-${item.id}`}
+                            className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                        >
+                            <div className="min-w-0 flex-1">
+                                <a
+                                    href={`/notes/${noteId}/attachments/${item.id}`}
+                                    download={item.filename}
+                                    className={`inline-block max-w-full rounded-[4px] text-[15px] leading-[22px] font-medium text-neutral-900 underline-offset-2 [overflow-wrap:anywhere] hover:underline dark:text-neutral-100 ${focusRing}`}
+                                >
+                                    {item.filename}
+                                </a>
+                                <p className={`text-[13px] leading-[18px] ${muted}`}>
+                                    {formatFileSize(item.sizeBytes)} · {authorName(item.addedBy)} ·{' '}
+                                    <time dateTime={item.createdAt}>{bylineTime(item.createdAt, now)}</time>
+                                </p>
+                            </div>
+                            {paused ? null : (
+                                <Button
+                                    type="button"
+                                    disabled={busyRemoveId === item.id}
+                                    onClick={() => setRemoving(item)}
+                                    aria-label={`Remove ${item.filename}`}
+                                    className={`min-h-10 shrink-0 rounded-lg px-2.5 text-[14px] text-danger hover:bg-neutral-100 disabled:opacity-50 dark:text-danger-dark dark:hover:bg-neutral-800 ${focusRing}`}
+                                >
+                                    Remove
+                                </Button>
+                            )}
+                        </li>
+                    ))}
+                </ul>
+            ) : (
+                <p className={`mt-2 text-[14px] leading-[20px] ${muted}`}>
+                    No files attached yet. Up to {formatFileSize(maxBytes)} per file.
+                </p>
+            )}
+            <ConfirmAlert
+                open={removing !== null}
+                onOpenChange={(open) => {
+                    if (!open) setRemoving(null);
+                }}
+                title="Remove this attachment?"
+                description={
+                    removing !== null ? `This permanently removes ${removing.filename}. There is no trash.` : ''
+                }
+                confirmLabel="Remove"
+                onConfirm={confirmRemove}
+                finalFocus={() => attachButton.current}
+            />
+        </section>
     );
 }
 

@@ -3102,6 +3102,7 @@ dependencies = [
  "base64 0.23.1",
  "form_urlencoded",
  "http",
+ "infer",
  "laravel-rust",
  "mimalloc",
  "regex",
