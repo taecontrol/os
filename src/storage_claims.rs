@@ -13,7 +13,6 @@ use laravel::stream::TryStreamExt;
 pub const OBJECT_PREFIX: &str = "os-managed/v1";
 const PENDING_TTL_HOURS: i64 = 1;
 const REAP_BATCH_SIZE: usize = 500;
-const BLAST_RADIUS_FLOOR: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
@@ -36,7 +35,15 @@ pub struct ReapReport {
     pub expired_tickets: u64,
     pub expired_claims: u64,
     pub deleted_objects: u64,
+    pub failed_objects: u64,
     pub skipped_blast_radius: bool,
+}
+
+#[derive(Debug)]
+pub struct ReapFailure {
+    pub error: laravel::Error,
+    pub expired_tickets: u64,
+    pub expired_claims: u64,
 }
 
 pub fn object_key(claim_id: &str) -> String {
@@ -82,14 +89,17 @@ pub async fn publish(user_id: i64, claim_id: &str) -> laravel::Result<bool> {
 }
 
 pub async fn release(user_id: i64, claim_id: &str) {
-    if let Err(error) = db::table("private_storage_claims")
+    match db::table("private_storage_claims")
         .filter(col("user_id").eq(user_id) & col("id").eq(claim_id) & col("expires_at").is_not_null())
         .delete()
         .await
     {
-        tracing::warn!(%error, "OS could not delete a pending storage claim");
+        Ok(deleted) if deleted > 0 => delete_objects(&[object_key(claim_id)]).await,
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%error, "OS could not delete a pending storage claim");
+        }
     }
-    delete_objects(&[object_key(claim_id)]).await;
 }
 
 pub async fn delete_objects(keys: &[String]) {
@@ -154,23 +164,43 @@ fn check_disk_private(filesystems: &Filesystems, name: &str, visited: &mut HashS
     }
 }
 
-pub async fn reap() -> laravel::Result<ReapReport> {
+pub async fn reap() -> Result<ReapReport, ReapFailure> {
+    let prefix = format!("{OBJECT_PREFIX}/");
+    let listed: Vec<String> = match storage::files(OBJECT_PREFIX) {
+        Ok(stream) => stream.try_collect().await.map_err(|error| ReapFailure {
+            error,
+            expired_tickets: 0,
+            expired_claims: 0,
+        })?,
+        Err(error) if error.is::<storage::NotFound>() => Vec::new(),
+        Err(error) => {
+            return Err(ReapFailure {
+                error,
+                expired_tickets: 0,
+                expired_claims: 0,
+            });
+        }
+    };
+
     let now = laravel::now().timestamp();
     let expired_tickets = db::table("transfer_tickets")
         .filter(col("expires_at").le(now))
         .delete()
-        .await?;
+        .await
+        .map_err(|error| ReapFailure {
+            error,
+            expired_tickets: 0,
+            expired_claims: 0,
+        })?;
     let expired_claims = db::table("private_storage_claims")
         .filter(col("expires_at").is_not_null() & col("expires_at").le(now))
         .delete()
-        .await?;
-
-    let prefix = format!("{OBJECT_PREFIX}/");
-    let listed: Vec<String> = match storage::files(OBJECT_PREFIX) {
-        Ok(stream) => stream.try_collect().await?,
-        Err(error) if error.is::<storage::NotFound>() => Vec::new(),
-        Err(error) => return Err(error),
-    };
+        .await
+        .map_err(|error| ReapFailure {
+            error,
+            expired_tickets,
+            expired_claims: 0,
+        })?;
 
     let managed: Vec<(String, String)> = listed
         .into_iter()
@@ -185,6 +215,7 @@ pub async fn reap() -> laravel::Result<ReapReport> {
             expired_tickets,
             expired_claims,
             deleted_objects: 0,
+            failed_objects: 0,
             skipped_blast_radius: false,
         });
     }
@@ -196,7 +227,12 @@ pub async fn reap() -> laravel::Result<ReapReport> {
             .use_write_connection()
             .filter(col("id").is_in(ids))
             .pluck("id")
-            .await?;
+            .await
+            .map_err(|error| ReapFailure {
+                error,
+                expired_tickets,
+                expired_claims,
+            })?;
         live_ids.extend(found);
     }
 
@@ -206,7 +242,7 @@ pub async fn reap() -> laravel::Result<ReapReport> {
         .map(|(_, path)| path.as_str())
         .collect();
 
-    if managed.len() >= BLAST_RADIUS_FLOOR && orphans.len() * 2 > managed.len() {
+    if orphans.len() * 2 > managed.len() {
         tracing::error!(
             total_objects = managed.len(),
             orphan_objects = orphans.len(),
@@ -216,15 +252,18 @@ pub async fn reap() -> laravel::Result<ReapReport> {
             expired_tickets,
             expired_claims,
             deleted_objects: 0,
+            failed_objects: 0,
             skipped_blast_radius: true,
         });
     }
 
     let mut deleted_objects = 0_u64;
+    let mut failed_objects = 0_u64;
     for path in orphans {
         match storage::delete(path).await {
             Ok(()) => deleted_objects += 1,
             Err(error) => {
+                failed_objects += 1;
                 tracing::warn!(%error, "OS could not delete an unreferenced storage object");
             }
         }
@@ -234,13 +273,24 @@ pub async fn reap() -> laravel::Result<ReapReport> {
         expired_tickets,
         expired_claims,
         deleted_objects,
+        failed_objects,
         skipped_blast_radius: false,
     })
 }
 
 async fn reap_scheduled() -> laravel::Result<()> {
-    if let Err(error) = reap().await {
-        tracing::error!(%error, "OS could not run the daily storage reaper");
+    match reap().await {
+        Ok(report) if report.failed_objects > 0 => {
+            tracing::error!(
+                failed_objects = report.failed_objects,
+                deleted_objects = report.deleted_objects,
+                "OS finished daily storage reaping with object deletion failures"
+            );
+        }
+        Ok(_) => {}
+        Err(failure) => {
+            tracing::error!(error = %failure.error, "OS could not run the daily storage reaper");
+        }
     }
     Ok(())
 }

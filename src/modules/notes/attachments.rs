@@ -478,12 +478,42 @@ pub fn download(stored: &Stored) -> laravel::Result<Response> {
         .with_header("referrer-policy", "no-referrer"))
 }
 
-pub async fn object_exists(stored: &Stored) -> laravel::Result<bool> {
+pub async fn object_size(stored: &Stored) -> laravel::Result<Option<u64>> {
     match storage::metadata(&stored.object_key).await {
-        Ok(_) => Ok(true),
-        Err(error) if error.is::<storage::NotFound>() => Ok(false),
+        Ok(metadata) => Ok(Some(metadata.size)),
+        Err(error) if error.is::<storage::NotFound>() => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+pub fn is_range_satisfiable(range: &str, size: u64) -> bool {
+    let Some(value) = range.strip_prefix("bytes=") else {
+        return true;
+    };
+    if value.contains(',') {
+        return true;
+    }
+    let Some((start, end)) = value.split_once('-') else {
+        return true;
+    };
+    if size == 0 {
+        return false;
+    }
+    if start.is_empty() {
+        return end.parse::<u64>().is_ok_and(|length| length > 0);
+    }
+    let Ok(start) = start.parse::<u64>() else {
+        return false;
+    };
+    let end = if end.is_empty() {
+        size - 1
+    } else {
+        let Ok(parsed) = end.parse::<u64>() else {
+            return false;
+        };
+        parsed.min(size - 1)
+    };
+    start < size && start <= end
 }
 
 pub async fn read_inline(stored: &Stored) -> laravel::Result<InlineContent> {

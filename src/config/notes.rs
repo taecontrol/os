@@ -15,10 +15,10 @@ pub struct Notes {
 
 impl Notes {
     pub fn validate(&self) -> Result<u64, String> {
-        let mib = match self.attachment_max_mib.as_deref().map(str::trim) {
-            None | Some("") => DEFAULT_ATTACHMENT_MAX_MIB,
+        let mib = match self.attachment_max_mib.as_deref() {
+            None => DEFAULT_ATTACHMENT_MAX_MIB,
             Some(raw) => {
-                let parsed: u32 = raw.parse().map_err(|_| {
+                let parsed: u32 = raw.trim().parse().map_err(|_| {
                     format!(
                         "NOTES_ATTACHMENT_MAX_MIB must be an integer from {MIN_ATTACHMENT_MAX_MIB} to {MAX_ATTACHMENT_MAX_MIB}"
                     )

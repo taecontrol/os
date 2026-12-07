@@ -1,7 +1,8 @@
+use std::sync::{Arc, OnceLock};
+
 use laravel::http::middleware::{LimitBody, LimitUploads, Timeout};
-use laravel::http::{Json, Request, Response, StatusCode, UploadedFile};
+use laravel::http::{Json, Method, Next, Request, Response, StatusCode, UploadedFile, header, middleware};
 use laravel::prelude::*;
-use laravel::validation::ValidRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -10,10 +11,10 @@ use super::store::{InSpace, NoteId, Within};
 use super::tools::{AttachmentReceipt, DownloadNoteAttachment, UploadToNote};
 use crate::agents::Agent;
 use crate::capabilities;
-use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, Gated, Refusal, Target};
+use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, Gated, Target};
 use crate::mcp::ToolCall;
 use crate::spaces::SpaceId;
-use crate::transfers::{self, RedeemedTicket};
+use crate::transfers::{self, AuditedTransfer, RedeemedTicket};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct DownloadPayload {
@@ -36,17 +37,28 @@ pub struct TransferUpload {
 
 pub fn routes(uploads: LimitUploads) -> impl FnOnce(&mut Router) + 'static {
     move |route: &mut Router| {
-        route.get("/downloads/{ticket}", download);
-        route.post("/uploads/{ticket}", upload).middleware((
+        route.get("/downloads", download);
+        route.post("/uploads", upload_fallback).middleware((
             uploads,
             LimitBody::bytes(8_192),
             Timeout::after(5.minutes()),
+            handle_upload,
         ));
     }
 }
 
+async fn upload_fallback() -> Response {
+    transfers::json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal",
+        "OS could not finish this upload right now. Try again.",
+    )
+}
+
 struct OpenAttachment {
     id: AttachmentId,
+    range: Option<String>,
+    unsatisfiable_size: Arc<OnceLock<u64>>,
 }
 
 impl Attempt for OpenAttachment {
@@ -63,9 +75,17 @@ impl Attempt for OpenAttachment {
     async fn perform(self, admission: Admission) -> Finished<Self::Output> {
         let within = Within::admitted(&admission);
         match attachments::find(&within, self.id).await {
-            Ok(Some(stored)) => match attachments::object_exists(&stored).await {
-                Ok(true) => Finished::Succeeded(stored),
-                Ok(false) => Finished::Failed(Failure::NotFound),
+            Ok(Some(stored)) => match attachments::object_size(&stored).await {
+                Ok(Some(size)) => {
+                    if let Some(range) = self.range.as_deref()
+                        && !attachments::is_range_satisfiable(range, size)
+                    {
+                        let _ = self.unsatisfiable_size.set(size);
+                        return Finished::Failed(Failure::InvalidInput);
+                    }
+                    Finished::Succeeded(stored)
+                }
+                Ok(None) => Finished::Failed(Failure::NotFound),
                 Err(error) => {
                     tracing::error!(%error, "OS could not check an attachment object before download");
                     Finished::Failed(Failure::Internal)
@@ -80,11 +100,25 @@ impl Attempt for OpenAttachment {
     }
 }
 
+enum UploadInput {
+    Ready(UploadedFile),
+    TooLarge,
+    Malformed,
+    InvalidMultipart,
+}
+
+#[derive(Clone, Copy)]
+enum UploadFailureKind {
+    TooLarge,
+    Malformed,
+    InvalidMultipart,
+}
+
 struct ReceiveUpload {
     note_id: NoteId,
     filename: FileName,
     upload_key: UploadKey,
-    file: UploadedFile,
+    input: UploadInput,
 }
 
 enum UploadOutcome {
@@ -96,7 +130,7 @@ impl Attempt for ReceiveUpload {
     type Output = UploadOutcome;
 
     fn is_valid(&self) -> bool {
-        true
+        matches!(self.input, UploadInput::Ready(_))
     }
 
     async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
@@ -104,6 +138,9 @@ impl Attempt for ReceiveUpload {
     }
 
     async fn perform(self, admission: Admission) -> Finished<Self::Output> {
+        let UploadInput::Ready(file) = self.input else {
+            return Finished::Failed(Failure::InvalidInput);
+        };
         let Some(place) = InSpace::admitted(&admission) else {
             return Finished::Failed(Failure::Internal);
         };
@@ -113,7 +150,7 @@ impl Attempt for ReceiveUpload {
             self.note_id,
             Incoming {
                 name: self.filename,
-                bytes: Bytes::Received(self.file),
+                bytes: Bytes::Received(file),
                 upload_key: Some(self.upload_key),
                 check_module_on: false,
             },
@@ -190,12 +227,23 @@ async fn download(request: Request) -> Response {
         return transfers::json_error(StatusCode::NOT_FOUND, "not_found", "Notes is not installed on this OS.");
     };
 
+    let range = if *request.method() == Method::GET && !request.headers().contains_key(header::IF_RANGE) {
+        request.header(header::RANGE).map(str::to_owned)
+    } else {
+        None
+    };
+    let unsatisfiable_size = Arc::new(OnceLock::new());
+
     let gated = match gate::run(
         &agent,
         &tool,
         Target::Space(space_id),
         Claims::default(),
-        OpenAttachment { id: attachment_id },
+        OpenAttachment {
+            id: attachment_id,
+            range,
+            unsatisfiable_size: Arc::clone(&unsatisfiable_size),
+        },
     )
     .await
     {
@@ -221,12 +269,27 @@ async fn download(request: Request) -> Response {
                 )
             }
         },
-        Gated::Refused(refusal) => refusal_response(refusal),
+        Gated::Refused(refusal) => transfers::refusal_response(refusal),
         Gated::InvalidInput => transfers::json_error(
             StatusCode::BAD_REQUEST,
             "invalid_input",
             "OS couldn't accept this transfer request.",
         ),
+        Gated::Finished(Finished::Failed(Failure::InvalidInput)) => {
+            if let Some(&size) = unsatisfiable_size.get() {
+                StatusCode::RANGE_NOT_SATISFIABLE
+                    .into_response()
+                    .with_header("content-range", format!("bytes */{size}"))
+                    .with_header("cache-control", "private, no-store")
+                    .with_header("referrer-policy", "no-referrer")
+            } else {
+                transfers::json_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_input",
+                    "OS couldn't accept this transfer request.",
+                )
+            }
+        }
         Gated::Finished(Finished::Failed(Failure::NotFound)) => transfers::json_error(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -245,8 +308,14 @@ async fn download(request: Request) -> Response {
     }
 }
 
-async fn upload(input: ValidRequest<TransferUpload>) -> Response {
-    let (body, request) = input.into_parts();
+#[middleware]
+async fn handle_upload(mut request: Request, _next: Next) -> Response {
+    let mut response = upload(&mut request).await;
+    response.extensions_mut().insert(AuditedTransfer);
+    response
+}
+
+async fn upload(request: &mut Request) -> Response {
     let (Some(agent), Some(ticket)) = (
         request.extension::<Agent>().cloned(),
         request.extension::<RedeemedTicket>().cloned(),
@@ -301,9 +370,21 @@ async fn upload(input: ValidRequest<TransferUpload>) -> Response {
         return transfers::json_error(StatusCode::NOT_FOUND, "not_found", "Notes is not installed on this OS.");
     };
 
-    let file = body.file;
-    let file_size = file.size();
     let max_bytes = attachments::max_bytes();
+    let input = match request.load_input().await {
+        Ok(()) => match request.validate::<TransferUpload>().await {
+            Ok(body) if body.file.size() > max_bytes => UploadInput::TooLarge,
+            Ok(body) => UploadInput::Ready(body.file),
+            Err(_) => UploadInput::InvalidMultipart,
+        },
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => UploadInput::TooLarge,
+        Err(_) => UploadInput::Malformed,
+    };
+    let failure_kind = match &input {
+        UploadInput::TooLarge => UploadFailureKind::TooLarge,
+        UploadInput::Malformed => UploadFailureKind::Malformed,
+        UploadInput::InvalidMultipart | UploadInput::Ready(_) => UploadFailureKind::InvalidMultipart,
+    };
 
     let gated = match gate::run(
         &agent,
@@ -314,7 +395,7 @@ async fn upload(input: ValidRequest<TransferUpload>) -> Response {
             note_id,
             filename,
             upload_key,
-            file,
+            input,
         },
     )
     .await
@@ -348,33 +429,40 @@ async fn upload(input: ValidRequest<TransferUpload>) -> Response {
         )
             .into_response()
             .with_header("cache-control", "no-store"),
-        Gated::Refused(refusal) => refusal_response(refusal),
-        Gated::InvalidInput | Gated::Finished(Finished::Failed(Failure::InvalidInput)) => {
-            if file_size > max_bytes {
-                (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(json!({
-                        "outcome": "not_attached",
-                        "reason": "invalid_input",
-                        "max_bytes": max_bytes,
-                        "message": "This file is larger than the configured maximum.",
-                    })),
-                )
-                    .into_response()
-                    .with_header("cache-control", "no-store")
-            } else {
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({
-                        "outcome": "not_attached",
-                        "reason": "invalid_input",
-                        "message": "OS couldn't attach this file to the note.",
-                    })),
-                )
-                    .into_response()
-                    .with_header("cache-control", "no-store")
-            }
-        }
+        Gated::Refused(refusal) => transfers::refusal_response(refusal),
+        Gated::InvalidInput | Gated::Finished(Finished::Failed(Failure::InvalidInput)) => match failure_kind {
+            UploadFailureKind::TooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({
+                    "outcome": "not_attached",
+                    "reason": "invalid_input",
+                    "max_bytes": max_bytes,
+                    "message": "This file is larger than the configured maximum.",
+                })),
+            )
+                .into_response()
+                .with_header("cache-control", "no-store"),
+            UploadFailureKind::Malformed => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "outcome": "not_attached",
+                    "reason": "invalid_input",
+                    "message": "OS couldn't read this multipart upload.",
+                })),
+            )
+                .into_response()
+                .with_header("cache-control", "no-store"),
+            UploadFailureKind::InvalidMultipart => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "outcome": "not_attached",
+                    "reason": "invalid_input",
+                    "message": "OS couldn't attach this file to the note.",
+                })),
+            )
+                .into_response()
+                .with_header("cache-control", "no-store"),
+        },
         Gated::Finished(Finished::Failed(Failure::NotFound)) => (
             StatusCode::NOT_FOUND,
             Json(json!({
@@ -405,45 +493,5 @@ async fn upload(input: ValidRequest<TransferUpload>) -> Response {
         )
             .into_response()
             .with_header("cache-control", "no-store"),
-    }
-}
-
-fn refusal_response(refusal: Refusal) -> Response {
-    match refusal {
-        Refusal::ModuleOff => transfers::json_error(
-            StatusCode::CONFLICT,
-            "module_off",
-            "Notes is turned off on this OS right now.",
-        ),
-        Refusal::ConnectionRevoked => transfers::json_error(
-            StatusCode::UNAUTHORIZED,
-            "connection_revoked",
-            "This connection is no longer active on OS.",
-        ),
-        Refusal::ConnectionExpired => transfers::json_error(
-            StatusCode::UNAUTHORIZED,
-            "connection_expired",
-            "This connection has expired on OS.",
-        ),
-        Refusal::ClientBlocked => transfers::json_error(
-            StatusCode::UNAUTHORIZED,
-            "client_blocked",
-            "This client is blocked on OS.",
-        ),
-        Refusal::NotGranted => transfers::json_error(
-            StatusCode::FORBIDDEN,
-            "not_granted",
-            "This connection isn't allowed to perform this action in that Space.",
-        ),
-        Refusal::DeniedByGrant => transfers::json_error(
-            StatusCode::FORBIDDEN,
-            "denied_by_grant",
-            "This connection isn't allowed to perform this action in that Space.",
-        ),
-        Refusal::ApprovalUnavailable => transfers::json_error(
-            StatusCode::FORBIDDEN,
-            "approval_unavailable",
-            "OS refused this transfer.",
-        ),
     }
 }

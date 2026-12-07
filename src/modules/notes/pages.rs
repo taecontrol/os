@@ -87,6 +87,7 @@ pub struct NoteRemoval {
 pub struct NewAttachment {
     #[validate(required)]
     file: UploadedFile,
+    filename: Option<String>,
     submission_key: Option<String>,
 }
 
@@ -378,29 +379,38 @@ pub async fn destroy(
 pub async fn attach_file(
     Authenticated(user): Authenticated<User>,
     Params(id): Params<i64>,
-    Valid(input): Valid<NewAttachment>,
-) -> laravel::Result<Redirect> {
+    input: ValidRequest<NewAttachment>,
+) -> laravel::Result<Response> {
+    let expects_json = space_grants::wants_json(input.request());
+    let (body, _) = input.into_parts();
     let owned = owned_place(&user, id).await?;
-    let name = match FileName::parse(input.file.client_name()) {
+    let raw_name = body.filename.as_deref().unwrap_or_else(|| body.file.client_name());
+    let name = match FileName::parse(raw_name) {
         Ok(name) => name,
         Err(NameError::Empty) => invalid!(file => "Choose a file with a valid name."),
         Err(NameError::TooLong) => invalid!(file => "File names can be at most 255 characters."),
     };
-    let upload_key = input.submission_key.as_deref().and_then(UploadKey::parse);
+    let upload_key = body.submission_key.as_deref().and_then(UploadKey::parse);
 
     match attachments::attach(
         &owned.place,
         owned.id,
         Incoming {
             name,
-            bytes: Bytes::Received(input.file),
+            bytes: Bytes::Received(body.file),
             upload_key,
             check_module_on: true,
         },
     )
     .await?
     {
-        Attached::New(_) | Attached::AlreadyAttached(_) => Ok(Redirect::to(format!("/notes/{}", owned.id.get()))),
+        Attached::New(info) | Attached::AlreadyAttached(info) => {
+            if expects_json {
+                Ok(private_json(json!({ "id": info.id.get() })))
+            } else {
+                Ok(Redirect::to(format!("/notes/{}", owned.id.get())).into_response())
+            }
+        }
         Attached::TooLarge { max_bytes } => {
             invalid!(file => format!("Files can be up to {}.", format_size(max_bytes)));
         }

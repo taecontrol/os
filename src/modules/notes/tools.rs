@@ -1300,6 +1300,7 @@ const DOWNLOAD_ATTACHMENT_USAGE: &str =
 pub struct DownloadLinkOutput {
     attachment: AttachmentReceipt,
     url: String,
+    token: String,
     expires_at: Timestamp,
 }
 
@@ -1328,9 +1329,9 @@ impl Attempt for DownloadNoteAttachment {
             Ok(None) => return Finished::Failed(Failure::NotFound),
             Err(error) => return failed(&error, DownloadNoteAttachment::NAME),
         };
-        match attachments::object_exists(&stored).await {
-            Ok(true) => {}
-            Ok(false) => return Finished::Failed(Failure::NotFound),
+        match attachments::object_size(&stored).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Finished::Failed(Failure::NotFound),
             Err(error) => return failed(&error, DownloadNoteAttachment::NAME),
         }
         let space_id = SpaceId::new(stored.space.id);
@@ -1346,10 +1347,11 @@ impl Attempt for DownloadNoteAttachment {
         )
         .await
         {
-            Ok(link) => Finished::Succeeded(DownloadLinkOutput {
+            Ok(transfer) => Finished::Succeeded(DownloadLinkOutput {
                 attachment: AttachmentReceipt::of(stored.info, admission.connection_id),
-                url: link.url,
-                expires_at: link.expires_at,
+                url: transfer.url,
+                token: transfer.token,
+                expires_at: transfer.expires_at,
             }),
             Err(error) => failed(&error, DownloadNoteAttachment::NAME),
         }
@@ -1375,10 +1377,15 @@ impl ToolCall for DownloadNoteAttachment {
                 "attachment": attachment_schema(),
                 "download": {
                     "type": "object",
-                    "required": ["url", "method", "expires_at"],
+                    "required": ["url", "method", "headers", "expires_at"],
                     "properties": {
                         "url": { "type": "string" },
                         "method": { "type": "string" },
+                        "headers": {
+                            "type": "object",
+                            "required": ["Authorization"],
+                            "properties": { "Authorization": { "type": "string" } }
+                        },
                         "expires_at": { "type": "string" }
                     }
                 }
@@ -1405,25 +1412,32 @@ impl ToolCall for DownloadNoteAttachment {
 
     fn finished(finished: Finished<Self::Output>) -> CallToolResult {
         match finished {
-            Finished::Succeeded(output) => mcp::reply_ok(
-                format!(
-                    "Download {} ({}) within {} minutes:\ncurl -fsSL -o {} {}",
-                    output.attachment.filename,
-                    format_bytes(output.attachment.size_bytes),
-                    transfers::TICKET_TTL_MINUTES,
-                    shell_quote(&output.attachment.filename),
-                    shell_quote(&output.url)
-                ),
-                json!({
-                    "outcome": "link_ready",
-                    "attachment": output.attachment,
-                    "download": {
-                        "url": output.url,
-                        "method": "GET",
-                        "expires_at": output.expires_at
-                    }
-                }),
-            ),
+            Finished::Succeeded(output) => {
+                let authorization = format!("Bearer {}", output.token);
+                mcp::reply_ok(
+                    format!(
+                        "Download {} ({}) within {} minutes:\ncurl -fsSL -H {} -o {} {}",
+                        output.attachment.filename,
+                        format_bytes(output.attachment.size_bytes),
+                        transfers::TICKET_TTL_MINUTES,
+                        shell_quote(&format!("Authorization: {authorization}")),
+                        shell_quote(&output.attachment.filename),
+                        shell_quote(&output.url)
+                    ),
+                    json!({
+                        "outcome": "link_ready",
+                        "attachment": output.attachment,
+                        "download": {
+                            "url": output.url,
+                            "method": "GET",
+                            "headers": {
+                                "Authorization": authorization
+                            },
+                            "expires_at": output.expires_at
+                        }
+                    }),
+                )
+            }
             Finished::Failed(failure) => attachment_failure_reply("not_downloaded", failure, Self::NOTHING_DONE),
         }
     }
@@ -1692,6 +1706,7 @@ pub struct UploadLinkOutput {
     space: SpaceRef,
     filename: String,
     url: String,
+    token: String,
     expires_at: Timestamp,
     max_bytes: u64,
 }
@@ -1729,12 +1744,13 @@ impl Attempt for UploadToNote {
             upload_key: parsed.upload_key.as_str().to_owned(),
         };
         match transfers::issue(&admission, super::KEY, Self::NAME, space_id, "uploads", &payload).await {
-            Ok(link) => Finished::Succeeded(UploadLinkOutput {
+            Ok(transfer) => Finished::Succeeded(UploadLinkOutput {
                 note_id: parsed.note_id,
                 space: place.space().clone(),
                 filename: parsed.filename.as_str().to_owned(),
-                url: link.url,
-                expires_at: link.expires_at,
+                url: transfer.url,
+                token: transfer.token,
+                expires_at: transfer.expires_at,
                 max_bytes: attachments::max_bytes(),
             }),
             Err(error) => failed(&error, UploadToNote::NAME),
@@ -1770,10 +1786,15 @@ impl ToolCall for UploadToNote {
                 },
                 "upload": {
                     "type": "object",
-                    "required": ["url", "method", "field", "expires_at", "max_bytes"],
+                    "required": ["url", "method", "headers", "field", "expires_at", "max_bytes"],
                     "properties": {
                         "url": { "type": "string" },
                         "method": { "type": "string" },
+                        "headers": {
+                            "type": "object",
+                            "required": ["Authorization"],
+                            "properties": { "Authorization": { "type": "string" } }
+                        },
                         "field": { "type": "string" },
                         "expires_at": { "type": "string" },
                         "max_bytes": { "type": "integer" }
@@ -1798,8 +1819,7 @@ impl ToolCall for UploadToNote {
                 && size > max_bytes
             {
                 return Err(Rejected::Message(format!(
-                    "{} is {}; this OS accepts files up to {}.",
-                    filename.as_str(),
+                    "This file is {}; this OS accepts files up to {}.",
                     format_bytes(i64::try_from(size).unwrap_or(i64::MAX)),
                     format_bytes(i64::try_from(max_bytes).unwrap_or(i64::MAX))
                 )));
@@ -1830,30 +1850,37 @@ impl ToolCall for UploadToNote {
 
     fn finished(finished: Finished<Self::Output>) -> CallToolResult {
         match finished {
-            Finished::Succeeded(output) => mcp::reply_ok(
-                format!(
-                    "Upload {} within {} minutes (up to {}):\ncurl -fsS -F {} {}",
-                    output.filename,
-                    transfers::TICKET_TTL_MINUTES,
-                    format_bytes(i64::try_from(output.max_bytes).unwrap_or(i64::MAX)),
-                    shell_quote(&format!("file=@./{}", output.filename)),
-                    shell_quote(&output.url)
-                ),
-                json!({
-                    "outcome": "upload_ready",
-                    "note": {
-                        "id": output.note_id,
-                        "space": output.space
-                    },
-                    "upload": {
-                        "url": output.url,
-                        "method": "POST",
-                        "field": "file",
-                        "expires_at": output.expires_at,
-                        "max_bytes": output.max_bytes
-                    }
-                }),
-            ),
+            Finished::Succeeded(output) => {
+                let authorization = format!("Bearer {}", output.token);
+                mcp::reply_ok(
+                    format!(
+                        "Upload {} within {} minutes (up to {}):\ncurl -fsS -H {} -F {} {}",
+                        output.filename,
+                        transfers::TICKET_TTL_MINUTES,
+                        format_bytes(i64::try_from(output.max_bytes).unwrap_or(i64::MAX)),
+                        shell_quote(&format!("Authorization: {authorization}")),
+                        shell_quote(&curl_form_file(&format!("./{}", output.filename))),
+                        shell_quote(&output.url)
+                    ),
+                    json!({
+                        "outcome": "upload_ready",
+                        "note": {
+                            "id": output.note_id,
+                            "space": output.space
+                        },
+                        "upload": {
+                            "url": output.url,
+                            "method": "POST",
+                            "headers": {
+                                "Authorization": authorization
+                            },
+                            "field": "file",
+                            "expires_at": output.expires_at,
+                            "max_bytes": output.max_bytes
+                        }
+                    }),
+                )
+            }
             Finished::Failed(failure) => failure_reply("not_ready", failure, Self::NOTHING_DONE),
         }
     }
@@ -1962,6 +1989,11 @@ impl ToolCall for RemoveNoteAttachment {
             Finished::Failed(failure) => attachment_failure_reply("not_removed", failure, Self::NOTHING_DONE),
         }
     }
+}
+
+fn curl_form_file(path: &str) -> String {
+    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("file=@\"{escaped}\"")
 }
 
 fn parse_filename(raw: &str) -> Result<FileName, Rejected> {

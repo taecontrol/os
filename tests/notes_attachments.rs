@@ -9,7 +9,7 @@ use app::capabilities::CapabilityKey;
 use app::clients::Client;
 use app::config::notes::Notes;
 use app::grants::{self, Change, GrantScope};
-use app::models::{AuditEntry, Connection, GrantMode, Reason, User};
+use app::models::{AuditEntry, Connection, GrantMode, Outcome, Reason, User};
 use app::modules::notes::attachments::INLINE_MAX_BYTES;
 use app::modules::notes::{self};
 use app::modules::{self, Switch};
@@ -154,6 +154,30 @@ async fn owner_attaches_downloads_and_removes_files_without_touching_note_versio
         .acting_as(&owner)
         .form(json!({ "submission_key": "web-key-1" }))
         .attach("file", Attachment::from_data(payload.to_vec(), "résumé final.html"))
+        .await
+        .assert_redirect();
+
+    let quoted = app
+        .post(format!("/notes/{note_id}/attachments"))
+        .acting_as(&owner)
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .form(json!({ "filename": "June \"Field\" 32.csv", "submission_key": "web-key-quoted" }))
+        .attach(
+            "file",
+            Attachment::from_data(b"a,b\n1,2\n".to_vec(), "June %22Field%22 32.csv"),
+        )
+        .await;
+    quoted.assert_ok();
+    let quoted_id = quoted.json()["id"].as_i64().expect("quoted id");
+    let stored_quoted_name: String = db::table("note_attachments")
+        .filter(col("id").eq(quoted_id))
+        .value("filename")
+        .await?
+        .expect("quoted filename");
+    assert_eq!(stored_quoted_name, "June \"Field\" 32.csv");
+    app.delete(format!("/notes/{note_id}/attachments/{quoted_id}"))
+        .acting_as(&owner)
         .await
         .assert_redirect();
 
@@ -481,6 +505,31 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
     .await;
     assert_eq!(upload_oversized["result"]["isError"], true);
     assert_eq!(structured(&upload_oversized)["reason"], "invalid_input");
+    assert!(
+        !upload_oversized["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("too-big.bin")
+    );
+
+    let comma_upload = call(
+        &app,
+        &cli,
+        "upload_to_note",
+        json!({
+            "space": personal.get(),
+            "note_id": note_id,
+            "filename": "Sample, \"January\".csv",
+            "size_bytes": 16
+        }),
+    )
+    .await;
+    let comma_text = comma_upload["result"]["content"][0]["text"].as_str().expect("text");
+    assert!(
+        comma_text.contains(r#"'file=@"./Sample, \"January\".csv"'"#),
+        "{comma_text}"
+    );
+    assert!(comma_text.contains("-H 'Authorization: Bearer "), "{comma_text}");
 
     let secret_filename = "tax-return-canary-2026.pdf";
     let minted_upload = succeed(
@@ -497,13 +546,20 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
     .await;
     assert_eq!(minted_upload["outcome"], "upload_ready");
     let upload_url = minted_upload["upload"]["url"].as_str().expect("upload url");
+    let upload_auth = minted_upload["upload"]["headers"]["Authorization"]
+        .as_str()
+        .expect("upload authorization header");
+    let upload_token = upload_auth.strip_prefix("Bearer ").expect("bearer token");
     assert!(!upload_url.contains(secret_filename));
     assert!(!upload_url.contains("space="));
+    assert!(!upload_url.contains(upload_token));
     let upload_path = path_of_url(upload_url);
+    assert_eq!(upload_path, "/transfers/notes/uploads");
 
     let file_bytes = b"%PDF-1.7\nCANARY-BINARY-PAYLOAD\n";
     let uploaded = app
         .post(&upload_path)
+        .header("authorization", upload_auth)
         .attach(
             "file",
             Attachment::from_data(file_bytes.to_vec(), "ignored-client-name.bin"),
@@ -518,6 +574,7 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
 
     let replayed = app
         .post(&upload_path)
+        .header("authorization", upload_auth)
         .attach("file", Attachment::from_data(file_bytes.to_vec(), "retry.bin"))
         .await;
     replayed.assert_ok();
@@ -528,10 +585,16 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
     let minted_download = succeed(&app, &cli, "download_note_attachment", json!({ "id": attachment_id })).await;
     assert_eq!(minted_download["outcome"], "link_ready");
     let download_url = minted_download["download"]["url"].as_str().expect("download url");
+    let download_auth = minted_download["download"]["headers"]["Authorization"]
+        .as_str()
+        .expect("download authorization header");
+    let download_token = download_auth.strip_prefix("Bearer ").expect("bearer token");
     assert!(!download_url.contains(secret_filename));
+    assert!(!download_url.contains(download_token));
     let download_path = path_of_url(download_url);
+    assert_eq!(download_path, "/transfers/notes/downloads");
 
-    let downloaded = app.get(&download_path).await;
+    let downloaded = app.get(&download_path).header("authorization", download_auth).await;
     downloaded.assert_ok();
     assert_eq!(downloaded.text().as_bytes(), file_bytes);
     assert_eq!(downloaded.header("content-type"), Some("application/octet-stream"));
@@ -542,28 +605,63 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
     );
     assert_eq!(downloaded.header("cache-control"), Some("private, no-store"));
 
-    let range_res = app.get(&download_path).header("range", "bytes=0-7").await;
+    let range_res = app
+        .get(&download_path)
+        .header("authorization", download_auth)
+        .header("range", "bytes=0-7")
+        .await;
     range_res.assert_status(StatusCode::PARTIAL_CONTENT);
     assert_eq!(range_res.text().as_bytes(), &file_bytes[0..8]);
 
+    let bad_range = app
+        .get(&download_path)
+        .header("authorization", download_auth)
+        .header("range", format!("bytes={}-", file_bytes.len()))
+        .await;
+    bad_range.assert_status(StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        bad_range.header("content-range"),
+        Some(format!("bytes */{}", file_bytes.len()).as_str())
+    );
+    assert_eq!(bad_range.header("cache-control"), Some("private, no-store"));
+    let latest_download_audit = AuditEntry::query()
+        .filter(AuditEntry::user_id.eq(owner.id) & AuditEntry::tool.eq("download_note_attachment"))
+        .order_by(AuditEntry::id.desc())
+        .first()
+        .await?
+        .expect("download audit entry");
+    assert_eq!(latest_download_audit.outcome, Some(Outcome::Failed));
+    assert_eq!(latest_download_audit.reason, Some(Reason::InvalidInput));
+
+    let missing_auth = app.get("/transfers/notes/downloads").await;
+    missing_auth.assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(missing_auth.json()["reason"], "ticket_invalid");
+
     let tampered = app
-        .get("/transfers/notes/downloads/0000000000000000000000000000000000000000000000000000000000000000")
+        .get("/transfers/notes/downloads")
+        .header(
+            "authorization",
+            "Bearer 0000000000000000000000000000000000000000000000000000000000000000",
+        )
         .await;
     tampered.assert_status(StatusCode::FORBIDDEN);
     assert_eq!(tampered.json()["reason"], "ticket_invalid");
 
-    let wrong_endpoint = app.get(upload_path.replace("/uploads/", "/downloads/")).await;
+    let wrong_endpoint = app
+        .get("/transfers/notes/downloads")
+        .header("authorization", upload_auth)
+        .await;
     wrong_endpoint.assert_status(StatusCode::FORBIDDEN);
     assert_eq!(wrong_endpoint.json()["reason"], "ticket_invalid");
 
     modules::turn(notes::KEY, Switch::Off).await?;
-    let paused_res = app.get(&download_path).await;
+    let paused_res = app.get(&download_path).header("authorization", download_auth).await;
     paused_res.assert_status(StatusCode::CONFLICT);
     assert_eq!(paused_res.json()["reason"], "module_off");
     modules::turn(notes::KEY, Switch::On).await?;
 
     grants::remove(owner.id, cli.connection_id, notes::READ, GrantScope::Space(personal)).await?;
-    let ungranted_res = app.get(&download_path).await;
+    let ungranted_res = app.get(&download_path).header("authorization", download_auth).await;
     ungranted_res.assert_status(StatusCode::FORBIDDEN);
     assert_eq!(ungranted_res.json()["reason"], "not_granted");
 
@@ -576,7 +674,7 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
     )
     .await?;
     agents::revoke(owner.id, cli.connection_id).await?;
-    let revoked_res = app.get(&download_path).await;
+    let revoked_res = app.get(&download_path).header("authorization", download_auth).await;
     revoked_res.assert_status(StatusCode::UNAUTHORIZED);
     assert_eq!(revoked_res.json()["reason"], "connection_revoked");
 
@@ -589,8 +687,11 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
     )
     .await;
     let fresh_path = path_of_url(fresh_link["download"]["url"].as_str().expect("url"));
+    let fresh_auth = fresh_link["download"]["headers"]["Authorization"]
+        .as_str()
+        .expect("fresh auth");
     app.travel(11.minutes());
-    let expired_res = app.get(&fresh_path).await;
+    let expired_res = app.get(&fresh_path).header("authorization", fresh_auth).await;
     expired_res.assert_status(StatusCode::FORBIDDEN);
     assert_eq!(expired_res.json()["reason"], "ticket_expired");
 
@@ -601,6 +702,8 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
     let serialized = serde_json::to_string(&audits)?;
     assert!(!serialized.contains(secret_filename));
     assert!(!serialized.contains("CANARY-BINARY-PAYLOAD"));
+    assert!(!serialized.contains(upload_token));
+    assert!(!serialized.contains(download_token));
     assert!(
         audits
             .iter()
@@ -668,9 +771,14 @@ async fn note_space_and_user_deletes_cascade_claims_and_storage_reap_cleans_orph
     };
 
     let keep_claim = attach(&writer, keep_space, keep_note, "keep.txt").await?;
+    let keep_claim_two = attach(&writer, keep_space, keep_note, "keep-2.txt").await?;
+    let keep_claim_three = attach(&writer, keep_space, keep_note, "keep-3.txt").await?;
     let note_claim = attach(&writer, keep_space, drop_note, "note.txt").await?;
     let space_claim = attach(&writer, drop_space, space_note, "space.txt").await?;
     let user_claim = attach(&doomed_writer, doomed_space, user_note, "user.txt").await?;
+
+    storage_claims::release(owner.id, &keep_claim).await;
+    disk.assert_exists(&storage_claims::object_key(&keep_claim)).await;
 
     succeed(
         &app,
@@ -716,6 +824,8 @@ async fn note_space_and_user_deletes_cascade_claims_and_storage_reap_cleans_orph
     cmd.assert_successful();
 
     disk.assert_exists(&storage_claims::object_key(&keep_claim)).await;
+    disk.assert_exists(&storage_claims::object_key(&keep_claim_two)).await;
+    disk.assert_exists(&storage_claims::object_key(&keep_claim_three)).await;
     disk.assert_missing(&storage_claims::object_key(&space_claim)).await;
     disk.assert_missing(&storage_claims::object_key(&user_claim)).await;
     disk.assert_missing(pending_claim.object_key()).await;
@@ -735,16 +845,17 @@ async fn storage_reap_runs_without_notes_installed_and_honors_blast_radius_guard
     storage::put(live_claim.object_key(), b"live").await?;
 
     let mut orphan_keys = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..2 {
         let orphan_id = laravel::str::Uuid::new_v4().to_string();
         let key = storage_claims::object_key(&orphan_id);
         storage::put(&key, b"orphan").await?;
         orphan_keys.push(key);
     }
 
-    let report = storage_claims::reap().await?;
+    let report = storage_claims::reap().await.expect("reap completes with guard");
     assert!(report.skipped_blast_radius);
     assert_eq!(report.deleted_objects, 0);
+    assert_eq!(report.failed_objects, 0);
     for key in &orphan_keys {
         disk.assert_exists(key).await;
     }
@@ -799,18 +910,49 @@ async fn configured_attachment_cap_enforces_limits_on_web_and_transfer_routes(ap
     .await;
     assert_eq!(minted["upload"]["max_bytes"], 1024 * 1024);
     let upload_path = path_of_url(minted["upload"]["url"].as_str().expect("url"));
+    let upload_auth = minted["upload"]["headers"]["Authorization"].as_str().expect("auth");
+
+    let audits_before = AuditEntry::query()
+        .filter(AuditEntry::user_id.eq(owner.id))
+        .count()
+        .await?;
 
     app.post(&upload_path)
+        .header("authorization", upload_auth)
         .attach("file", Attachment::from_data(over_slack, "big.bin"))
         .await
         .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 
+    let after_413 = AuditEntry::query()
+        .filter(AuditEntry::user_id.eq(owner.id))
+        .order_by(AuditEntry::id.desc())
+        .first()
+        .await?
+        .expect("413 audit entry");
+    assert_eq!(after_413.tool.as_deref(), Some("upload_to_note"));
+    assert_eq!(after_413.outcome, Some(Outcome::Failed));
+    assert_eq!(after_413.reason, Some(Reason::InvalidInput));
+
+    let non_file = app
+        .post(&upload_path)
+        .header("authorization", upload_auth)
+        .form(json!({ "file": "not-a-file.txt" }))
+        .await;
+    non_file.assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+
     let rejected = app
         .post(&upload_path)
+        .header("authorization", upload_auth)
         .attach("file", Attachment::from_data(between_cap_and_slack, "slightly-big.bin"))
         .await;
     rejected.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(rejected.json()["max_bytes"], 1024 * 1024);
+
+    let audits_after = AuditEntry::query()
+        .filter(AuditEntry::user_id.eq(owner.id))
+        .count()
+        .await?;
+    assert_eq!(audits_after, audits_before + 3);
 
     let show = app.get(format!("/notes/{note_id}")).acting_as(&owner).await;
     show.assert_ok();
@@ -837,7 +979,7 @@ fn notes_config_inline_arithmetic_and_private_disk_guard_fail_closed() {
         .validate(),
         Ok(10 * 1024 * 1024)
     );
-    for invalid in ["0", "-1", "257", "5MB", "abc"] {
+    for invalid in ["", "   ", "0", "-1", "257", "5MB", "abc"] {
         assert!(
             Notes {
                 attachment_max_mib: Some(invalid.to_owned())

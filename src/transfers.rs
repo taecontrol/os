@@ -1,5 +1,5 @@
 use laravel::db::{self, col, values};
-use laravel::http::{Json, Next, Request, Response, StatusCode, middleware};
+use laravel::http::{Json, Next, Request, Response, StatusCode, header, middleware};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -7,8 +7,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use crate::agents::{self, Refusal};
-use crate::gate::Admission;
+use crate::agents::{self, Agent, Refusal};
+use crate::capabilities;
+use crate::gate::{self, Admission, Attempt, Claims, EntryId, Finished, Gated, Refusal as GateRefusal, Target};
 use crate::modules::ModuleKey;
 use crate::oauth;
 use crate::spaces::SpaceId;
@@ -18,8 +19,9 @@ const TOKEN_BYTES: usize = 32;
 const TOKEN_HEX_LEN: usize = TOKEN_BYTES * 2;
 
 #[derive(Clone, Debug)]
-pub struct IssuedLink {
+pub struct IssuedTransfer {
     pub url: String,
+    pub token: String,
     pub expires_at: Timestamp,
 }
 
@@ -48,7 +50,7 @@ pub async fn issue(
     space_id: SpaceId,
     subpath: &str,
     payload: &impl Serialize,
-) -> laravel::Result<IssuedLink> {
+) -> laravel::Result<IssuedTransfer> {
     let raw_token = random_hex_token()?;
     let token_hash = agents::fingerprint(&raw_token);
     let now = laravel::now();
@@ -72,29 +74,149 @@ pub async fn issue(
 
     let base = oauth::issuer();
     let url = format!(
-        "{}/transfers/{}/{}/{}",
+        "{}/transfers/{}/{}",
         base.trim_end_matches('/'),
         module_key.as_str(),
-        subpath.trim_matches('/'),
-        raw_token
+        subpath.trim_matches('/')
     );
 
-    Ok(IssuedLink { url, expires_at })
+    Ok(IssuedTransfer {
+        url,
+        token: raw_token,
+        expires_at,
+    })
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct AuditedTransfer;
 
 #[middleware]
 pub(crate) async fn redeem(mut request: Request, next: Next, module: ModuleKey) -> Response {
-    let Some(raw_token) = extract_token(request.path()) else {
+    let Some(raw_token) = request.bearer_token().and_then(valid_token).map(str::to_owned) else {
         return json_error(
             StatusCode::FORBIDDEN,
             "ticket_invalid",
-            "This transfer link is not valid. Request a new link from OS.",
+            "This transfer ticket is missing or not valid. Request a new transfer from OS.",
         );
     };
+    request.headers_mut().remove(header::AUTHORIZATION);
+    match verify_ticket(&raw_token, module.as_str()).await {
+        Ok((agent, ticket)) => {
+            request.extensions_mut().insert(agent);
+            request.extensions_mut().insert(ticket);
+            next.run(request).await
+        }
+        Err(response) => response,
+    }
+}
+
+#[middleware]
+pub(crate) async fn audit_rejected_payloads(request: Request, next: Next) -> Response {
+    let Some(module_segment) = request
+        .path()
+        .strip_prefix("/transfers/")
+        .and_then(|rest| rest.split('/').next())
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_owned)
+    else {
+        return next.run(request).await;
+    };
+    let raw_token = request.bearer_token().and_then(valid_token).map(str::to_owned);
+
+    let response = next.run(request).await;
+    if response.status() != StatusCode::PAYLOAD_TOO_LARGE || response.extensions().get::<AuditedTransfer>().is_some() {
+        return response;
+    }
+
+    let Some(raw_token) = raw_token else {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "ticket_invalid",
+            "This transfer ticket is missing or not valid. Request a new transfer from OS.",
+        );
+    };
+
+    let (agent, ticket) = match verify_ticket(&raw_token, &module_segment).await {
+        Ok(verified) => verified,
+        Err(refusal) => return refusal,
+    };
+
+    if ticket.space_id <= 0 {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "ticket_invalid",
+            "This transfer link is not valid.",
+        );
+    }
+
+    let Ok(catalog) = capabilities::catalog().await else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "OS could not check permissions right now. Try again.",
+        );
+    };
+    let Some(tool) = catalog.tool(&ticket.tool_name).copied() else {
+        return response;
+    };
+
+    let gated = match gate::run(
+        &agent,
+        &tool,
+        Target::Space(SpaceId::new(ticket.space_id)),
+        Claims::default(),
+        RejectedPayload,
+    )
+    .await
+    {
+        Ok(gated) => gated,
+        Err(_) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "OS could not check this connection's permission right now. Try again.",
+            );
+        }
+    };
+
+    match gated {
+        Gated::Refused(refusal) => refusal_response(refusal),
+        Gated::InvalidInput | Gated::Finished(_) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({
+                "outcome": "not_attached",
+                "reason": "invalid_input",
+                "message": "This file is larger than the configured maximum.",
+            })),
+        )
+            .into_response()
+            .with_header("cache-control", "no-store"),
+    }
+}
+
+struct RejectedPayload;
+
+impl Attempt for RejectedPayload {
+    type Output = ();
+
+    fn is_valid(&self) -> bool {
+        false
+    }
+
+    async fn record(&self, _entry: EntryId, _user_id: i64) -> laravel::Result<()> {
+        Ok(())
+    }
+
+    async fn perform(self, _admission: Admission) -> Finished<Self::Output> {
+        Finished::Failed(gate::Failure::InvalidInput)
+    }
+}
+
+async fn verify_ticket(raw_token: &str, module_key: &str) -> Result<(Agent, RedeemedTicket), Response> {
     let token_hash = agents::fingerprint(raw_token);
     let ticket: Option<RedeemedTicket> = match db::table("transfer_tickets")
         .use_write_connection()
-        .filter(col("token_hash").eq(token_hash.as_str()) & col("module_key").eq(module.as_str()))
+        .filter(col("token_hash").eq(token_hash.as_str()) & col("module_key").eq(module_key))
         .select([
             "token_hash",
             "user_id",
@@ -110,50 +232,81 @@ pub(crate) async fn redeem(mut request: Request, next: Next, module: ModuleKey) 
     {
         Ok(ticket) => ticket,
         Err(error) => {
-            tracing::error!(%error, module = module.as_str(), "OS could not look up a transfer ticket");
-            return json_error(
+            tracing::error!(%error, module = module_key, "OS could not look up a transfer ticket");
+            return Err(json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "unavailable",
                 "OS could not verify this transfer link right now. Try again.",
-            );
+            ));
         }
     };
 
     let Some(ticket) = ticket else {
-        return json_error(
+        return Err(json_error(
             StatusCode::FORBIDDEN,
             "ticket_invalid",
             "This transfer link is not valid. Request a new link from OS.",
-        );
+        ));
     };
 
     if ticket.expires_at <= laravel::now().timestamp() {
-        return json_error(
+        return Err(json_error(
             StatusCode::FORBIDDEN,
             "ticket_expired",
             "This transfer link expired. Request a new link from OS.",
-        );
+        ));
     }
 
     match agents::resume(ticket.user_id, ticket.connection_id).await {
-        Ok(agent) => {
-            request.extensions_mut().insert(agent);
-            request.extensions_mut().insert(ticket);
-            next.run(request).await
+        Ok(agent) => Ok((agent, ticket)),
+        Err(Refusal::Missing | Refusal::Invalid) => Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "connection_revoked",
+            "This connection is no longer active on OS.",
+        )),
+        Err(Refusal::Unavailable(error)) => {
+            tracing::error!(%error, "OS could not check an agent's connection for a transfer");
+            Err(json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "OS could not check this connection right now. Try again.",
+            ))
         }
-        Err(Refusal::Missing | Refusal::Invalid) => json_error(
+    }
+}
+
+pub fn refusal_response(refusal: GateRefusal) -> Response {
+    match refusal {
+        GateRefusal::ModuleOff => json_error(
+            StatusCode::CONFLICT,
+            "module_off",
+            "This module is turned off on OS right now.",
+        ),
+        GateRefusal::ConnectionRevoked => json_error(
             StatusCode::UNAUTHORIZED,
             "connection_revoked",
             "This connection is no longer active on OS.",
         ),
-        Err(Refusal::Unavailable(error)) => {
-            tracing::error!(%error, "OS could not check an agent's connection for a transfer");
-            json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "unavailable",
-                "OS could not check this connection right now. Try again.",
-            )
-        }
+        GateRefusal::ConnectionExpired => json_error(
+            StatusCode::UNAUTHORIZED,
+            "connection_expired",
+            "This connection has expired on OS.",
+        ),
+        GateRefusal::ClientBlocked => json_error(
+            StatusCode::UNAUTHORIZED,
+            "client_blocked",
+            "This client is blocked on OS.",
+        ),
+        GateRefusal::NotGranted | GateRefusal::DeniedByGrant => json_error(
+            StatusCode::FORBIDDEN,
+            "not_granted",
+            "This connection isn't allowed to perform this action in that Space.",
+        ),
+        GateRefusal::ApprovalUnavailable => json_error(
+            StatusCode::FORBIDDEN,
+            "approval_unavailable",
+            "OS refused this transfer.",
+        ),
     }
 }
 
@@ -170,8 +323,7 @@ pub fn json_error(status: StatusCode, reason: &str, message: &str) -> Response {
         .with_header("cache-control", "no-store")
 }
 
-fn extract_token(path: &str) -> Option<&str> {
-    let token = path.rsplit('/').next()?;
+fn valid_token(token: &str) -> Option<&str> {
     let valid = token.len() == TOKEN_HEX_LEN && token.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
     valid.then_some(token)
 }

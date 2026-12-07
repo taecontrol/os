@@ -81,7 +81,9 @@ export function ConfirmAlert({
                     <AlertDialogTitle className="text-[17px] leading-[22px] font-semibold text-balance [overflow-wrap:anywhere]">
                         {title}
                     </AlertDialogTitle>
-                    <AlertDialogDescription className={`mt-1.5 text-[14px] leading-[19px] text-pretty ${muted}`}>
+                    <AlertDialogDescription
+                        className={`mt-1.5 text-[14px] leading-[19px] text-pretty [overflow-wrap:anywhere] ${muted}`}
+                    >
                         {description}
                     </AlertDialogDescription>
                 </div>
