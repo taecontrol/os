@@ -27,7 +27,7 @@ Find notes by meaning with embeddings fetched from OpenRouter through a small in
 
 - Agents find notes by meaning across languages on both database engines, with the same behavior and tests.
 - Note text leaves the installation for OpenRouter and the model provider it routes to. The operator accepts that by configuring the key; the data-collection setting limits retention but is a provider promise, not something OS can verify.
-- Meaning lags a save by about the debounce window, and the daily sweep bounds the worst case. Until then, the note is still found by its words.
+- Meaning lags a save by about the debounce window, and the daily sweep (up to 200 stale notes per run) plus `notes:embed-stale` catch up larger backlogs. Until then, the note is still found by its words.
 - Every hybrid search reads the admitted notes' vectors into the application, about 4 KiB per 1024-dimension passage. When measured search time or bytes exceed budget, estimated around 5,000 passages per user, the meaning leg moves to PostgreSQL `pgvector` behind the same `recall` interface, without changing the agent tool, the adapter, or the jobs.
 - OS owns a provider wire format and its validation. Adding a provider means adding one adapter.
 

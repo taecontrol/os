@@ -4,6 +4,7 @@ use laravel::cache;
 use laravel::container::singleton;
 use laravel::http::client::{Client, reqwest};
 use laravel::stream::TryStreamExt;
+use laravel::time::civil;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -37,7 +38,11 @@ impl OpenRouter {
         }
     }
 
-    async fn call(&self, settings: &Settings, request: &EmbeddingsRequest) -> Result<RawEmbeddings, AiError> {
+    async fn call(
+        &self,
+        settings: &Settings,
+        request: &EmbeddingsRequest,
+    ) -> Result<RawEmbeddings, (AiError, Option<Duration>)> {
         let mut body = json!({
             "model": settings.model,
             "input": request.inputs,
@@ -57,7 +62,7 @@ impl OpenRouter {
             .stream()
             .await
         else {
-            return Err(AiError::Unavailable);
+            return Err((AiError::Unavailable, None));
         };
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
@@ -69,18 +74,18 @@ impl OpenRouter {
         let mut chunks = response.chunks();
         loop {
             let Ok(next) = chunks.try_next().await else {
-                return Err(AiError::Unavailable);
+                return Err((AiError::Unavailable, None));
             };
             let Some(chunk) = next else {
                 break;
             };
             if received.len() + chunk.len() > cap {
-                return Err(AiError::Malformed);
+                return Err((AiError::Malformed, None));
             }
             received.extend_from_slice(&chunk);
         }
 
-        decode(&received, request.inputs.len(), &settings.model)
+        decode(&received, request.inputs.len(), &settings.model).map_err(|error| (error, None))
     }
 }
 
@@ -109,16 +114,22 @@ impl EmbeddingsGateway for OpenRouter {
                 return Err(AiError::Unavailable);
             }
 
-            let result = self.call(&settings, &request).await;
-            if let Err(error) = result.as_ref() {
-                match *error {
-                    AiError::RateLimited(after) => cool_down(after.unwrap_or(DEFAULT_COOL_DOWN)).await,
-                    AiError::Unavailable => cool_down(DEFAULT_COOL_DOWN).await,
-                    AiError::NotConfigured | AiError::Rejected | AiError::Malformed => {}
+            let result = match tokio::time::timeout(request.timeout, self.call(&settings, &request)).await {
+                Ok(result) => result,
+                Err(_) => Err((AiError::Unavailable, None)),
+            };
+            match result {
+                Ok(embeddings) => Ok(embeddings),
+                Err((error, wait)) => {
+                    match error {
+                        AiError::RateLimited(after) => cool_down(after.or(wait).unwrap_or(DEFAULT_COOL_DOWN)).await,
+                        AiError::Unavailable => cool_down(wait.unwrap_or(DEFAULT_COOL_DOWN)).await,
+                        AiError::NotConfigured | AiError::Rejected | AiError::Malformed => {}
+                    }
+                    tracing::warn!(reason = reason(error), "OpenRouter didn't return embeddings");
+                    Err(error)
                 }
-                tracing::warn!(reason = reason(*error), "OpenRouter didn't return embeddings");
             }
-            result
         })
     }
 }
@@ -169,7 +180,11 @@ impl Settings {
             );
             return None;
         };
-        let dimensions = ai.embeddings_dimensions.filter(|dimensions| *dimensions > 0);
+        if ai.embeddings_dimensions == Some(0) {
+            tracing::warn!("OS ignores OpenRouter because AI_EMBEDDINGS_DIMENSIONS must be at least 1");
+            return None;
+        }
+        let dimensions = ai.embeddings_dimensions;
 
         Some(Self {
             key,
@@ -227,14 +242,21 @@ fn decode(body: &[u8], count: usize, model: &str) -> Result<RawEmbeddings, AiErr
         .collect::<Option<Vec<_>>>()
         .ok_or(AiError::Malformed)?;
 
+    let answered = wire
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|answered| !answered.is_empty())
+        .ok_or(AiError::Malformed)?;
+    if answered != model {
+        return Err(AiError::Malformed);
+    }
+
     Ok(RawEmbeddings {
         vectors,
         model: ModelRef {
             provider: PROVIDER.to_owned(),
-            model: wire
-                .model
-                .filter(|answered| !answered.trim().is_empty())
-                .unwrap_or_else(|| model.to_owned()),
+            model: answered.to_owned(),
         },
         usage: Usage {
             tokens: wire
@@ -245,19 +267,72 @@ fn decode(body: &[u8], count: usize, model: &str) -> Result<RawEmbeddings, AiErr
     })
 }
 
-fn refusal(status: u16, retry_after: Option<&str>) -> AiError {
+fn refusal(status: u16, retry_after: Option<&str>) -> (AiError, Option<Duration>) {
     match status {
-        429 => AiError::RateLimited(Some(cool_down_for(retry_after))),
-        408 | 500..=599 => AiError::Unavailable,
-        _ => AiError::Rejected,
+        429 => {
+            let wait = retry_after.and_then(parse_retry_after).unwrap_or(DEFAULT_COOL_DOWN);
+            (AiError::RateLimited(Some(wait)), Some(wait))
+        }
+        503 => {
+            let wait = retry_after.and_then(parse_retry_after);
+            match wait {
+                Some(wait) => (AiError::RateLimited(Some(wait)), Some(wait)),
+                None => (AiError::Unavailable, None),
+            }
+        }
+        408 | 500..=599 => (AiError::Unavailable, None),
+        _ => (AiError::Rejected, None),
     }
 }
 
-fn cool_down_for(retry_after: Option<&str>) -> Duration {
-    retry_after
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|seconds| (1..=MAX_COOL_DOWN_SECONDS).contains(seconds))
-        .map_or(DEFAULT_COOL_DOWN, Duration::from_secs)
+fn parse_retry_after(raw: &str) -> Option<Duration> {
+    let trimmed = raw.trim();
+    if let Ok(seconds) = trimmed.parse::<u64>() {
+        return (seconds > 0).then(|| Duration::from_secs(seconds.clamp(1, MAX_COOL_DOWN_SECONDS)));
+    }
+
+    let target = parse_http_date(trimmed)?;
+    let delta = target - laravel::now().timestamp().as_second();
+    if delta <= 0 {
+        return None;
+    }
+    let seconds = u64::try_from(delta).ok()?;
+    Some(Duration::from_secs(seconds.clamp(1, MAX_COOL_DOWN_SECONDS)))
+}
+
+fn parse_http_date(raw: &str) -> Option<i64> {
+    let (_, rest) = raw.split_once(", ")?;
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() != 5 || parts[4] != "GMT" {
+        return None;
+    }
+    let day: i8 = parts[0].parse().ok()?;
+    let month: i8 = match parts[1] {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i16 = parts[2].parse().ok()?;
+    let time_parts: Vec<&str> = parts[3].split(':').collect();
+    if time_parts.len() != 3 {
+        return None;
+    }
+    let hour: i8 = time_parts[0].parse().ok()?;
+    let minute: i8 = time_parts[1].parse().ok()?;
+    let second: i8 = time_parts[2].parse().ok()?;
+    let dt = civil::DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
+    let ts = laravel::time::tz::TimeZone::UTC.to_timestamp(dt).ok()?;
+    Some(ts.as_second())
 }
 
 const fn reason(error: AiError) -> &'static str {

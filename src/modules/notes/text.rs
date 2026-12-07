@@ -261,6 +261,10 @@ pub fn search_key(title: &str, body: &str) -> String {
 }
 
 pub fn excerpt(body: &str, terms: &Terms) -> String {
+    excerpt_with_passage(body, terms, None)
+}
+
+pub fn excerpt_with_passage(body: &str, terms: &Terms, passage_start: Option<usize>) -> String {
     let plain: Vec<char> = plain_text(body).chars().collect();
     let (folded, origins) = folded_with_origins(&plain);
     let first_match = terms
@@ -269,6 +273,25 @@ pub fn excerpt(body: &str, terms: &Terms) -> String {
         .filter_map(|term| folded.find(term.folded.as_str()))
         .min()
         .and_then(|byte| origins.get(byte).copied());
+
+    if first_match.is_none()
+        && let Some(char_offset) = passage_start
+        && char_offset > 0
+    {
+        let slice: String = body.chars().skip(char_offset).take(EXCERPT_CHARS * 4).collect();
+        let passage_plain: Vec<char> = plain_text(&slice).chars().collect();
+        if !passage_plain.is_empty() {
+            let end = EXCERPT_CHARS.min(passage_plain.len());
+            let window: String = passage_plain[..end].iter().collect();
+            let window = window.trim();
+            let mut shown = String::from("…");
+            shown.push_str(window);
+            if end < passage_plain.len() || body.chars().count() > char_offset + EXCERPT_CHARS * 4 {
+                shown.push('…');
+            }
+            return shown;
+        }
+    }
 
     let start = match first_match {
         Some(at) if at > EXCERPT_LEAD_CHARS => {

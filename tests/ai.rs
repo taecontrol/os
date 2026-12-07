@@ -475,3 +475,115 @@ async fn the_openrouter_key_and_provider_bodies_never_reach_logs_errors_audits_o
 
     Ok(())
 }
+
+fn zero_dimensions_app() -> Application {
+    app::testing::configure()
+        .with_env("MODULES", "notes")
+        .with_env("OPENROUTER_API_KEY", "or-zero-dim-key")
+        .with_env("AI_EMBEDDINGS_MODEL", "baai/bge-m3")
+        .with_env("AI_EMBEDDINGS_DIMENSIONS", "0")
+        .create()
+}
+
+#[laravel::test(app = zero_dimensions_app)]
+async fn zero_dimensions_leaves_openrouter_unconfigured(_app: Application) -> laravel::Result<()> {
+    assert_eq!(Embeddings::profile().await, None);
+    assert_eq!(
+        Embeddings::of(["probe"]).generate().await.unwrap_err(),
+        AiError::NotConfigured
+    );
+    Ok(())
+}
+
+#[laravel::test(app = openrouter_app)]
+async fn model_mismatch_retry_after_variants_and_extreme_norms_are_handled(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let now = laravel::now().timestamp().as_second();
+
+    let builder = Embeddings::of(["private note text"]);
+    assert!(!format!("{builder:?}").contains("private note text"));
+
+    let http = client::fake().with(
+        "openrouter.ai/*",
+        client::sequence()
+            .push(client::response().status(200).json(json!({
+                "model": "other/model",
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "baai/bge-m3",
+                "data": [
+                    { "index": 0, "embedding": [1e-20, 0.0, 0.0] },
+                    { "index": 1, "embedding": [1e200, 0.0, 0.0] }
+                ]
+            })))
+            .push(client::response().status(503).header("retry-after", "300"))
+            .push(client::response().status(429).header("retry-after", "7200")),
+    );
+
+    assert_eq!(Embeddings::of(["a"]).generate().await.unwrap_err(), AiError::Malformed);
+    assert_eq!(Embeddings::of(["a"]).generate().await.unwrap_err(), AiError::Malformed);
+
+    let extreme = Embeddings::of(["tiny", "huge"]).generate().await?;
+    assert!((extreme.embeddings[0][0] - 1.0).abs() < 1e-6);
+    assert!((extreme.embeddings[1][0] - 1.0).abs() < 1e-6);
+
+    assert_eq!(
+        Embeddings::of(["a"]).generate().await.unwrap_err(),
+        AiError::RateLimited(Some(Duration::from_secs(300)))
+    );
+    assert_eq!(laravel::cache::get::<i64>(BREAKER_KEY).await?, Some(now + 300));
+
+    laravel::cache::forget(BREAKER_KEY).await?;
+    assert_eq!(
+        Embeddings::of(["a"]).generate().await.unwrap_err(),
+        AiError::RateLimited(Some(Duration::from_secs(3_600)))
+    );
+    assert_eq!(laravel::cache::get::<i64>(BREAKER_KEY).await?, Some(now + 3_600));
+
+    let future_date = {
+        let target = laravel::now().timestamp() + laravel::time::ToSpan::seconds(300);
+        let zoned = target.to_zoned_datetime(laravel::time::tz::TimeZone::UTC);
+        let month = match zoned.month() {
+            1 => "Jan",
+            2 => "Feb",
+            3 => "Mar",
+            4 => "Apr",
+            5 => "May",
+            6 => "Jun",
+            7 => "Jul",
+            8 => "Aug",
+            9 => "Sep",
+            10 => "Oct",
+            11 => "Nov",
+            _ => "Dec",
+        };
+        format!(
+            "Sun, {:02} {month} {:04} {:02}:{:02}:{:02} GMT",
+            zoned.day(),
+            zoned.year(),
+            zoned.hour(),
+            zoned.minute(),
+            zoned.second()
+        )
+    };
+    let _http2 = client::fake().with(
+        "openrouter.ai/*",
+        client::response().status(429).header("retry-after", &future_date),
+    );
+    laravel::cache::forget(BREAKER_KEY).await?;
+    assert_eq!(
+        Embeddings::of(["a"]).generate().await.unwrap_err(),
+        AiError::RateLimited(Some(Duration::from_secs(300)))
+    );
+    assert_eq!(laravel::cache::get::<i64>(BREAKER_KEY).await?, Some(now + 300));
+    assert_eq!(http.sent().len(), 5);
+
+    let nan_bytes = f32::NAN.to_le_bytes();
+    assert_eq!(recall::unpack(&nan_bytes), None);
+
+    Ok(())
+}

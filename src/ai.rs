@@ -1,6 +1,7 @@
 pub mod openrouter;
 pub mod testing;
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -56,10 +57,21 @@ impl AiError {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EmbeddingsRequest {
     pub inputs: Vec<String>,
     pub dimensions: Option<u32>,
+    pub timeout: Duration,
+}
+
+impl fmt::Debug for EmbeddingsRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddingsRequest")
+            .field("inputs", &format_args!("[redacted; {}]", self.inputs.len()))
+            .field("dimensions", &self.dimensions)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -77,11 +89,21 @@ pub trait EmbeddingsGateway: Send + Sync + 'static {
     fn embed(&self, request: EmbeddingsRequest) -> Embedded<'_>;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Embeddings {
     inputs: Vec<String>,
     dimensions: Option<u32>,
     budget: Duration,
+}
+
+impl fmt::Debug for Embeddings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Embeddings")
+            .field("inputs", &format_args!("[redacted; {}]", self.inputs.len()))
+            .field("dimensions", &self.dimensions)
+            .field("budget", &self.budget)
+            .finish()
+    }
 }
 
 impl Embeddings {
@@ -138,6 +160,9 @@ impl Embeddings {
     ) -> Result<EmbeddingsResponse, AiError> {
         let count = self.inputs.len();
         let dimensions = self.dimensions.or(profile.dimensions);
+        if dimensions == Some(0) {
+            return Err(AiError::Malformed);
+        }
         if count == 0 {
             return Ok(EmbeddingsResponse {
                 embeddings: Vec::new(),
@@ -152,8 +177,9 @@ impl Embeddings {
         let request = EmbeddingsRequest {
             inputs: self.inputs,
             dimensions,
+            timeout: self.budget,
         };
-        let raw = tokio::time::timeout(self.budget, gateway.embed(request))
+        let raw = tokio::time::timeout(self.budget + Duration::from_secs(1), gateway.embed(request))
             .await
             .map_err(|_| AiError::Unavailable)??;
 
@@ -190,11 +216,28 @@ fn normalized(vectors: Vec<Vec<f64>>, count: usize, dimensions: Option<u32>) -> 
             if vector.len() != width || vector.iter().any(|value| !value.is_finite()) {
                 return Err(AiError::Malformed);
             }
-            let norm = vector.iter().map(|value| value * value).sum::<f64>().sqrt();
-            if !norm.is_finite() || norm <= f64::EPSILON {
+            let scale = vector.iter().map(|value| value.abs()).fold(0.0_f64, f64::max);
+            if !scale.is_finite() || scale == 0.0 {
                 return Err(AiError::Malformed);
             }
-            let unit: Vec<f32> = vector.iter().map(|value| (value / norm) as f32).collect();
+            let scaled_norm = vector
+                .iter()
+                .map(|value| {
+                    let ratio = value / scale;
+                    ratio * ratio
+                })
+                .sum::<f64>()
+                .sqrt();
+            if !scaled_norm.is_finite() || scaled_norm == 0.0 {
+                return Err(AiError::Malformed);
+            }
+            let unit: Vec<f32> = vector
+                .iter()
+                .map(|value| ((value / scale) / scaled_norm) as f32)
+                .collect();
+            if unit.iter().any(|value| !value.is_finite()) {
+                return Err(AiError::Malformed);
+            }
             Ok(unit)
         })
         .collect()

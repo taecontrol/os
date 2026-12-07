@@ -2,6 +2,7 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 use app::agents::Issued;
@@ -12,12 +13,13 @@ use app::clients::Client;
 use app::grants::{self, Change, GrantScope};
 use app::models::{Connection, GrantMode, User};
 use app::modules::notes::recall::{self, EmbedNote, Halt, Indexed};
-use app::modules::notes::store::{self, Draft, InSpace};
+use app::modules::notes::store::{self, Draft, InSpace, NoteId, Patch};
 use app::modules::notes::text::{self, Body, Tags, Title};
 use app::modules::notes::{self};
 use app::modules::{self, Switch};
 use app::spaces::{self, Saved, SpaceId, SpaceName};
 use laravel::db::{self, col, values};
+use laravel::http::client;
 use laravel::model::update;
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -957,4 +959,277 @@ fn long_notes_split_into_overlapping_titled_passages_on_character_boundaries() {
     assert_eq!(packed.len(), 16);
     assert_eq!(recall::unpack(&packed), Some(vec![1.0, -0.5, 0.25, 0.0]));
     assert_eq!(recall::unpack(&packed[..15]), None);
+    assert_eq!(recall::unpack(&f32::INFINITY.to_le_bytes()), None);
+}
+
+#[laravel::test(app = recall_app)]
+async fn refine_regressions_cover_width_lock_cursors_filters_sweeps_moves_and_distinct_words(
+    app: Application,
+) -> laravel::Result<()> {
+    turn_on().await?;
+    app.freeze_time();
+    let owner = support::user("regressions@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let work = space(&owner, "Work").await?;
+    let both: &[CapabilityKey] = &[notes::READ, notes::WRITE];
+    let writer = agent(&owner, "Claude laptop", &[(personal, both), (work, both)]).await?;
+
+    let one_word = create(&app, &writer, personal, "Solo", "dog", &[]).await;
+    let two_words = create(&app, &writer, personal, "Pareja", "cat bird", &[]).await;
+    let repeated = search(&app, &writer, json!({ "query": "dog dog dog cat bird" })).await;
+    assert_eq!(ids(&repeated), vec![two_words, one_word]);
+
+    let fake = install(&app);
+    let p1 = create(&app, &writer, personal, "Primera", "La perra necesita la vacuna.", &[]).await;
+    let p2 = create(
+        &app,
+        &writer,
+        personal,
+        "Segunda",
+        "Vacuna de rabia para el perro.",
+        &[],
+    )
+    .await;
+    let p3 = store::create(
+        &InSpace::owned(&spaces::find(owner.id, personal.get()).await?.expect("space")),
+        &Draft {
+            title: Title::parse("Tercera").expect("valid"),
+            body: Body::parse("Turno con el veterinario para la perra.").expect("valid"),
+            tags: Tags::default(),
+        },
+    )
+    .await?
+    .id
+    .get();
+    db::table("note_embeddings")
+        .filter(col("user_id").eq(owner.id) & col("note_id").eq(p3))
+        .delete()
+        .await?;
+
+    let page1 = search(&app, &writer, json!({ "query": VET_QUERY, "limit": 1 })).await;
+    let cursor1 = page1["next_cursor"].as_str().expect("next page").to_owned();
+    assert_eq!(recall::index(owner.id, p3).await.expect("index"), Indexed::Stored);
+    let page2 = search(
+        &app,
+        &writer,
+        json!({ "query": VET_QUERY, "limit": 1, "cursor": cursor1 }),
+    )
+    .await;
+    assert_ne!(ids(&page1), ids(&page2));
+
+    app.travel(laravel::time::ToSpan::minutes(16));
+    let _fresh = search(&app, &writer, json!({ "query": VET_QUERY, "limit": 1 })).await;
+    restart_text(
+        &call(
+            &app,
+            &writer,
+            "search_notes",
+            json!({ "query": VET_QUERY, "limit": 1, "cursor": cursor1 }),
+        )
+        .await,
+    );
+
+    let filtered_id = create(
+        &app,
+        &writer,
+        personal,
+        "Plan",
+        "plan de verano con detalles de verano",
+        &["active"],
+    )
+    .await;
+    let edit_owner = owner.id;
+    let edit_space = spaces::find(owner.id, personal.get()).await?.expect("space");
+    let edited_once = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&edited_once);
+    fake.before_answer(move || {
+        let space = edit_space.clone();
+        let flag = Arc::clone(&flag);
+        async move {
+            if !flag.swap(true, AtomicOrdering::SeqCst) {
+                let _ = store::update(
+                    &InSpace::owned(&space),
+                    NoteId::parse(filtered_id).expect("id"),
+                    1,
+                    &Patch {
+                        title: None,
+                        body: Some(Body::parse("presupuesto del mes").expect("valid")),
+                        tags: Some(Tags::parse(&["archived".to_owned()]).expect("valid")),
+                    },
+                )
+                .await;
+                let _ = edit_owner;
+            }
+        }
+    });
+    let filtered = search(
+        &app,
+        &writer,
+        json!({ "query": "\"plan de verano\" verano", "tags": ["active"] }),
+    )
+    .await;
+    assert!(ids(&filtered).is_empty(), "{filtered}");
+    fake.before_answer(|| async {});
+
+    let slow_a = create(&app, &writer, personal, "Slow A", "Texto uno.", &[]).await;
+    let fast_b = create(&app, &writer, personal, "Fast B", "Texto dos.", &[]).await;
+    db::table("note_embeddings")
+        .filter(col("user_id").eq(owner.id) & col("note_id").is_in(vec![slow_a, fast_b]))
+        .delete()
+        .await?;
+    fake.fail_with(AiError::Unavailable);
+    let first_sweep = recall::sweep(10).await?;
+    assert_eq!(first_sweep.halted, Some(Halt::CoolingDown));
+    app.travel(laravel::time::ToSpan::minutes(2));
+    fake.recover();
+    let second_sweep = recall::sweep(10).await?;
+    assert!(second_sweep.indexed >= 1);
+    assert!(
+        db::table("note_embeddings")
+            .filter(col("user_id").eq(owner.id) & col("note_id").eq(fast_b))
+            .count()
+            .await?
+            > 0
+    );
+
+    let personal_space = spaces::find(owner.id, personal.get()).await?.expect("personal");
+    let work_space = spaces::find(owner.id, work.get()).await?.expect("work");
+    let draft = Draft {
+        title: Title::parse("Movida").expect("valid"),
+        body: Body::parse("Vacuna anual de la perra.").expect("valid"),
+        tags: Tags::default(),
+    };
+    let moved = store::create_once(&InSpace::owned(&personal_space), &draft, Some("move-key-1")).await?;
+    db::table("note_embeddings")
+        .filter(col("user_id").eq(owner.id) & col("note_id").eq(moved.id.get()))
+        .delete()
+        .await?;
+    let moved_once = Arc::new(AtomicBool::new(false));
+    let move_flag = Arc::clone(&moved_once);
+    let move_draft = draft.clone();
+    fake.before_answer(move || {
+        let work_space = work_space.clone();
+        let move_flag = Arc::clone(&move_flag);
+        let move_draft = move_draft.clone();
+        async move {
+            if !move_flag.swap(true, AtomicOrdering::SeqCst) {
+                let _ = store::create_once(&InSpace::owned(&work_space), &move_draft, Some("move-key-1")).await;
+            }
+        }
+    });
+    assert_eq!(
+        recall::index(owner.id, moved.id.get()).await.expect("index"),
+        Indexed::Stored
+    );
+    fake.before_answer(|| async {});
+
+    let padding = "Texto general de archivo. ".repeat(108);
+    let long_id = create(
+        &app,
+        &writer,
+        personal,
+        "Bitacora larga",
+        &format!("{padding}\n\nLlevar a la perra al veterinario para la vacuna."),
+        &[],
+    )
+    .await;
+    let long_hit = search(&app, &writer, json!({ "query": VET_QUERY })).await;
+    let long_note = long_hit["notes"]
+        .as_array()
+        .and_then(|notes| notes.iter().find(|note| note["id"].as_i64() == Some(long_id)))
+        .expect("long note matched");
+    assert!(
+        long_note["excerpt"]
+            .as_str()
+            .is_some_and(|excerpt| excerpt.contains("veterinario")),
+        "{long_note}"
+    );
+
+    let _ = (p1, p2);
+    Ok(())
+}
+
+fn native_openrouter_app() -> Application {
+    app::testing::configure()
+        .with_env("MODULES", "notes")
+        .with_env("OPENROUTER_API_KEY", "sk-or-v1-native-dims")
+        .with_env("AI_EMBEDDINGS_MODEL", "baai/bge-m3")
+        .create()
+}
+
+#[laravel::test(app = native_openrouter_app)]
+async fn native_profile_locks_dimensions_after_first_write(_app: Application) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("native-dims@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let space_row = spaces::find(owner.id, personal.get()).await?.expect("space");
+
+    let _http = client::fake().with(
+        "openrouter.ai/*",
+        client::sequence()
+            .push(client::response().status(200).json(json!({
+                "model": "baai/bge-m3",
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "baai/bge-m3",
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "baai/bge-m3",
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }]
+            }))),
+    );
+    let first = store::create(
+        &InSpace::owned(&space_row),
+        &Draft {
+            title: Title::parse("Cuatro").expect("valid"),
+            body: Body::parse("Uno.").expect("valid"),
+            tags: Tags::default(),
+        },
+    )
+    .await?;
+    assert_eq!(
+        db::table("note_embeddings")
+            .filter(col("user_id").eq(owner.id) & col("note_id").eq(first.id.get()))
+            .count()
+            .await?,
+        1
+    );
+    let profile = recall::Profile::current().await.expect("profile");
+    let locked: Option<i64> = db::table("note_embedding_profiles")
+        .filter(col("id").eq(profile.id.as_str()))
+        .value("dimensions")
+        .await?;
+    assert_eq!(locked, Some(4));
+
+    let second = store::create(
+        &InSpace::owned(&space_row),
+        &Draft {
+            title: Title::parse("Tres").expect("valid"),
+            body: Body::parse("Dos.").expect("valid"),
+            tags: Tags::default(),
+        },
+    )
+    .await?;
+    assert_eq!(
+        db::table("note_embeddings")
+            .filter(col("user_id").eq(owner.id) & col("note_id").eq(second.id.get()))
+            .count()
+            .await?,
+        0
+    );
+    assert!(matches!(
+        recall::index(owner.id, second.id.get()).await,
+        Err(recall::IndexFailure::Ai(AiError::Malformed))
+    ));
+
+    Ok(())
+}
+
+#[laravel::test(app = recall_app)]
+async fn repair_command_fails_when_modules_table_is_unreadable(app: Application) -> laravel::Result<()> {
+    db::default_connection()?.schema().drop("modules").await?;
+    app.command("notes:embed-stale --limit 1").await.assert_failed();
+    Ok(())
 }

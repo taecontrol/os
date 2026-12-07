@@ -151,8 +151,13 @@ impl FakeEmbeddings {
             match CONCEPTS.iter().position(|words| words.contains(&word)) {
                 Some(axis) => vector[axis % width] += 1.0,
                 None => {
-                    vector[CONCEPTS.len() + hashed(word) % (width.saturating_sub(CONCEPTS.len()).max(1))] +=
-                        UNKNOWN_WORD_WEIGHT
+                    let tail = width.saturating_sub(CONCEPTS.len());
+                    let slot = if tail > 0 {
+                        CONCEPTS.len() + hashed(word) % tail
+                    } else {
+                        hashed(word) % width
+                    };
+                    vector[slot] += UNKNOWN_WORD_WEIGHT;
                 }
             }
         }

@@ -323,10 +323,10 @@ struct Loaded {
 }
 
 impl Loaded {
-    fn summary(self, terms: &Terms) -> Summary {
+    fn summary(self, terms: &Terms, passage_start: Option<usize>) -> Summary {
         Summary {
             id: NoteId(self.id),
-            excerpt: text::excerpt(&self.body, terms),
+            excerpt: text::excerpt_with_passage(&self.body, terms, passage_start),
             tags: self.tags,
             space: self.space,
             title: self.title,
@@ -451,17 +451,23 @@ pub async fn search(within: &Within, filter: &Filter) -> laravel::Result<Found> 
         None
     };
 
-    let notes = rows.into_iter().map(|row| row.summary(&filter.terms)).collect();
+    let notes = rows.into_iter().map(|row| row.summary(&filter.terms, None)).collect();
 
     Ok(Found { notes, next })
 }
 
-pub(super) async fn summaries(within: &Within, ids: &[i64], terms: &Terms) -> laravel::Result<Vec<Summary>> {
+pub(super) async fn summaries(
+    within: &Within,
+    ids: &[i64],
+    terms: &Terms,
+    tags: &Tags,
+    passage_starts: &HashMap<i64, usize>,
+) -> laravel::Result<Vec<Summary>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     let joined: Vec<JoinedRow> = within
-        .notes()
+        .matching(&terms.phrase_patterns(), tags)
         .filter(col("notes.id").is_in(ids.to_vec()))
         .join(
             "spaces",
@@ -492,7 +498,10 @@ pub(super) async fn summaries(within: &Within, ids: &[i64], terms: &Terms) -> la
     Ok(ids
         .iter()
         .filter_map(|id| loaded.remove(id))
-        .map(|row| row.summary(terms))
+        .map(|row| {
+            let start = passage_starts.get(&row.id).copied();
+            row.summary(terms, start)
+        })
         .collect())
 }
 
@@ -590,6 +599,7 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
             let saved: Submitted = db::table("notes")
                 .use_write_connection()
                 .filter(col("user_id").eq(place.user_id) & col("submission_key").eq(key))
+                .lock_for_update()
                 .select([
                     "id",
                     "space_id",
@@ -640,10 +650,7 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
             }
             if saved.version == 1 && saved.edited_by_connection_id.is_none() {
                 let rewritten = saved.title != draft.title.as_str() || saved.body != draft.body.as_str();
-                if rewritten {
-                    forget_meaning(place.user_id, saved.id).await?;
-                }
-                db::table("notes")
+                let updated = db::table("notes")
                     .filter(col("user_id").eq(place.user_id) & col("id").eq(saved.id) & col("version").eq(1_i64))
                     .update(values! {
                         space_id: place.space.id,
@@ -653,20 +660,25 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
                         updated_at: now,
                     })
                     .await?;
-                db::table("note_tags")
-                    .filter(col("user_id").eq(place.user_id) & col("note_id").eq(saved.id))
-                    .delete()
-                    .await?;
-                insert_tags(place.user_id, saved.id, &draft.tags).await?;
-                return Ok((
-                    Receipt {
-                        id: NoteId(saved.id),
-                        space: place.space.clone(),
-                        version: 1,
-                        updated_at: now,
-                    },
-                    rewritten,
-                ));
+                if updated == 1 {
+                    if rewritten {
+                        forget_meaning(place.user_id, saved.id).await?;
+                    }
+                    db::table("note_tags")
+                        .filter(col("user_id").eq(place.user_id) & col("note_id").eq(saved.id))
+                        .delete()
+                        .await?;
+                    insert_tags(place.user_id, saved.id, &draft.tags).await?;
+                    return Ok((
+                        Receipt {
+                            id: NoteId(saved.id),
+                            space: place.space.clone(),
+                            version: 1,
+                            updated_at: now,
+                        },
+                        rewritten,
+                    ));
+                }
             }
         }
 

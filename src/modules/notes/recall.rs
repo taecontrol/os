@@ -1,11 +1,12 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use laravel::console::{Console, clap};
 use laravel::db::{self, Condition, col, values};
 use laravel::prelude::*;
 use laravel::queue::{IntoMiddleware, Queueable, job};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::{cache, crypt};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,7 @@ pub const KEYWORDS_ONLY: &str = "Only literal words were matched in this search,
 pub const SWEEP_LIMIT: u64 = 200;
 const QUERY_BUDGET: Duration = Duration::from_millis(2_500);
 const INDEX_BUDGET: Duration = Duration::from_secs(60);
+const DISPATCH_BUDGET: Duration = Duration::from_secs(5);
 const QUERY_VECTOR_MINUTES: i64 = 15;
 const FUSION_K: f64 = 60.0;
 const TITLE_BOOST: f64 = 0.5;
@@ -136,44 +138,86 @@ pub async fn find(within: &Within, admission: &Admission, request: &Request) -> 
     }
 
     let context = Context::of(admission, request);
-    let (resumed, offset) = match &request.cursor {
-        None => (None, 0),
-        Some(Continuation::Newest(_)) => return Ok(Searched::Restart),
-        Some(Continuation::Ranked(token)) => match Token::open(token) {
-            Some(token) if token.context == context => (Some((token.ranking, token.profile)), token.offset),
-            _ => return Ok(Searched::Restart),
-        },
-    };
-
-    let keyword = keyword_ranks(within, request).await?;
-    let ranked = match resumed {
-        Some((Ranking::Keywords, _)) => Ranked::keywords(keyword),
-        Some((Ranking::Hybrid, Some(profile_id))) => {
-            let Some(profile) = Profile::current().await.filter(|profile| profile.id == profile_id) else {
-                return Ok(Searched::Restart);
-            };
-            let Ok(Some(vector)) = query_vector(&profile, request.terms.original(), false).await else {
-                return Ok(Searched::Restart);
-            };
-            let rows = meaning_rows(within, request, &profile).await?;
-            Ranked::hybrid(keyword, scored(rows, vector).await?, profile.id)
+    let now = laravel::now().timestamp().as_second();
+    let (ranking, profile, search_id, expires_at, entries, mut cursor_pos) = match &request.cursor {
+        None => {
+            let keyword = keyword_ranks(within, request).await?;
+            let ranked = fresh(within, request, keyword).await?;
+            let search_id = Uuid::new_v4().to_string();
+            let expires_at = now + QUERY_VECTOR_MINUTES * 60;
+            let entries = ranked.entries;
+            if entries.len() > usize::try_from(request.limit).unwrap_or(usize::MAX)
+                && cache::put(
+                    &snapshot_key(admission.user_id, &search_id),
+                    &entries,
+                    QUERY_VECTOR_MINUTES.minutes(),
+                )
+                .await
+                .is_err()
+            {
+                tracing::warn!("OS could not cache a ranked search snapshot");
+            }
+            (ranked.ranking, ranked.profile, search_id, expires_at, entries, 0_usize)
         }
-        Some(_) => return Ok(Searched::Restart),
-        None => fresh(within, request, keyword).await?,
+        Some(Continuation::Newest(_)) => return Ok(Searched::Restart),
+        Some(Continuation::Ranked(token)) => {
+            let Some(token) = Token::open(token) else {
+                return Ok(Searched::Restart);
+            };
+            if token.context != context || now >= token.expires_at {
+                return Ok(Searched::Restart);
+            }
+            if token.ranking == Ranking::Hybrid {
+                let Some(ref expected_profile) = token.profile else {
+                    return Ok(Searched::Restart);
+                };
+                if Profile::current().await.as_ref().map(|profile| &profile.id) != Some(expected_profile) {
+                    return Ok(Searched::Restart);
+                }
+            }
+            let Ok(Some(entries)) =
+                cache::get::<Vec<SnapshotEntry>>(&snapshot_key(admission.user_id, &token.search_id)).await
+            else {
+                return Ok(Searched::Restart);
+            };
+            let start = usize::try_from(token.offset).unwrap_or(usize::MAX);
+            (
+                token.ranking,
+                token.profile,
+                token.search_id,
+                token.expires_at,
+                entries,
+                start,
+            )
+        }
     };
 
-    let start = usize::try_from(offset).unwrap_or(usize::MAX);
     let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
-    let page_ids: Vec<i64> = ranked.ids.iter().skip(start).take(limit).copied().collect();
-    let next_offset = start.saturating_add(limit);
-    let next_cursor = if ranked.ids.len() > next_offset {
+    let mut notes = Vec::new();
+    while notes.len() < limit && cursor_pos < entries.len() {
+        let want = limit - notes.len();
+        let end = cursor_pos.saturating_add(want).min(entries.len());
+        let batch = &entries[cursor_pos..end];
+        cursor_pos = end;
+        let ids: Vec<i64> = batch.iter().map(|entry| entry.id).collect();
+        let passages: HashMap<i64, usize> = batch
+            .iter()
+            .filter_map(|entry| entry.passage.map(|offset| (entry.id, offset)))
+            .collect();
+        let hydrated = store::summaries(within, &ids, &request.terms, &request.tags, &passages).await?;
+        notes.extend(hydrated);
+    }
+
+    let next_cursor = if cursor_pos < entries.len() {
         Some(
             Token {
                 version: TOKEN_VERSION,
                 context,
-                ranking: ranked.ranking,
-                profile: ranked.profile.clone(),
-                offset: u64::try_from(next_offset).unwrap_or(u64::MAX),
+                ranking,
+                profile,
+                search_id,
+                expires_at,
+                offset: u64::try_from(cursor_pos).unwrap_or(u64::MAX),
             }
             .seal()?,
         )
@@ -182,10 +226,10 @@ pub async fn find(within: &Within, admission: &Admission, request: &Request) -> 
     };
 
     Ok(Searched::Page(Page {
-        notes: store::summaries(within, &page_ids, &request.terms).await?,
+        notes,
         next_cursor,
-        ranking: ranked.ranking,
-        ranking_note: (ranked.ranking == Ranking::Keywords).then_some(KEYWORDS_ONLY),
+        ranking,
+        ranking_note: (ranking == Ranking::Keywords).then_some(KEYWORDS_ONLY),
     }))
 }
 
@@ -197,8 +241,18 @@ pub async fn note_changed(user_id: i64, note_id: NoteId) {
         user_id,
         note_id: note_id.get(),
     };
-    if let Err(error) = job.dispatch().await {
-        tracing::error!(%error, user_id, note_id = note_id.get(), "OS could not queue indexing a note by meaning");
+    match tokio::time::timeout(DISPATCH_BUDGET, job.dispatch()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => {
+            tracing::error!(%error, user_id, note_id = note_id.get(), "OS could not queue indexing a note by meaning");
+        }
+        Err(_) => {
+            tracing::warn!(
+                user_id,
+                note_id = note_id.get(),
+                "Queueing note meaning indexing timed out; the sweep will catch up"
+            );
+        }
     }
 }
 
@@ -226,9 +280,18 @@ impl From<laravel::Error> for IndexFailure {
 
 #[derive(db::FromRow, Clone, PartialEq, Eq)]
 struct Content {
-    space_id: i64,
     title: String,
     body: String,
+}
+
+#[derive(db::FromRow)]
+struct ProfileDimensions {
+    dimensions: Option<i64>,
+}
+
+enum Published {
+    Indexed(Indexed),
+    WidthMismatch,
 }
 
 pub async fn index(user_id: i64, note_id: i64) -> Result<Indexed, IndexFailure> {
@@ -243,7 +306,7 @@ pub async fn index(user_id: i64, note_id: i64) -> Result<Indexed, IndexFailure> 
     let note = db::table("notes")
         .use_write_connection()
         .filter(col("user_id").eq(user_id) & col("id").eq(note_id));
-    let Some(captured): Option<Content> = note.clone().select(["space_id", "title", "body"]).first().await? else {
+    let Some(captured): Option<Content> = note.clone().select(["title", "body"]).first().await? else {
         return Ok(Indexed::Missing);
     };
     let stored = db::table("note_embeddings")
@@ -260,24 +323,44 @@ pub async fn index(user_id: i64, note_id: i64) -> Result<Indexed, IndexFailure> 
         .generate_with(&profile.embedding)
         .await
         .map_err(IndexFailure::Ai)?;
+    let width = response
+        .embeddings
+        .first()
+        .map(Vec::len)
+        .filter(|width| *width > 0)
+        .and_then(|width| i64::try_from(width).ok())
+        .ok_or(IndexFailure::Ai(AiError::Malformed))?;
     let chunks = i64::try_from(response.embeddings.len()).map_err(|_| IndexFailure::Ai(AiError::Malformed))?;
     let packed = pack(&response.embeddings);
 
-    let indexed = db::transaction_with_attempts(3, async |_| {
+    let published = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
-        let current: Option<Content> = note
-            .clone()
+        if !modules::is_on_locked(KEY).await? {
+            return Ok(Published::Indexed(Indexed::Paused));
+        }
+        let current: Option<Content> = note.clone().lock_for_update().select(["title", "body"]).first().await?;
+        match current {
+            None => return Ok(Published::Indexed(Indexed::Missing)),
+            Some(current) if current != captured => return Ok(Published::Indexed(Indexed::Stale)),
+            Some(_) => {}
+        }
+
+        let profile_row: Option<ProfileDimensions> = db::table("note_embedding_profiles")
+            .use_write_connection()
+            .filter(col("id").eq(profile.id.as_str()))
             .lock_for_update()
-            .select(["space_id", "title", "body"])
+            .select(["dimensions"])
             .first()
             .await?;
-        if !modules::is_on(KEY).await {
-            return Ok(Indexed::Paused);
-        }
-        match current {
-            None => return Ok(Indexed::Missing),
-            Some(current) if current != captured => return Ok(Indexed::Stale),
+        match profile_row.and_then(|row| row.dimensions) {
+            Some(expected) if expected != width => return Ok(Published::WidthMismatch),
             Some(_) => {}
+            None => {
+                db::table("note_embedding_profiles")
+                    .filter(col("id").eq(profile.id.as_str()))
+                    .update(values! { dimensions: width })
+                    .await?;
+            }
         }
 
         db::table("note_embeddings")
@@ -295,11 +378,14 @@ pub async fn index(user_id: i64, note_id: i64) -> Result<Indexed, IndexFailure> 
             })
             .await?;
 
-        Ok(Indexed::Stored)
+        Ok(Published::Indexed(Indexed::Stored))
     })
     .await?;
 
-    Ok(indexed)
+    match published {
+        Published::Indexed(indexed) => Ok(indexed),
+        Published::WidthMismatch => Err(IndexFailure::Ai(AiError::Malformed)),
+    }
 }
 
 pub fn passages(title: &str, body: &str) -> Vec<String> {
@@ -353,7 +439,7 @@ pub async fn sweep(limit: u64) -> laravel::Result<Swept> {
         halted: Some(halt),
         ..Swept::default()
     };
-    if !modules::is_on(KEY).await {
+    if modules::installed_switch(KEY).await? != Some(modules::Switch::On) {
         return Ok(halted(Halt::Paused));
     }
     let Some(profile) = Profile::current().await else {
@@ -416,6 +502,9 @@ pub async fn sweep(limit: u64) -> laravel::Result<Swept> {
                     AiError::RateLimited(Some(wait)) => wait,
                     _ => crate::ai::openrouter::DEFAULT_COOL_DOWN,
                 };
+                if matches!(error, AiError::Unavailable) {
+                    cursor = note.id;
+                }
                 let seconds = i64::try_from(wait.as_secs()).unwrap_or(60);
                 retry_after = Some(now.checked_add(seconds.seconds()).unwrap_or(now));
                 swept.halted = Some(Halt::CoolingDown);
@@ -582,7 +671,19 @@ struct Token {
     context: Context,
     ranking: Ranking,
     profile: Option<String>,
+    search_id: String,
+    expires_at: i64,
     offset: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct SnapshotEntry {
+    id: i64,
+    passage: Option<usize>,
+}
+
+fn snapshot_key(user_id: i64, search_id: &str) -> String {
+    format!("notes:rs:{user_id}:{search_id}")
 }
 
 impl Token {
@@ -603,10 +704,11 @@ struct Scored {
     id: i64,
     updated_at: Timestamp,
     score: f64,
+    passage: Option<usize>,
 }
 
 struct Ranked {
-    ids: Vec<i64>,
+    entries: Vec<SnapshotEntry>,
     ranking: Ranking,
     profile: Option<String>,
 }
@@ -614,7 +716,13 @@ struct Ranked {
 impl Ranked {
     fn keywords(keyword: Vec<Scored>) -> Self {
         Self {
-            ids: keyword.into_iter().map(|scored| scored.id).collect(),
+            entries: keyword
+                .into_iter()
+                .map(|scored| SnapshotEntry {
+                    id: scored.id,
+                    passage: None,
+                })
+                .collect(),
             ranking: Ranking::Keywords,
             profile: None,
         }
@@ -627,7 +735,12 @@ impl Ranked {
                 let contribution = 1.0 / (FUSION_K + rank as f64 + 1.0);
                 fused
                     .entry(scored.id)
-                    .and_modify(|entry| entry.score += contribution)
+                    .and_modify(|entry| {
+                        entry.score += contribution;
+                        if entry.passage.is_none() {
+                            entry.passage = scored.passage;
+                        }
+                    })
                     .or_insert(Scored {
                         score: contribution,
                         ..scored
@@ -638,7 +751,13 @@ impl Ranked {
         ordered.sort_by(best_first);
 
         Self {
-            ids: ordered.into_iter().map(|scored| scored.id).collect(),
+            entries: ordered
+                .into_iter()
+                .map(|scored| SnapshotEntry {
+                    id: scored.id,
+                    passage: scored.passage,
+                })
+                .collect(),
             ranking: Ranking::Hybrid,
             profile: Some(profile),
         }
@@ -653,10 +772,20 @@ async fn fresh(within: &Within, request: &Request, keyword: Vec<Scored>) -> lara
     if rows.is_empty() {
         return Ok(Ranked::keywords(keyword));
     }
+    let expected_dims: Option<i64> = db::table("note_embedding_profiles")
+        .use_write_connection()
+        .filter(col("id").eq(profile.id.as_str()))
+        .value("dimensions")
+        .await?;
     let vector = match query_vector(&profile, request.terms.original(), true).await {
         Ok(Some(vector)) => vector,
         Ok(None) | Err(_) => return Ok(Ranked::keywords(keyword)),
     };
+    if let Some(expected) = expected_dims
+        && i64::try_from(vector.len()).ok() != Some(expected)
+    {
+        return Ok(Ranked::keywords(keyword));
+    }
 
     Ok(Ranked::hybrid(keyword, scored(rows, vector).await?, profile.id))
 }
@@ -707,7 +836,13 @@ async fn keyword_ranks(within: &Within, request: &Request) -> laravel::Result<Ve
         .get()
         .await?;
 
-    let words = request.terms.words();
+    let mut seen = HashSet::new();
+    let words: Vec<&str> = request
+        .terms
+        .words()
+        .into_iter()
+        .filter(|word| seen.insert(*word))
+        .collect();
     let mut scored: Vec<Scored> = rows
         .into_iter()
         .map(|row| {
@@ -724,6 +859,7 @@ async fn keyword_ranks(within: &Within, request: &Request) -> laravel::Result<Ve
                 id: row.id,
                 updated_at: row.updated_at,
                 score,
+                passage: None,
             }
         })
         .collect();
@@ -780,20 +916,34 @@ fn nearest(rows: &[MeaningRow], query: &[f32], floor: f64) -> Vec<Scored> {
             if values.len() != chunks * query.len() {
                 return None;
             }
-            let best = values
+            let (best_idx, best) = values
                 .chunks_exact(query.len())
-                .map(|chunk| {
-                    chunk
+                .enumerate()
+                .map(|(index, chunk)| {
+                    let dot = chunk
                         .iter()
                         .zip(query)
                         .map(|(a, b)| f64::from(*a) * f64::from(*b))
-                        .sum::<f64>()
+                        .sum::<f64>();
+                    (index, dot)
                 })
-                .fold(f64::NEG_INFINITY, f64::max);
+                .fold(
+                    (0_usize, f64::NEG_INFINITY),
+                    |acc, next| {
+                        if next.1 > acc.1 { next } else { acc }
+                    },
+                );
+            let step = PASSAGE_CHARS.saturating_sub(PASSAGE_OVERLAP_CHARS);
+            let passage_start = if best_idx > 0 {
+                best_idx.saturating_mul(step).saturating_add(PASSAGE_OVERLAP_CHARS)
+            } else {
+                0
+            };
             (best >= floor).then_some(Scored {
                 id: row.id,
                 updated_at: row.updated_at,
                 score: best,
+                passage: Some(passage_start),
             })
         })
         .collect();
@@ -846,5 +996,9 @@ pub fn unpack(bytes: &[u8]) -> Option<Vec<f32>> {
     if quads.is_empty() || !rest.is_empty() {
         return None;
     }
-    Some(quads.iter().map(|quad| f32::from_le_bytes(*quad)).collect())
+    let values: Vec<f32> = quads.iter().map(|quad| f32::from_le_bytes(*quad)).collect();
+    if values.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    Some(values)
 }
