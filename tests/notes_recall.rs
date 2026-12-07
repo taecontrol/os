@@ -1152,17 +1152,27 @@ async fn refine_regressions_cover_width_lock_cursors_filters_sweeps_moves_and_di
 fn native_openrouter_app() -> Application {
     app::testing::configure()
         .with_env("MODULES", "notes")
+        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
         .with_env("OPENROUTER_API_KEY", "sk-or-v1-native-dims")
         .with_env("AI_EMBEDDINGS_MODEL", "baai/bge-m3")
         .create()
 }
 
+fn discard_cache_app() -> Application {
+    app::testing::configure()
+        .with_env("MODULES", "notes")
+        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
+        .with_env("CACHE_STORE", "discard")
+        .create()
+}
+
 #[laravel::test(app = native_openrouter_app)]
-async fn native_profile_locks_dimensions_after_first_write(_app: Application) -> laravel::Result<()> {
+async fn native_profile_locks_dimensions_after_first_write(app: Application) -> laravel::Result<()> {
     turn_on().await?;
     let owner = support::user("native-dims@example.com").await?;
     let personal = space(&owner, "Personal").await?;
     let space_row = spaces::find(owner.id, personal.get()).await?.expect("space");
+    let reader = agent(&owner, "Claude laptop", &[(personal, &[notes::READ])]).await?;
 
     let _http = client::fake().with(
         "openrouter.ai/*",
@@ -1178,6 +1188,14 @@ async fn native_profile_locks_dimensions_after_first_write(_app: Application) ->
             .push(client::response().status(200).json(json!({
                 "model": "baai/bge-m3",
                 "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "baai/bge-m3",
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "baai/bge-m3",
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0, 0.0] }]
             }))),
     );
     let first = store::create(
@@ -1223,6 +1241,183 @@ async fn native_profile_locks_dimensions_after_first_write(_app: Application) ->
         recall::index(owner.id, second.id.get()).await,
         Err(recall::IndexFailure::Ai(AiError::Malformed))
     ));
+
+    let fallback = search(&app, &reader, json!({ "query": "meaning mismatch check" })).await;
+    assert_eq!(fallback["ranking"], "keywords", "{fallback}");
+
+    let recovered = search(&app, &reader, json!({ "query": "meaning mismatch check" })).await;
+    assert_eq!(recovered["ranking"], "hybrid", "{recovered}");
+    assert_eq!(ids(&recovered), vec![first.id.get()]);
+
+    Ok(())
+}
+
+#[laravel::test(app = recall_app)]
+async fn recheck_regressions_cover_edited_pages_rate_limited_sweeps_and_vector_expiry(
+    app: Application,
+) -> laravel::Result<()> {
+    turn_on().await?;
+    let fake = install(&app);
+    let owner = support::user("recheck@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let writer = agent(&owner, "Claude laptop", &[(personal, &[notes::READ, notes::WRITE])]).await?;
+    let space_row = spaces::find(owner.id, personal.get()).await?.expect("space");
+
+    let first_kw = create(&app, &writer, personal, "Alpha", "zebra stripes one", &[]).await;
+    let second_kw = create(&app, &writer, personal, "Beta", "zebra stripes two", &[]).await;
+
+    let kw_page1 = search(&app, &writer, json!({ "query": "zebra", "limit": 1 })).await;
+    let kw_page1_id = ids(&kw_page1)[0];
+    let kw_other_id = if kw_page1_id == first_kw { second_kw } else { first_kw };
+    let kw_cursor = kw_page1["next_cursor"].as_str().expect("page 1 cursor").to_owned();
+
+    store::update(
+        &InSpace::owned(&space_row),
+        NoteId::parse(kw_other_id).expect("id"),
+        1,
+        &Patch {
+            title: None,
+            body: Some(Body::parse("annual tax bill").expect("valid")),
+            tags: None,
+        },
+    )
+    .await?;
+
+    let kw_page2 = search(
+        &app,
+        &writer,
+        json!({ "query": "zebra", "limit": 1, "cursor": kw_cursor }),
+    )
+    .await;
+    assert!(ids(&kw_page2).is_empty(), "{kw_page2}");
+
+    let vet_a = create(
+        &app,
+        &writer,
+        personal,
+        "Vacuna uno",
+        "Llevar a la perra al veterinario para la vacuna contra la rabia.",
+        &[],
+    )
+    .await;
+    let vet_b = create(
+        &app,
+        &writer,
+        personal,
+        "Vacuna dos",
+        "Cita con el veterinario de la perra para vacuna de rabia.",
+        &[],
+    )
+    .await;
+
+    let hy_page1 = search(&app, &writer, json!({ "query": VET_QUERY, "limit": 1 })).await;
+    assert_eq!(hy_page1["ranking"], "hybrid");
+    let hy_page1_id = ids(&hy_page1)[0];
+    let hy_other_id = if hy_page1_id == vet_a { vet_b } else { vet_a };
+    let hy_cursor = hy_page1["next_cursor"].as_str().expect("hybrid cursor").to_owned();
+
+    store::update(
+        &InSpace::owned(&space_row),
+        NoteId::parse(hy_other_id).expect("id"),
+        1,
+        &Patch {
+            title: Some(Title::parse("Presupuesto").expect("valid")),
+            body: Some(Body::parse("Gastos de viaje en julio.").expect("valid")),
+            tags: None,
+        },
+    )
+    .await?;
+    let hy_page2 = search(
+        &app,
+        &writer,
+        json!({ "query": VET_QUERY, "limit": 1, "cursor": hy_cursor }),
+    )
+    .await;
+    assert!(ids(&hy_page2).is_empty(), "{hy_page2}");
+
+    let vet_c = create(
+        &app,
+        &writer,
+        personal,
+        "Vacuna tres",
+        "Segunda cita de veterinario para la perra por vacuna de rabia.",
+        &[],
+    )
+    .await;
+    let _ = (vet_a, vet_b, vet_c);
+    app.freeze_time();
+    let warm = search(&app, &writer, json!({ "query": "rabies shot clinic", "limit": 1 })).await;
+    assert_eq!(warm["ranking"], "hybrid");
+
+    app.travel(laravel::time::ToSpan::minutes(14));
+    let reused = search(&app, &writer, json!({ "query": "rabies shot clinic", "limit": 1 })).await;
+    assert_eq!(reused["ranking"], "hybrid");
+    let reused_cursor = reused["next_cursor"].as_str().expect("reused cursor").to_owned();
+
+    app.travel(laravel::time::ToSpan::minutes(2));
+    let expired = call(
+        &app,
+        &writer,
+        "search_notes",
+        json!({ "query": "rabies shot clinic", "limit": 1, "cursor": reused_cursor }),
+    )
+    .await;
+    assert!(restart_text(&expired).contains("start"), "{expired}");
+
+    let rl_first = create(&app, &writer, personal, "Rate limited first", "Texto primero.", &[]).await;
+    let rl_second = create(&app, &writer, personal, "Rate limited second", "Texto segundo.", &[]).await;
+    db::table("note_embeddings")
+        .filter(col("user_id").eq(owner.id) & col("note_id").is_in(vec![rl_first, rl_second]))
+        .delete()
+        .await?;
+    fake.fail_with(AiError::RateLimited(Some(Duration::from_secs(300))));
+    let halted = recall::sweep(10).await?;
+    assert_eq!(halted.halted, Some(Halt::CoolingDown));
+    assert!(scan_state().await?.last_attempted_note_id >= rl_first);
+
+    app.travel(laravel::time::ToSpan::minutes(6));
+    fake.recover();
+    let resumed = recall::sweep(10).await?;
+    assert!(resumed.indexed >= 1);
+    assert!(
+        db::table("note_embeddings")
+            .filter(col("user_id").eq(owner.id) & col("note_id").eq(rl_second))
+            .count()
+            .await?
+            > 0
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = discard_cache_app)]
+async fn keyword_pagination_works_when_cache_store_discards(app: Application) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("discard-cache@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let writer = agent(&owner, "Claude laptop", &[(personal, &[notes::READ, notes::WRITE])]).await?;
+
+    let a = create(&app, &writer, personal, "First", "lantern glow one", &[]).await;
+    let b = create(&app, &writer, personal, "Second", "lantern glow two", &[]).await;
+
+    let page1 = search(&app, &writer, json!({ "query": "lantern", "limit": 1 })).await;
+    assert_eq!(page1["ranking"], "keywords");
+    assert_eq!(ids(&page1).len(), 1);
+    let cursor = page1["next_cursor"]
+        .as_str()
+        .expect("cursor on discard cache")
+        .to_owned();
+
+    let page2 = search(
+        &app,
+        &writer,
+        json!({ "query": "lantern", "limit": 1, "cursor": cursor }),
+    )
+    .await;
+    assert_eq!(page2["ranking"], "keywords");
+    assert_eq!(ids(&page2).len(), 1);
+    let combined: BTreeSet<i64> = ids(&page1).into_iter().chain(ids(&page2)).collect();
+    assert_eq!(combined, BTreeSet::from([a, b]));
 
     Ok(())
 }

@@ -301,35 +301,83 @@ fn parse_retry_after(raw: &str) -> Option<Duration> {
 }
 
 fn parse_http_date(raw: &str) -> Option<i64> {
-    let (_, rest) = raw.split_once(", ")?;
-    let parts: Vec<&str> = rest.split_whitespace().collect();
-    if parts.len() != 5 || parts[4] != "GMT" {
+    let trimmed = raw.trim();
+    if let Some((_, rest)) = trimmed.split_once(", ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() == 5 && parts[4] == "GMT" {
+            let day: i8 = parts[0].parse().ok()?;
+            let month = parse_month(parts[1])?;
+            let year: i16 = parts[2].parse().ok()?;
+            let (hour, minute, second) = parse_hms(parts[3])?;
+            return utc_second(year, month, day, hour, minute, second);
+        }
+        if parts.len() == 3 && parts[2] == "GMT" {
+            let date_parts: Vec<&str> = parts[0].split('-').collect();
+            if date_parts.len() != 3 {
+                return None;
+            }
+            let day: i8 = date_parts[0].parse().ok()?;
+            let month = parse_month(date_parts[1])?;
+            let short_year: i16 = date_parts[2].parse().ok()?;
+            if !(0..=99).contains(&short_year) {
+                return None;
+            }
+            let now_year = laravel::now()
+                .timestamp()
+                .to_zoned_datetime(laravel::time::tz::TimeZone::UTC)
+                .year();
+            let century = (now_year / 100) * 100;
+            let mut year = century + short_year;
+            if year > now_year + 50 {
+                year -= 100;
+            } else if year < now_year - 50 {
+                year += 100;
+            }
+            let (hour, minute, second) = parse_hms(parts[1])?;
+            return utc_second(year, month, day, hour, minute, second);
+        }
         return None;
     }
-    let day: i8 = parts[0].parse().ok()?;
-    let month: i8 = match parts[1] {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    };
-    let year: i16 = parts[2].parse().ok()?;
-    let time_parts: Vec<&str> = parts[3].split(':').collect();
-    if time_parts.len() != 3 {
+
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() == 5 {
+        let month = parse_month(parts[1])?;
+        let day: i8 = parts[2].parse().ok()?;
+        let (hour, minute, second) = parse_hms(parts[3])?;
+        let year: i16 = parts[4].parse().ok()?;
+        return utc_second(year, month, day, hour, minute, second);
+    }
+
+    None
+}
+
+fn parse_month(name: &str) -> Option<i8> {
+    match name {
+        "Jan" => Some(1),
+        "Feb" => Some(2),
+        "Mar" => Some(3),
+        "Apr" => Some(4),
+        "May" => Some(5),
+        "Jun" => Some(6),
+        "Jul" => Some(7),
+        "Aug" => Some(8),
+        "Sep" => Some(9),
+        "Oct" => Some(10),
+        "Nov" => Some(11),
+        "Dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_hms(raw: &str) -> Option<(i8, i8, i8)> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    if parts.len() != 3 {
         return None;
     }
-    let hour: i8 = time_parts[0].parse().ok()?;
-    let minute: i8 = time_parts[1].parse().ok()?;
-    let second: i8 = time_parts[2].parse().ok()?;
+    Some((parts[0].parse().ok()?, parts[1].parse().ok()?, parts[2].parse().ok()?))
+}
+
+fn utc_second(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Option<i64> {
     let dt = civil::DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
     let ts = laravel::time::tz::TimeZone::UTC.to_timestamp(dt).ok()?;
     Some(ts.as_second())

@@ -544,7 +544,7 @@ async fn model_mismatch_retry_after_variants_and_extreme_norms_are_handled(app: 
     );
     assert_eq!(laravel::cache::get::<i64>(BREAKER_KEY).await?, Some(now + 3_600));
 
-    let future_date = {
+    let (imf_date, rfc850_date, asctime_date) = {
         let target = laravel::now().timestamp() + laravel::time::ToSpan::seconds(300);
         let zoned = target.to_zoned_datetime(laravel::time::tz::TimeZone::UTC);
         let month = match zoned.month() {
@@ -561,25 +561,47 @@ async fn model_mismatch_retry_after_variants_and_extreme_norms_are_handled(app: 
             11 => "Nov",
             _ => "Dec",
         };
-        format!(
+        let imf = format!(
             "Sun, {:02} {month} {:04} {:02}:{:02}:{:02} GMT",
             zoned.day(),
             zoned.year(),
             zoned.hour(),
             zoned.minute(),
             zoned.second()
-        )
+        );
+        let rfc850 = format!(
+            "Sunday, {:02}-{month}-{:02} {:02}:{:02}:{:02} GMT",
+            zoned.day(),
+            zoned.year() % 100,
+            zoned.hour(),
+            zoned.minute(),
+            zoned.second()
+        );
+        let asctime = format!(
+            "Sun {month} {:>2} {:02}:{:02}:{:02} {:04}",
+            zoned.day(),
+            zoned.hour(),
+            zoned.minute(),
+            zoned.second(),
+            zoned.year()
+        );
+        (imf, rfc850, asctime)
     };
     let _http2 = client::fake().with(
         "openrouter.ai/*",
-        client::response().status(429).header("retry-after", &future_date),
+        client::sequence()
+            .push(client::response().status(429).header("retry-after", &imf_date))
+            .push(client::response().status(429).header("retry-after", &rfc850_date))
+            .push(client::response().status(429).header("retry-after", &asctime_date)),
     );
-    laravel::cache::forget(BREAKER_KEY).await?;
-    assert_eq!(
-        Embeddings::of(["a"]).generate().await.unwrap_err(),
-        AiError::RateLimited(Some(Duration::from_secs(300)))
-    );
-    assert_eq!(laravel::cache::get::<i64>(BREAKER_KEY).await?, Some(now + 300));
+    for _ in 0..3 {
+        laravel::cache::forget(BREAKER_KEY).await?;
+        assert_eq!(
+            Embeddings::of(["a"]).generate().await.unwrap_err(),
+            AiError::RateLimited(Some(Duration::from_secs(300)))
+        );
+        assert_eq!(laravel::cache::get::<i64>(BREAKER_KEY).await?, Some(now + 300));
+    }
     assert_eq!(http.sent().len(), 5);
 
     let nan_bytes = f32::NAN.to_le_bytes();

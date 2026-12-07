@@ -29,6 +29,7 @@ pub const KEYWORDS_ONLY: &str = "Only literal words were matched in this search,
 pub const SWEEP_LIMIT: u64 = 200;
 const QUERY_BUDGET: Duration = Duration::from_millis(2_500);
 const INDEX_BUDGET: Duration = Duration::from_secs(60);
+const SYNC_INDEX_BUDGET: Duration = Duration::from_secs(4);
 const DISPATCH_BUDGET: Duration = Duration::from_secs(5);
 const QUERY_VECTOR_MINUTES: i64 = 15;
 const FUSION_K: f64 = 60.0;
@@ -139,25 +140,38 @@ pub async fn find(within: &Within, admission: &Admission, request: &Request) -> 
 
     let context = Context::of(admission, request);
     let now = laravel::now().timestamp().as_second();
-    let (ranking, profile, search_id, expires_at, entries, mut cursor_pos) = match &request.cursor {
+    let (ranking, profile, search_id, expires_at, entries, mut cursor_pos, snapshot_stored) = match &request.cursor {
         None => {
             let keyword = keyword_ranks(within, request).await?;
             let ranked = fresh(within, request, keyword).await?;
             let search_id = Uuid::new_v4().to_string();
-            let expires_at = now + QUERY_VECTOR_MINUTES * 60;
+            let expires_at = ranked.expires_at.unwrap_or(now + QUERY_VECTOR_MINUTES * 60);
+            let ttl_seconds = (expires_at - now).max(1);
             let entries = ranked.entries;
-            if entries.len() > usize::try_from(request.limit).unwrap_or(usize::MAX)
-                && cache::put(
+            let needs_cursor = entries.len() > usize::try_from(request.limit).unwrap_or(usize::MAX);
+            let stored = if needs_cursor {
+                cache::put(
                     &snapshot_key(admission.user_id, &search_id),
                     &entries,
-                    QUERY_VECTOR_MINUTES.minutes(),
+                    Duration::from_secs(u64::try_from(ttl_seconds).unwrap_or(1)),
                 )
                 .await
-                .is_err()
-            {
+                .is_ok()
+            } else {
+                true
+            };
+            if needs_cursor && !stored {
                 tracing::warn!("OS could not cache a ranked search snapshot");
             }
-            (ranked.ranking, ranked.profile, search_id, expires_at, entries, 0_usize)
+            (
+                ranked.ranking,
+                ranked.profile,
+                search_id,
+                expires_at,
+                entries,
+                0_usize,
+                stored,
+            )
         }
         Some(Continuation::Newest(_)) => return Ok(Searched::Restart),
         Some(Continuation::Ranked(token)) => {
@@ -174,13 +188,20 @@ pub async fn find(within: &Within, admission: &Admission, request: &Request) -> 
                 if Profile::current().await.as_ref().map(|profile| &profile.id) != Some(expected_profile) {
                     return Ok(Searched::Restart);
                 }
+                let qv_key = query_vector_key(expected_profile, request.terms.original());
+                if !matches!(cache::get::<CachedVector>(&qv_key).await, Ok(Some(cached)) if now < cached.expires_at) {
+                    return Ok(Searched::Restart);
+                }
             }
-            let Ok(Some(entries)) =
-                cache::get::<Vec<SnapshotEntry>>(&snapshot_key(admission.user_id, &token.search_id)).await
-            else {
-                return Ok(Searched::Restart);
-            };
             let start = usize::try_from(token.offset).unwrap_or(usize::MAX);
+            let entries =
+                match cache::get::<Vec<SnapshotEntry>>(&snapshot_key(admission.user_id, &token.search_id)).await {
+                    Ok(Some(entries)) => entries,
+                    _ if token.ranking == Ranking::Keywords => {
+                        Ranked::keywords(keyword_ranks(within, request).await?).entries
+                    }
+                    _ => return Ok(Searched::Restart),
+                };
             (
                 token.ranking,
                 token.profile,
@@ -188,6 +209,7 @@ pub async fn find(within: &Within, admission: &Admission, request: &Request) -> 
                 token.expires_at,
                 entries,
                 start,
+                true,
             )
         }
     };
@@ -200,15 +222,21 @@ pub async fn find(within: &Within, admission: &Admission, request: &Request) -> 
         let batch = &entries[cursor_pos..end];
         cursor_pos = end;
         let ids: Vec<i64> = batch.iter().map(|entry| entry.id).collect();
+        let expected_versions: HashMap<i64, i64> = batch.iter().map(|entry| (entry.id, entry.version)).collect();
         let passages: HashMap<i64, usize> = batch
             .iter()
             .filter_map(|entry| entry.passage.map(|offset| (entry.id, offset)))
             .collect();
         let hydrated = store::summaries(within, &ids, &request.terms, &request.tags, &passages).await?;
-        notes.extend(hydrated);
+        notes.extend(
+            hydrated
+                .into_iter()
+                .filter(|summary| expected_versions.get(&summary.id.get()) == Some(&summary.version)),
+        );
     }
 
-    let next_cursor = if cursor_pos < entries.len() {
+    let can_continue = cursor_pos < entries.len() && (ranking == Ranking::Keywords || snapshot_stored);
+    let next_cursor = if can_continue {
         Some(
             Token {
                 version: TOKEN_VERSION,
@@ -295,6 +323,10 @@ enum Published {
 }
 
 pub async fn index(user_id: i64, note_id: i64) -> Result<Indexed, IndexFailure> {
+    index_with_budget(user_id, note_id, INDEX_BUDGET).await
+}
+
+async fn index_with_budget(user_id: i64, note_id: i64, budget: Duration) -> Result<Indexed, IndexFailure> {
     if !modules::is_on(KEY).await {
         return Ok(Indexed::Paused);
     }
@@ -319,7 +351,7 @@ pub async fn index(user_id: i64, note_id: i64) -> Result<Indexed, IndexFailure> 
     }
 
     let response = Embeddings::of(passages(&captured.title, &captured.body))
-        .timeout(INDEX_BUDGET)
+        .timeout(budget)
         .generate_with(&profile.embedding)
         .await
         .map_err(IndexFailure::Ai)?;
@@ -502,9 +534,7 @@ pub async fn sweep(limit: u64) -> laravel::Result<Swept> {
                     AiError::RateLimited(Some(wait)) => wait,
                     _ => crate::ai::openrouter::DEFAULT_COOL_DOWN,
                 };
-                if matches!(error, AiError::Unavailable) {
-                    cursor = note.id;
-                }
+                cursor = note.id;
                 let seconds = i64::try_from(wait.as_secs()).unwrap_or(60);
                 retry_after = Some(now.checked_add(seconds.seconds()).unwrap_or(now));
                 swept.halted = Some(Halt::CoolingDown);
@@ -561,7 +591,12 @@ impl EmbedNote {
     }
 
     async fn handle(self) -> laravel::Result<()> {
-        match index(self.user_id, self.note_id).await {
+        let budget = if laravel::config().section::<laravel::config::queue::Queue>().default == "sync" {
+            SYNC_INDEX_BUDGET
+        } else {
+            INDEX_BUDGET
+        };
+        match index_with_budget(self.user_id, self.note_id, budget).await {
             Ok(_) => Ok(()),
             Err(IndexFailure::Ai(error)) => {
                 tracing::warn!(
@@ -679,7 +714,14 @@ struct Token {
 #[derive(Clone, Serialize, Deserialize)]
 struct SnapshotEntry {
     id: i64,
+    version: i64,
     passage: Option<usize>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedVector {
+    vector: Vec<f32>,
+    expires_at: i64,
 }
 
 fn snapshot_key(user_id: i64, search_id: &str) -> String {
@@ -702,6 +744,7 @@ impl Token {
 #[derive(Clone, Copy, Debug)]
 struct Scored {
     id: i64,
+    version: i64,
     updated_at: Timestamp,
     score: f64,
     passage: Option<usize>,
@@ -711,6 +754,7 @@ struct Ranked {
     entries: Vec<SnapshotEntry>,
     ranking: Ranking,
     profile: Option<String>,
+    expires_at: Option<i64>,
 }
 
 impl Ranked {
@@ -720,15 +764,17 @@ impl Ranked {
                 .into_iter()
                 .map(|scored| SnapshotEntry {
                     id: scored.id,
+                    version: scored.version,
                     passage: None,
                 })
                 .collect(),
             ranking: Ranking::Keywords,
             profile: None,
+            expires_at: None,
         }
     }
 
-    fn hybrid(keyword: Vec<Scored>, meaning: Vec<Scored>, profile: String) -> Self {
+    fn hybrid(keyword: Vec<Scored>, meaning: Vec<Scored>, profile: String, expires_at: i64) -> Self {
         let mut fused: HashMap<i64, Scored> = HashMap::new();
         for list in [keyword, meaning] {
             for (rank, scored) in list.into_iter().enumerate() {
@@ -755,11 +801,13 @@ impl Ranked {
                 .into_iter()
                 .map(|scored| SnapshotEntry {
                     id: scored.id,
+                    version: scored.version,
                     passage: scored.passage,
                 })
                 .collect(),
             ranking: Ranking::Hybrid,
             profile: Some(profile),
+            expires_at: Some(expires_at),
         }
     }
 }
@@ -777,17 +825,17 @@ async fn fresh(within: &Within, request: &Request, keyword: Vec<Scored>) -> lara
         .filter(col("id").eq(profile.id.as_str()))
         .value("dimensions")
         .await?;
-    let vector = match query_vector(&profile, request.terms.original(), true).await {
-        Ok(Some(vector)) => vector,
-        Ok(None) | Err(_) => return Ok(Ranked::keywords(keyword)),
+    let cached = match query_vector(&profile, expected_dims, request.terms.original()).await {
+        Ok(cached) => cached,
+        Err(_) => return Ok(Ranked::keywords(keyword)),
     };
-    if let Some(expected) = expected_dims
-        && i64::try_from(vector.len()).ok() != Some(expected)
-    {
-        return Ok(Ranked::keywords(keyword));
-    }
 
-    Ok(Ranked::hybrid(keyword, scored(rows, vector).await?, profile.id))
+    Ok(Ranked::hybrid(
+        keyword,
+        scored(rows, cached.vector).await?,
+        profile.id,
+        cached.expires_at,
+    ))
 }
 
 async fn browse(within: &Within, request: &Request) -> laravel::Result<Searched> {
@@ -818,6 +866,7 @@ async fn browse(within: &Within, request: &Request) -> laravel::Result<Searched>
 #[derive(db::FromRow)]
 struct KeywordRow {
     id: i64,
+    version: i64,
     updated_at: Timestamp,
     search_key: String,
 }
@@ -832,7 +881,7 @@ async fn keyword_ranks(within: &Within, request: &Request) -> laravel::Result<Ve
     let rows: Vec<KeywordRow> = within
         .matching(&request.terms.phrase_patterns(), &request.tags)
         .filter(db::any(any_word))
-        .select(["notes.id", "notes.updated_at", "notes.search_key"])
+        .select(["notes.id", "notes.version", "notes.updated_at", "notes.search_key"])
         .get()
         .await?;
 
@@ -857,6 +906,7 @@ async fn keyword_ranks(within: &Within, request: &Request) -> laravel::Result<Ve
                 .sum();
             Scored {
                 id: row.id,
+                version: row.version,
                 updated_at: row.updated_at,
                 score,
                 passage: None,
@@ -871,6 +921,7 @@ async fn keyword_ranks(within: &Within, request: &Request) -> laravel::Result<Ve
 #[derive(db::FromRow)]
 struct MeaningRow {
     id: i64,
+    version: i64,
     updated_at: Timestamp,
     chunks: i64,
     embedding: Vec<u8>,
@@ -887,6 +938,7 @@ async fn meaning_rows(within: &Within, request: &Request, profile: &Profile) -> 
         )
         .select((
             "notes.id",
+            "notes.version",
             "notes.updated_at",
             "note_embeddings.chunks",
             "note_embeddings.embedding",
@@ -941,6 +993,7 @@ fn nearest(rows: &[MeaningRow], query: &[f32], floor: f64) -> Vec<Scored> {
             };
             (best >= floor).then_some(Scored {
                 id: row.id,
+                version: row.version,
                 updated_at: row.updated_at,
                 score: best,
                 passage: Some(passage_start),
@@ -963,13 +1016,14 @@ pub fn query_vector_key(profile_id: &str, query: &str) -> String {
     format!("notes:qv:{}", fingerprint(&format!("{profile_id}\n{query}")))
 }
 
-async fn query_vector(profile: &Profile, query: &str, may_generate: bool) -> Result<Option<Vec<f32>>, AiError> {
+async fn query_vector(profile: &Profile, expected_dims: Option<i64>, query: &str) -> Result<CachedVector, AiError> {
     let key = query_vector_key(&profile.id, query);
-    if let Ok(Some(vector)) = cache::get::<Vec<f32>>(&key).await {
-        return Ok(Some(vector));
-    }
-    if !may_generate {
-        return Ok(None);
+    let now = laravel::now().timestamp().as_second();
+    if let Ok(Some(cached)) = cache::get::<CachedVector>(&key).await
+        && now < cached.expires_at
+        && expected_dims.is_none_or(|expected| i64::try_from(cached.vector.len()).ok() == Some(expected))
+    {
+        return Ok(cached);
     }
 
     let response = Embeddings::of([query])
@@ -977,11 +1031,20 @@ async fn query_vector(profile: &Profile, query: &str, may_generate: bool) -> Res
         .generate_with(&profile.embedding)
         .await?;
     let vector = response.embeddings.into_iter().next().ok_or(AiError::Malformed)?;
-    if cache::put(&key, &vector, QUERY_VECTOR_MINUTES.minutes()).await.is_err() {
+    if let Some(expected) = expected_dims
+        && i64::try_from(vector.len()).ok() != Some(expected)
+    {
+        return Err(AiError::Malformed);
+    }
+    let cached = CachedVector {
+        vector,
+        expires_at: now + QUERY_VECTOR_MINUTES * 60,
+    };
+    if cache::put(&key, &cached, QUERY_VECTOR_MINUTES.minutes()).await.is_err() {
         tracing::warn!("OS could not cache a search's meaning vector");
     }
 
-    Ok(Some(vector))
+    Ok(cached)
 }
 
 pub fn pack(vectors: &[Vec<f32>]) -> Vec<u8> {
