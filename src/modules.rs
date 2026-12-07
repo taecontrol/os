@@ -349,6 +349,22 @@ pub async fn is_on(key: ModuleKey) -> bool {
     }
 }
 
+pub(crate) async fn is_on_locked(key: ModuleKey) -> laravel::Result<bool> {
+    let installed = laravel::resolve::<Installed>().await?;
+    if !installed.modules.iter().any(|module| module.key == key) {
+        return Ok(false);
+    }
+
+    let enabled: Option<bool> = db::table("modules")
+        .use_write_connection()
+        .filter(col("key").eq(key.as_str()))
+        .shared_lock()
+        .value("enabled")
+        .await?;
+
+    Ok(Switch::of(enabled).is_enabled())
+}
+
 pub async fn running_attempts(key: ModuleKey) -> laravel::Result<u64> {
     let catalog = crate::capabilities::catalog().await?;
     let capabilities: Vec<String> = catalog

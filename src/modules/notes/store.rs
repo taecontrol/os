@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::fmt;
 
 use laravel::db::{self, Builder, col, values};
 use laravel::time::Timestamp;
 use serde::{Serialize, Serializer};
 
+use super::recall;
 use super::text::{self, Body, Tags, Terms, Title};
 use crate::config::database::reserve_sqlite_writer;
 use crate::gate::Admission;
@@ -72,13 +74,29 @@ impl Within {
         }
     }
 
-    fn notes(&self) -> Builder {
+    pub(super) fn notes(&self) -> Builder {
         db::table("notes")
             .use_write_connection()
             .filter(col("notes.user_id").eq(self.user_id))
             .when_some(self.spaces.clone(), |query, spaces| {
                 query.filter(col("notes.space_id").is_in(spaces))
             })
+    }
+
+    pub(super) fn matching(&self, patterns: &[String], tags: &Tags) -> Builder {
+        let mut query = self.notes();
+        for pattern in patterns {
+            query = query.filter(db::raw!("notes.search_key LIKE {pattern} ESCAPE '!'"));
+        }
+        for tag in tags.as_slice() {
+            let tagged = db::table("note_tags").filter(
+                col("note_tags.user_id").eq(self.user_id)
+                    & col("note_tags.note_id").eq(col("notes.id"))
+                    & col("note_tags.tag").eq(tag.as_str()),
+            );
+            query = query.filter(db::exists(tagged));
+        }
+        query
     }
 }
 
@@ -175,9 +193,15 @@ impl Cursor {
     }
 }
 
+impl fmt::Display for Cursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.updated_at.as_microsecond(), self.id)
+    }
+}
+
 impl Serialize for Cursor {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&format_args!("{}.{}", self.updated_at.as_microsecond(), self.id))
+        serializer.collect_str(self)
     }
 }
 
@@ -298,6 +322,23 @@ struct Loaded {
     tags: Vec<String>,
 }
 
+impl Loaded {
+    fn summary(self, terms: &Terms, passage_start: Option<usize>) -> Summary {
+        Summary {
+            id: NoteId(self.id),
+            excerpt: text::excerpt_with_passage(&self.body, terms, passage_start),
+            tags: self.tags,
+            space: self.space,
+            title: self.title,
+            version: self.version,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            created_by: Author::of(self.created_by_connection_id),
+            edited_by: Author::of(self.edited_by_connection_id),
+        }
+    }
+}
+
 fn collapse(rows: Vec<JoinedRow>) -> Vec<Loaded> {
     let mut loaded: Vec<Loaded> = Vec::new();
     for row in rows {
@@ -360,18 +401,7 @@ struct Submitted {
 }
 
 pub async fn search(within: &Within, filter: &Filter) -> laravel::Result<Found> {
-    let mut query = within.notes();
-    for pattern in filter.terms.patterns() {
-        query = query.filter(db::raw!("notes.search_key LIKE {pattern} ESCAPE '!'"));
-    }
-    for tag in filter.tags.as_slice() {
-        let tagged = db::table("note_tags").filter(
-            col("note_tags.user_id").eq(within.user_id)
-                & col("note_tags.note_id").eq(col("notes.id"))
-                & col("note_tags.tag").eq(tag.as_str()),
-        );
-        query = query.filter(db::exists(tagged));
-    }
+    let mut query = within.matching(&filter.terms.patterns(), &filter.tags);
     if let Some(after) = filter.after {
         query = query.filter(
             col("notes.updated_at").lt(after.updated_at)
@@ -421,23 +451,58 @@ pub async fn search(within: &Within, filter: &Filter) -> laravel::Result<Found> 
         None
     };
 
-    let notes = rows
-        .into_iter()
-        .map(|row| Summary {
-            id: NoteId(row.id),
-            excerpt: text::excerpt(&row.body, &filter.terms),
-            tags: row.tags,
-            space: row.space,
-            title: row.title,
-            version: row.version,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-            created_by: Author::of(row.created_by_connection_id),
-            edited_by: Author::of(row.edited_by_connection_id),
-        })
-        .collect();
+    let notes = rows.into_iter().map(|row| row.summary(&filter.terms, None)).collect();
 
     Ok(Found { notes, next })
+}
+
+pub(super) async fn summaries(
+    within: &Within,
+    ids: &[i64],
+    terms: &Terms,
+    tags: &Tags,
+    passage_starts: &HashMap<i64, usize>,
+) -> laravel::Result<Vec<Summary>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let joined: Vec<JoinedRow> = within
+        .matching(&terms.phrase_patterns(), tags)
+        .filter(col("notes.id").is_in(ids.to_vec()))
+        .join(
+            "spaces",
+            col("spaces.user_id").eq(col("notes.user_id")) & col("spaces.id").eq(col("notes.space_id")),
+        )
+        .left_join(
+            "note_tags",
+            col("note_tags.user_id").eq(col("notes.user_id")) & col("note_tags.note_id").eq(col("notes.id")),
+        )
+        .select((
+            "notes.id",
+            "notes.space_id",
+            col("spaces.name").alias("space_name"),
+            "notes.title",
+            "notes.body",
+            "notes.version",
+            "notes.created_by_connection_id",
+            "notes.edited_by_connection_id",
+            "notes.created_at",
+            "notes.updated_at",
+            "note_tags.tag",
+        ))
+        .order_by(col("notes.id").asc())
+        .get()
+        .await?;
+
+    let mut loaded: HashMap<i64, Loaded> = collapse(joined).into_iter().map(|row| (row.id, row)).collect();
+    Ok(ids
+        .iter()
+        .filter_map(|id| loaded.remove(id))
+        .map(|row| {
+            let start = passage_starts.get(&row.id).copied();
+            row.summary(terms, start)
+        })
+        .collect())
 }
 
 pub async fn get(within: &Within, id: NoteId) -> laravel::Result<Option<Note>> {
@@ -512,7 +577,7 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
     let search_key = text::search_key(draft.title.as_str(), draft.body.as_str());
     let author = place.author.connection_id();
 
-    db::transaction_with_attempts(3, async |_| {
+    let (receipt, rewritten) = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
         let now = laravel::now().timestamp();
         if let Some(key) = submission_key {
@@ -534,6 +599,7 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
             let saved: Submitted = db::table("notes")
                 .use_write_connection()
                 .filter(col("user_id").eq(place.user_id) & col("submission_key").eq(key))
+                .lock_for_update()
                 .select([
                     "id",
                     "space_id",
@@ -550,12 +616,15 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
                 })?;
             if inserted == 1 {
                 insert_tags(place.user_id, saved.id, &draft.tags).await?;
-                return Ok(Receipt {
-                    id: NoteId(saved.id),
-                    space: place.space.clone(),
-                    version: saved.version,
-                    updated_at: saved.updated_at,
-                });
+                return Ok((
+                    Receipt {
+                        id: NoteId(saved.id),
+                        space: place.space.clone(),
+                        version: saved.version,
+                        updated_at: saved.updated_at,
+                    },
+                    true,
+                ));
             }
             let mut existing_tags: Vec<String> = db::table("note_tags")
                 .use_write_connection()
@@ -569,15 +638,19 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
                 && saved.body == draft.body.as_str()
                 && existing_tags == draft.tags.names();
             if same_content {
-                return Ok(Receipt {
-                    id: NoteId(saved.id),
-                    space: place.space.clone(),
-                    version: saved.version,
-                    updated_at: saved.updated_at,
-                });
+                return Ok((
+                    Receipt {
+                        id: NoteId(saved.id),
+                        space: place.space.clone(),
+                        version: saved.version,
+                        updated_at: saved.updated_at,
+                    },
+                    false,
+                ));
             }
             if saved.version == 1 && saved.edited_by_connection_id.is_none() {
-                db::table("notes")
+                let rewritten = saved.title != draft.title.as_str() || saved.body != draft.body.as_str();
+                let updated = db::table("notes")
                     .filter(col("user_id").eq(place.user_id) & col("id").eq(saved.id) & col("version").eq(1_i64))
                     .update(values! {
                         space_id: place.space.id,
@@ -587,17 +660,25 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
                         updated_at: now,
                     })
                     .await?;
-                db::table("note_tags")
-                    .filter(col("user_id").eq(place.user_id) & col("note_id").eq(saved.id))
-                    .delete()
-                    .await?;
-                insert_tags(place.user_id, saved.id, &draft.tags).await?;
-                return Ok(Receipt {
-                    id: NoteId(saved.id),
-                    space: place.space.clone(),
-                    version: 1,
-                    updated_at: now,
-                });
+                if updated == 1 {
+                    if rewritten {
+                        forget_meaning(place.user_id, saved.id).await?;
+                    }
+                    db::table("note_tags")
+                        .filter(col("user_id").eq(place.user_id) & col("note_id").eq(saved.id))
+                        .delete()
+                        .await?;
+                    insert_tags(place.user_id, saved.id, &draft.tags).await?;
+                    return Ok((
+                        Receipt {
+                            id: NoteId(saved.id),
+                            space: place.space.clone(),
+                            version: 1,
+                            updated_at: now,
+                        },
+                        rewritten,
+                    ));
+                }
             }
         }
 
@@ -620,9 +701,14 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
             .await?;
         insert_tags(place.user_id, id, &draft.tags).await?;
 
-        receipt(place, NoteId(id)).await
+        Ok((receipt(place, NoteId(id)).await?, true))
     })
-    .await
+    .await?;
+
+    if rewritten {
+        recall::note_changed(place.user_id, receipt.id).await;
+    }
+    Ok(receipt)
 }
 
 pub async fn update(
@@ -631,7 +717,7 @@ pub async fn update(
     expected_version: i64,
     patch: &Patch,
 ) -> laravel::Result<Written<Receipt>> {
-    db::transaction_with_attempts(3, async |_| {
+    let (written, rewritten) = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
         let current: Option<Current> = place
             .note(id)
@@ -640,14 +726,15 @@ pub async fn update(
             .first()
             .await?;
         let Some(current) = current else {
-            return Ok(Written::NotFound);
+            return Ok((Written::NotFound, false));
         };
         if current.version != expected_version {
-            return Ok(Written::VersionConflict);
+            return Ok((Written::VersionConflict, false));
         }
 
         let title = patch.title.as_ref().map_or(current.title.as_str(), Title::as_str);
         let body = patch.body.as_ref().map_or(current.body.as_str(), Body::as_str);
+        let rewritten = title != current.title || body != current.body;
         let search_key = text::search_key(title, body);
         let updated = place
             .note(id)
@@ -662,7 +749,10 @@ pub async fn update(
             })
             .await?;
         if updated != 1 {
-            return Ok(Written::VersionConflict);
+            return Ok((Written::VersionConflict, false));
+        }
+        if rewritten {
+            forget_meaning(place.user_id, id.0).await?;
         }
         if let Some(tags) = &patch.tags {
             db::table("note_tags")
@@ -672,9 +762,14 @@ pub async fn update(
             insert_tags(place.user_id, id.0, tags).await?;
         }
 
-        Ok(Written::Done(receipt(place, id).await?))
+        Ok((Written::Done(receipt(place, id).await?), rewritten))
     })
-    .await
+    .await?;
+
+    if rewritten && matches!(written, Written::Done(_)) {
+        recall::note_changed(place.user_id, id).await;
+    }
+    Ok(written)
 }
 
 pub async fn delete(place: &InSpace, id: NoteId, expected_version: i64) -> laravel::Result<Written<Removed>> {
@@ -733,6 +828,15 @@ pub async fn connections_named(user_id: i64, authors: &[Author]) -> laravel::Res
             )
         })
         .collect())
+}
+
+async fn forget_meaning(user_id: i64, note_id: i64) -> laravel::Result<()> {
+    db::table("note_embeddings")
+        .filter(col("user_id").eq(user_id) & col("note_id").eq(note_id))
+        .delete()
+        .await?;
+
+    Ok(())
 }
 
 async fn insert_tags(user_id: i64, note_id: i64, tags: &Tags) -> laravel::Result<()> {
