@@ -182,3 +182,55 @@ void test('an entry read longer ago than the retention disappears and its old li
 
     await context.close();
 });
+
+void test('a push link does not mark its entry read until the entry can be shown', async () => {
+    const email = 'reads-slow@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Rosa Vega');
+    const codex = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
+    const entryId = installation.seedEntry(email, { connectionId: codex, message: 'Payroll export is ready' });
+
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route('**/inbox-detail-*.js', async (route) => {
+        await held;
+        await route.continue();
+    });
+    await page.goto(`/inbox/${entryId}`);
+    await page.waitForSelector('main[data-screen=inbox]');
+    await page.waitForTimeout(1_000);
+    assert.equal(installation.entryReadAt(entryId), null);
+
+    release();
+    await page.getByRole('dialog').getByText('Payroll export is ready').first().waitFor();
+    await waitUntilRead(entryId);
+
+    await context.close();
+});
+
+void test('mark all as read from an older window also covers the newer entries already shown', async () => {
+    const email = 'reads-window@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Hugo Leon');
+    const claude = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
+    const now = Math.floor(Date.now() / 1000);
+    const seeded = Array.from({ length: 1_005 }, (_, index) =>
+        installation.seedEntry(email, {
+            connectionId: claude,
+            startedAt: now - 7_200 + index,
+            message: `Bulk alert ${index + 1}`,
+        }),
+    );
+
+    await page.goto('/inbox?limit=1000');
+    await page.waitForSelector('main[data-screen=inbox]');
+    await page.getByRole('button', { name: 'Older page' }).click();
+    await row(page, seeded[0]).waitFor();
+    assert.equal(await row(page, seeded.at(-1)!).count(), 0);
+
+    await page.getByRole('button', { name: 'Mark all as read' }).click();
+    await page.getByRole('button', { name: 'Mark all as read' }).waitFor({ state: 'detached' });
+    for (const id of [seeded[0], seeded[500], seeded.at(-1)!]) {
+        assert.ok(installation.entryReadAt(id), `entry ${id} stayed unread`);
+    }
+
+    await context.close();
+});

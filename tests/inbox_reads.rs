@@ -161,6 +161,12 @@ async fn marking_all_read_covers_older_entries_but_not_a_later_commit_with_a_low
         .assert_unprocessable();
     app.post("/inbox/read")
         .with_cookies_from(&session)
+        .json(json!({ "through": later_position + 1 }))
+        .await
+        .assert_unprocessable();
+    assert_eq!(stored(later).await?.read_at, None);
+    app.post("/inbox/read")
+        .with_cookies_from(&session)
         .json(json!({ "through": through }))
         .await
         .assert_no_content();

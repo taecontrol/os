@@ -233,22 +233,34 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
             return true;
         }
 
-        if (acknowledge()) return;
         function onVisible() {
             if (acknowledge()) document.removeEventListener('visibilitychange', onVisible);
         }
-        document.addEventListener('visibilitychange', onVisible);
-        return () => document.removeEventListener('visibilitychange', onVisible);
+        let active = true;
+        void loadEntryDetail().then(
+            () => {
+                if (!active || acknowledge()) return;
+                document.addEventListener('visibilitychange', onVisible);
+            },
+            () => undefined,
+        );
+        return () => {
+            active = false;
+            document.removeEventListener('visibilitychange', onVisible);
+        };
     }, [selectedEntry]);
 
     const [markingAll, setMarkingAll] = useState(false);
     const [markAllFailed, setMarkAllFailed] = useState(false);
     const [allMarkedIn, setAllMarkedIn] = useState<InboxPageData | null>(null);
     const showMarkAll = entries.hasUnread && allMarkedIn !== entries;
+    const [seenThrough, setSeenThrough] = useState(0);
+    const newestShown = newestPosition(entries.data);
+    if (newestShown > seenThrough) setSeenThrough(newestShown);
 
     async function markAllRead() {
         if (markingAll) return;
-        const through = newestPosition(entries.data);
+        const through = Math.max(seenThrough, newestShown);
         const ids = entries.data
             .filter((entry) => entry.position <= through && isUnread(entry))
             .map((entry) => entry.id);

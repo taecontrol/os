@@ -244,7 +244,16 @@ pub async fn mark_read(owner_id: i64, entry_id: i64) -> laravel::Result<Marked> 
     Ok(if exists { Marked::Read } else { Marked::Missing })
 }
 
-pub async fn mark_read_through(owner_id: i64, position: i64) -> laravel::Result<u64> {
+pub async fn mark_read_through(owner_id: i64, position: i64) -> laravel::Result<Option<u64>> {
+    let counter: Option<i64> = db::table("users")
+        .use_write_connection()
+        .filter(db::col("id").eq(owner_id))
+        .value("inbox_position")
+        .await?;
+    if counter.is_none_or(|counter| position > counter) {
+        return Ok(None);
+    }
+
     let changed = update!(AuditEntry::query().filter(
         AuditEntry::user_id.eq(owner_id) & AuditEntry::inbox_position.le(position) & AuditEntry::read_at.is_null()
     ) {
@@ -255,7 +264,7 @@ pub async fn mark_read_through(owner_id: i64, position: i64) -> laravel::Result<
         events::publish(InboxUpdated { user_id: owner_id }).await;
     }
 
-    Ok(changed)
+    Ok(Some(changed))
 }
 
 pub async fn reap(retention_days: u32) -> laravel::Result<u64> {

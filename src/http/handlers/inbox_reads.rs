@@ -1,5 +1,6 @@
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
+use laravel::validation::invalid;
 
 use crate::inbox;
 use crate::models::User;
@@ -15,7 +16,9 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<ReadThrough>,
 ) -> laravel::Result<StatusCode> {
-    inbox::mark_read_through(user.id, input.through).await?;
+    if inbox::mark_read_through(user.id, input.through).await?.is_none() {
+        invalid!(through => "This position is newer than your Inbox.");
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }
