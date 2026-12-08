@@ -10,6 +10,7 @@ use crate::agents::Agent;
 use crate::capabilities::{self, Capability, CapabilityKey, Naming, Owner, Reach, SPACE_ARGUMENT, Scope, Tool};
 use crate::events::{self, InboxUpdated};
 use crate::grants::{self, GrantScope, SpaceGrant};
+use crate::inbox;
 use crate::models::{AuditEntry, Connection, GrantMode, Liveness, Outcome, Reason, Space};
 use crate::modules::{self, Switch};
 use crate::spaces::SpaceId;
@@ -238,6 +239,7 @@ pub async fn run<A: Attempt>(
 
     let stage = db::transaction_with_attempts(3, async |_| {
         crate::config::database::reserve_sqlite_writer().await?;
+        let position = inbox::next_position(user_id).await?;
         let Some(connection) = Connection::query()
             .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(user_id))
             .shared_lock()
@@ -266,6 +268,7 @@ pub async fn run<A: Attempt>(
                 finished_at: Some(now),
                 space_id: recorded_id,
                 space_name: recorded_name.clone(),
+                inbox_position: position,
             })
             .await?;
 
@@ -290,6 +293,7 @@ pub async fn run<A: Attempt>(
                 finished_at: Some(now),
                 space_id: recorded_id,
                 space_name: recorded_name.clone(),
+                inbox_position: position,
             })
             .await?;
 
@@ -309,6 +313,7 @@ pub async fn run<A: Attempt>(
             finished_at: None,
             space_id: recorded_id,
             space_name: recorded_name.clone(),
+            inbox_position: position,
         })
         .await?;
 
@@ -364,21 +369,27 @@ pub(crate) async fn refuse_connection(user_id: i64, connection_id: i64, liveness
     let Some(reason) = refusal_for_liveness(liveness) else {
         return Ok(());
     };
-    let now = laravel::now().timestamp();
+    db::transaction(async |_| {
+        crate::config::database::reserve_sqlite_writer().await?;
+        let position = inbox::next_position(user_id).await?;
+        let now = laravel::now().timestamp();
 
-    create!(AuditEntry {
-        user_id: user_id,
-        connection_id: connection_id,
-        capability: None,
-        tool: None,
-        outcome: Some(Outcome::Refused),
-        reason: Some(reason),
-        claimed_purpose: None,
-        claimed_session: None,
-        started_at: now,
-        finished_at: Some(now),
-        space_id: None,
-        space_name: None,
+        create!(AuditEntry {
+            user_id: user_id,
+            connection_id: connection_id,
+            capability: None,
+            tool: None,
+            outcome: Some(Outcome::Refused),
+            reason: Some(reason),
+            claimed_purpose: None,
+            claimed_session: None,
+            started_at: now,
+            finished_at: Some(now),
+            space_id: None,
+            space_name: None,
+            inbox_position: position,
+        })
+        .await
     })
     .await?;
     events::publish(InboxUpdated { user_id }).await;

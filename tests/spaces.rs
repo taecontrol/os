@@ -392,6 +392,7 @@ async fn the_schema_scopes_grants_and_space_owned_rows_to_their_user(_app: Appli
     db::table("audit_entries")
         .insert(values! {
             user_id: owner.id,
+            inbox_position: app::inbox::next_position(owner.id).await?,
             connection_id: issued.connection_id,
             capability: "probe.write",
             outcome: "succeeded",
@@ -1947,6 +1948,7 @@ async fn multi_tool_grants_attribute_each_tool_and_generic_failures_in_audit_and
         .insert_get_id(
             values! {
                 user_id: owner.id,
+                inbox_position: app::inbox::next_position(owner.id).await?,
                 connection_id: issued.connection_id,
                 capability: "retired.write",
                 tool: probe::TOOL,

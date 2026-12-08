@@ -2,8 +2,8 @@ use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    authorizations, connection_revocations, connection_spaces, connections, grants, guide, home, inbox, passwords,
-    push_subscription_checks, push_subscriptions, sessions, space_grants, spaces,
+    authorizations, connection_revocations, connection_spaces, connections, entry_reads, grants, guide, home, inbox,
+    inbox_reads, passwords, push_subscription_checks, push_subscriptions, sessions, space_grants, spaces,
 };
 
 pub fn routes(route: &mut Router) {
@@ -41,6 +41,8 @@ pub fn routes(route: &mut Router) {
         route.delete("/spaces/{space}", spaces::destroy);
         route.get("/inbox", inbox::index);
         route.get("/inbox/{entry}", inbox::show);
+        route.post("/inbox/read", inbox_reads::store);
+        route.post("/inbox/{entry}/read", entry_reads::store);
         route.get("/connect", guide::show);
         route.post("/push-subscriptions", push_subscriptions::store);
         route.delete("/push-subscriptions", push_subscriptions::destroy);

@@ -178,15 +178,19 @@ export class Installation {
             details?: string | null;
             spaceId?: number | null;
             spaceName?: string | null;
+            readAt?: number | null;
         },
     ): number {
         const user = this.userId(email);
+        const { inbox_position: position } = this.db()
+            .prepare('UPDATE users SET inbox_position = inbox_position + 1 WHERE id = ? RETURNING inbox_position')
+            .get(user) as { inbox_position: number };
         const now = options.startedAt ?? Math.floor(Date.now() / 1000);
         const startedAt = iso(now);
         const finishedAt = options.outcome === null ? null : iso(options.finishedAt ?? now);
         const entryResult = this.db()
             .prepare(
-                'INSERT INTO audit_entries (user_id, connection_id, capability, tool, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at, space_id, space_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO audit_entries (user_id, connection_id, capability, tool, outcome, reason, claimed_purpose, claimed_session, started_at, finished_at, space_id, space_name, inbox_position, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             )
             .run(
                 user,
@@ -201,6 +205,8 @@ export class Installation {
                 finishedAt,
                 options.spaceId ?? null,
                 options.spaceName ?? null,
+                position,
+                options.readAt === undefined || options.readAt === null ? null : iso(options.readAt),
             );
         const entryId = Number(entryResult.lastInsertRowid);
         if (options.message) {
@@ -211,6 +217,17 @@ export class Installation {
                 .run(user, entryId, options.message, options.details ?? null, startedAt, startedAt);
         }
         return entryId;
+    }
+
+    reapInbox(): string {
+        return this.run('inbox:reap');
+    }
+
+    entryReadAt(id: number): string | null | undefined {
+        const row = this.db().prepare('SELECT read_at FROM audit_entries WHERE id = ?').get(id) as
+            | { read_at: string | null }
+            | undefined;
+        return row?.read_at;
     }
 
     grantMode(connectionId: number, capability: string): string | null {

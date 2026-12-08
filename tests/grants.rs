@@ -137,6 +137,7 @@ async fn grants_and_audit_tables_enforce_user_isolation_and_cascade_on_delete(ap
     let cross_audit = db::table("audit_entries")
         .insert(values! {
             user_id: bob.id,
+            inbox_position: app::inbox::next_position(bob.id).await?,
             connection_id: alice_conn.connection_id,
             started_at: now,
         })
@@ -157,6 +158,7 @@ async fn grants_and_audit_tables_enforce_user_isolation_and_cascade_on_delete(ap
         .insert_get_id(
             values! {
                 user_id: alice.id,
+                inbox_position: app::inbox::next_position(alice.id).await?,
                 connection_id: alice_conn.connection_id,
                 capability: "notifications.send",
                 outcome: "refused",

@@ -36,11 +36,15 @@
 
 **Gate**: the Core code that checks a connection and its grant before running a tool. It records the attempt before the action starts and the outcome after the action returns.
 
-**Audit entry**: the record of one attempt. It includes the verified connection, the capability and tool when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client.
+**Audit entry**: the record of one attempt. It includes the verified connection, the capability and tool when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client. Inbox retention deletes it once its user has read it long enough.
 
 **Attempt**: an agent call that names a catalog capability, or an authentication check that finds a revoked, expired, or blocked connection.
 
 **Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused. Pending `ask` approvals will also land here once approvals are built (#20).
+
+**Read**: an Inbox entry its user has opened in OS or covered with "Mark all as read". Only the user marks entries read; agents can't, and loading or prefetching a page never does. The first read sets the time.
+
+**Inbox retention**: OS permanently deletes an Inbox entry, its audit entry, and its notification once the entry has been read for `INBOX_RETENTION_DAYS` days, 30 by default. Unread entries stay.
 
 **Live update**: a change event, such as `InboxUpdated` or `SpacesUpdated`, that OS broadcasts with an empty payload on the private channel of the user whose data changed. A screen open in that user's browser reloads the props that listen for it; the event itself never carries their data.
 

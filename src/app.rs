@@ -7,6 +7,7 @@ use tower_http::compression::{CompressionLayer, CompressionLevel};
 
 use crate::http::handlers::passwords;
 use crate::http::middleware::{HandleInertiaRequests, cache_build_assets, guard_mcp_origin};
+use crate::inbox;
 use crate::models::PrimaryUsers;
 use crate::modules::{self, Module, Modules};
 use crate::routes;
@@ -27,6 +28,7 @@ pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
             providers.add(storage_claims::Provider);
+            providers.add(inbox::Provider);
             providers.add(Modules::new(modules));
         })
         .with_migrations(migrations())
