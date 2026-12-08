@@ -3,7 +3,7 @@ import { Button } from '@ui-sdk/react/button';
 import { Input } from '@ui-sdk/react/input';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { xsrfToken } from './csrf';
+import { sessionRefused, xsrfToken } from './csrf';
 import { SafeMarkdown } from './markdown';
 import { FieldError, NoteBody, TagEditor, TitleField, type NoteBodyHandle, type TagEditorHandle } from './note-form';
 import {
@@ -105,8 +105,8 @@ export function NoteEditing({
         }
     }
 
-    function failed(response: { status: number }) {
-        if (response.status === 401 || response.status === 419) return true;
+    function failed(response: { status: number; headers: Record<string, string> }) {
+        if (sessionRefused(response)) return true;
         if (response.status === 404) {
             setProblem('gone');
             setCopyProblem(null);
@@ -174,7 +174,7 @@ export function NoteEditing({
                     submission_key: copyKey.current,
                 }),
             });
-            if (response.status === 401 || response.status === 419) {
+            if (sessionRefused(response)) {
                 router.reload();
                 return;
             }
@@ -224,7 +224,7 @@ export function NoteEditing({
                 },
                 body: JSON.stringify({ name: newSpaceName }),
             });
-            if (response.status === 401 || response.status === 419) {
+            if (sessionRefused(response)) {
                 router.reload();
                 return;
             }

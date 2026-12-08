@@ -22,6 +22,8 @@ pub const READ_TOOL: &str = "list_probe_notes";
 pub const COUNT_TOOL: &str = "count_probe_notes";
 pub const READ_LIMIT_MAX: u64 = 50;
 
+laravel::db::migrations!(fn migrations = "tests/support/migrations");
+
 pub fn module() -> Module {
     Module::new(KEY.as_str(), "Probe")
         .capability(
@@ -35,7 +37,7 @@ pub fn module() -> Module {
                 .tool::<DeleteNote>(Naming::Required),
         )
         .mount(|mount| {
-            mount.migrations(laravel::db::migrations!("tests/support/migrations"));
+            mount.migrations(migrations());
             mount.user_read_routes(read_routes);
             mount.user_write_routes(write_routes);
             mount.schedule().job(SweepNotes).every_minute();

@@ -5,7 +5,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/f
 import { Input } from '@ui-sdk/react/input';
 import { Switch } from '@ui-sdk/react/switch';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { xsrfToken } from './csrf';
+import { sessionRefused, xsrfToken } from './csrf';
 import { ConfirmAlert, ResponsiveSheet } from './overlays';
 import {
     allPaused,
@@ -100,7 +100,7 @@ async function sendJson<T = unknown>(
             },
             body: body ? JSON.stringify(body) : undefined,
         });
-        if (response.status === 401 || response.status === 419) return { kind: 'auth' };
+        if (sessionRefused(response)) return { kind: 'auth' };
         if (response.status === 404) return { kind: 'missing' };
         if (response.status === 409) return { kind: 'paused' };
         if (response.status === 422) {
@@ -133,8 +133,8 @@ function reloadPageProps(only?: string[]) {
                 done(true);
             },
             onCancel: () => done(false),
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 done(false);
                 return false;
             },
@@ -173,8 +173,8 @@ function visit(
                 ok();
             },
             onError: (errors: Record<string, string>) => fail(new Error(errors.name ?? errors.mode ?? couldNotSave)),
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 if (response.status === 404) {
                     fail(new MissingSpaceError());
                     return false;

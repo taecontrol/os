@@ -36,6 +36,7 @@ import {
     quietButton,
     secondaryButton,
 } from '../../components/ui';
+import { sessionRefused } from '../../components/csrf';
 
 interface Props {
     account: number;
@@ -101,8 +102,8 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
             preserveState: true,
             preserveScroll: true,
             replace: true,
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 draftRef.current = { ...filters, query: draftRef.current.query };
                 setFilterFailed(true);
                 return false;
@@ -157,8 +158,8 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                 onSuccess: () => {
                     succeeded = true;
                 },
-                onHttpException: (response: { status: number }) => {
-                    if (response.status === 401 || response.status === 419) return true;
+                onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                    if (sessionRefused(response)) return true;
                     setLoadMoreFailed(true);
                     return false;
                 },

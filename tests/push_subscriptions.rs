@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use app::models::User;
 use app::push::{self, Subscription};
-use laravel::db::sqlx::{self, Connection as _, PgConnection};
+use laravel::config::database::ConnectionConfig;
+use laravel::db::{Connection, DatabaseManager};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use support::{
@@ -178,11 +179,11 @@ fn committing_each_write() -> Application {
         .create()
 }
 
-async fn waiting_on_a_lock(watcher: &mut PgConnection) -> laravel::Result<()> {
+async fn waiting_on_a_lock(watcher: &Connection) -> laravel::Result<()> {
     let waiting =
         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
     for _ in 0..500 {
-        let (blocked,): (i64,) = sqlx::query_as(waiting).fetch_one(&mut *watcher).await?;
+        let blocked = watcher.query(waiting).scalar::<i64>().await?.unwrap_or_default();
         if blocked > 0 {
             return Ok(());
         }
@@ -200,11 +201,13 @@ async fn a_registration_authorized_before_a_password_change_cannot_land_after_it
     let (Some(url), Ok(server)) = (race_database(), std::env::var("DATABASE_URL")) else {
         return Ok(());
     };
-    let mut admin = PgConnection::connect(&server).await?;
-    sqlx::query("DROP DATABASE IF EXISTS os_push_race WITH (FORCE)")
-        .execute(&mut admin)
+    let databases = app.resolve::<DatabaseManager>().await;
+    let admin = databases.connect(ConnectionConfig::new(server))?;
+    admin
+        .query("DROP DATABASE IF EXISTS os_push_race WITH (FORCE)")
+        .statement()
         .await?;
-    sqlx::query("CREATE DATABASE os_push_race").execute(&mut admin).await?;
+    admin.query("CREATE DATABASE os_push_race").statement().await?;
     app.command_args(["migrate", "--force"]).await.assert_successful();
     let before_the_change = user("ana@example.com").await?;
     let address = apple_address("racing");
@@ -214,23 +217,25 @@ async fn a_registration_authorized_before_a_password_change_cannot_land_after_it
         auth: PHONE_SECRET,
     };
 
-    let mut changer = PgConnection::connect(&url).await?;
-    let mut watcher = PgConnection::connect(&url).await?;
+    let changer = databases.connect(ConnectionConfig::new(url.clone()))?;
+    let watcher = databases.connect(ConnectionConfig::new(url))?;
     let mut change = changer.begin().await?;
-    sqlx::query("UPDATE users SET password = 'replaced through a password link' WHERE id = $1")
+    change
+        .query("UPDATE users SET password = 'replaced through a password link' WHERE id = $1")
         .bind(before_the_change.id)
-        .execute(&mut *change)
+        .statement()
         .await?;
-    sqlx::query("DELETE FROM push_subscriptions WHERE user_id = $1")
+    change
+        .query("DELETE FROM push_subscriptions WHERE user_id = $1")
         .bind(before_the_change.id)
-        .execute(&mut *change)
+        .statement()
         .await?;
 
     let registration = push::subscribe(&before_the_change, phone());
     tokio::pin!(registration);
     let finished_without_waiting = tokio::select! {
         registered = &mut registration => Some(registered),
-        waited = waiting_on_a_lock(&mut watcher) => { waited?; None }
+        waited = waiting_on_a_lock(&watcher) => { waited?; None }
     };
     change.commit().await?;
     let registered = match finished_without_waiting {

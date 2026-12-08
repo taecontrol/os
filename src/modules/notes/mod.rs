@@ -19,6 +19,8 @@ pub const KEY: ModuleKey = ModuleKey::new("notes");
 pub const READ: CapabilityKey = CapabilityKey::new("notes.read");
 pub const WRITE: CapabilityKey = CapabilityKey::new("notes.write");
 
+laravel::db::migrations!(fn migrations = "src/modules/notes/migrations");
+
 pub fn module() -> Module {
     Module::new(KEY.as_str(), "Notes")
         .check(|config| config.section::<Notes>().validate().map(|_| ()))
@@ -41,7 +43,7 @@ pub fn module() -> Module {
         )
         .mount(|mount| {
             let uploads = mount.config().section::<Notes>().upload_route_limit();
-            mount.migrations(laravel::db::migrations!("src/modules/notes/migrations"));
+            mount.migrations(migrations());
             mount.user_read_routes(pages::routes);
             mount.user_write_routes(pages::write_routes(uploads));
             mount.agent_transfer_routes(transfers::routes(uploads));

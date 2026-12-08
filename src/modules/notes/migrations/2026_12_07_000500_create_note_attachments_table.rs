@@ -1,6 +1,6 @@
-use laravel::db::{AnyTransaction, Driver, col};
+use laravel::db::{Transaction, Driver, col};
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("note_attachments", |table| {
             table.id();

@@ -3,7 +3,7 @@ import { Button } from '@ui-sdk/react/button';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
 import { Suspense, startTransition, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useNow, type Now } from '../../components/clock';
-import { xsrfToken } from '../../components/csrf';
+import { sessionRefused, xsrfToken } from '../../components/csrf';
 import { deferredSheet, lazyComponent } from '../../components/deferred-sheet';
 import { preloader, whenIdleAfterLoad } from '../../components/idle';
 import { SafeMarkdown } from '../../components/markdown';
@@ -95,8 +95,8 @@ function NoteScreen({ note, attachments, attachmentMaxBytes, tags, paused, check
             onSuccess: () => router.flushAll(),
             onError: (errors: Record<string, string>) =>
                 setDeleteProblem(errors.expected_version ?? 'Couldn’t delete this note. Try again.'),
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 if (response.status === 404) {
                     markNotesListStale();
                     router.flushAll();
@@ -403,8 +403,8 @@ function AttachmentsSection({
                     confirmedUpload: props.confirmedUpload ?? null,
                 });
             },
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 if (response.status === 404) {
                     leaveMissingNote();
                     return false;
@@ -500,7 +500,7 @@ function AttachmentsSection({
                 });
                 return;
             }
-            if (xhr.status === 401 || xhr.status === 419) {
+            if (sessionRefused(xhr)) {
                 window.location.reload();
                 return;
             }
@@ -615,7 +615,7 @@ function AttachmentsSection({
                     });
                     return;
                 }
-                if (response.status === 401 || response.status === 419) {
+                if (sessionRefused(response)) {
                     window.location.reload();
                     return;
                 }

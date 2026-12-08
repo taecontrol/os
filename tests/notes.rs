@@ -15,8 +15,7 @@ use app::modules::notes::{self, store};
 use app::modules::{self, Switch};
 use app::spaces::{self, Saved, SpaceId, SpaceName};
 use laravel::config::database::ConnectionConfig;
-use laravel::db::sqlx::{AssertSqlSafe, Postgres};
-use laravel::db::{self, DatabaseManager, col, values};
+use laravel::db::{self, AssertSqlSafe, DatabaseManager, col, values};
 use laravel::model::update;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -1364,9 +1363,8 @@ async fn cleanup_isolated_primary(app: &Application) {
                 .resolve::<DatabaseManager>()
                 .await
                 .connect(ConnectionConfig::new(admin_url.clone()))
-                && let Ok(observer) = connection.typed::<Postgres>()
             {
-                let _ = observer
+                let _ = connection
                     .query(AssertSqlSafe(format!(
                         "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
                     )))

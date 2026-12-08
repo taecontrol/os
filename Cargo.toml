@@ -13,7 +13,7 @@ base64 = "0.23"
 form_urlencoded = "1"
 http = "1"
 infer = "0.19"
-laravel-rust = { version = "0.1", features = ["database-postgres", "database-sqlite", "redis", "reverb", "sqs"] }
+laravel-rust = { version = "0.3", features = ["database-postgres", "database-sqlite", "redis", "reverb", "sqs"] }
 mimalloc = "0.1"
 regex = "1"
 ring = "0.17"

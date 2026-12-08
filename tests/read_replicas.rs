@@ -14,8 +14,7 @@ use app::push::{self, Delivery, Message};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::sqlx::{AssertSqlSafe, Postgres};
-use laravel::db::{self, DatabaseManager, values};
+use laravel::db::{self, AssertSqlSafe, DatabaseManager, values};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use sha2::{Digest, Sha256};
@@ -100,9 +99,8 @@ async fn cleanup_isolated_primary(app: &Application) {
             .resolve::<DatabaseManager>()
             .await
             .connect(ConnectionConfig::new(admin_url.clone()))
-        && let Ok(observer) = connection.typed::<Postgres>()
     {
-        let _ = observer
+        let _ = connection
             .query(AssertSqlSafe(format!(
                 "DROP DATABASE IF EXISTS {database} WITH (FORCE)"
             )))

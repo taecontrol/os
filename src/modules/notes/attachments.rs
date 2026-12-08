@@ -368,7 +368,7 @@ pub async fn attach(place: &InSpace, note_id: NoteId, incoming: Incoming) -> lar
                 created_at,
                 added_by: place.author(),
             })),
-            Err(error) if sub_hash.is_some() && is_unique_violation(&error) => {
+            Err(error) if sub_hash.is_some() && db::is_unique_violation(&error) => {
                 if let Some(hash) = sub_hash.as_deref()
                     && let Some(existing) = existing_by_submission(place, note_id, hash).await?
                 {
@@ -698,11 +698,6 @@ fn hash_part(hasher: &mut Sha256, bytes: &[u8]) {
 
 fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn is_unique_violation(error: &laravel::Error) -> bool {
-    let text = error.to_string().to_ascii_lowercase();
-    text.contains("unique constraint") || text.contains("duplicate key") || text.contains("23505")
 }
 
 #[derive(db::FromRow)]

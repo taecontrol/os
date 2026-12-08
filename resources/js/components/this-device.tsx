@@ -2,7 +2,7 @@ import { router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Switch } from '@ui-sdk/react/switch';
 import { useEffect, useSyncExternalStore } from 'react';
-import { xsrfToken } from './csrf';
+import { tokenRefused, xsrfToken } from './csrf';
 import { useHydrated } from './hydration';
 import { moveName } from './list-motion';
 import { screenChange } from './motion';
@@ -19,7 +19,7 @@ type TurnOnFrom = 'off' | 'turn-on-failed' | 'unknown-after-turn-on';
 const requestTimeout = 10_000;
 const cleanupAttempts = 2;
 const writeConfirmed = 204;
-const refusedBeforeWriting = new Set([419, 422]);
+const unprocessable = 422;
 const sessionEnded = 401;
 const loginPage = 'auth/Login';
 
@@ -166,7 +166,7 @@ async function reach(method: 'POST' | 'DELETE', url: string, body: object): Prom
 async function send(method: 'POST' | 'DELETE', url: string, body: object): Promise<Answer> {
     const response = await ask(method, url, body);
     if (response?.status === writeConfirmed) return 'confirmed';
-    if (response && refusedBeforeWriting.has(response.status)) return 'refused';
+    if (response && (response.status === unprocessable || tokenRefused(response))) return 'refused';
     return 'unanswered';
 }
 
