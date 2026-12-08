@@ -7,7 +7,7 @@ let browser: Browser;
 let installation: Installation;
 
 before(async () => {
-    installation = new Installation(Number(process.env.OS_BROWSER_READS_PORT ?? 8694));
+    installation = new Installation(Number(process.env.OS_BROWSER_READS_PORT ?? 8697));
     await installation.start();
     browser = await chromium.launch();
 });
@@ -231,6 +231,72 @@ void test('mark all as read from an older window also covers the newer entries a
     for (const id of [seeded[0], seeded[500], seeded.at(-1)!]) {
         assert.ok(installation.entryReadAt(id), `entry ${id} stayed unread`);
     }
+
+    await context.close();
+});
+
+void test('a read whose response is lost after the server saved it still shows as read', async () => {
+    const email = 'reads-lost@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Clara Ibanez');
+    const claude = installation.seedConnection(email, { client: 'claude-ai', name: 'Claude on iPhone' });
+    const bulk = installation.seedEntry(email, { connectionId: claude, message: 'Flight check-in is open' });
+
+    await page.goto('/inbox');
+    await page.waitForSelector('main[data-screen=inbox]');
+    await page.route(
+        '**/inbox/read',
+        async (route) => {
+            await route.fetch();
+            await route.abort('failed');
+        },
+        { times: 1 },
+    );
+    await page.getByRole('button', { name: 'Mark all as read' }).click();
+    await page.getByRole('button', { name: 'Mark all as read' }).waitFor({ state: 'detached' });
+    assert.ok(installation.entryReadAt(bulk));
+    assert.equal(await isUnread(page, bulk), false);
+    assert.equal(await page.getByRole('alert').count(), 0);
+
+    const single = installation.seedEntry(email, { connectionId: claude, message: 'Rent reminder for Friday' });
+    await page.reload();
+    await page.waitForSelector('main[data-screen=inbox]');
+    await page.route(
+        `**/inbox/${single}/read`,
+        async (route) => {
+            await route.fetch();
+            await route.abort('failed');
+        },
+        { times: 1 },
+    );
+    await page.route(
+        (url) => url.pathname === '/inbox',
+        (route) => route.abort('failed'),
+    );
+    await row(page, single).click();
+    await page.getByRole('dialog').waitFor();
+    await waitUntilRead(single);
+    await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+    await page.waitForTimeout(500);
+    assert.equal(await isUnread(page, single), false);
+
+    await context.close();
+});
+
+void test('reading the last unread entry removes mark all as read', async () => {
+    const email = 'reads-last@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Diego Paz');
+    const codex = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
+    const only = installation.seedEntry(email, { connectionId: codex, message: 'Disk usage at 81%' });
+
+    await page.goto('/inbox');
+    await page.waitForSelector('main[data-screen=inbox]');
+    await page.getByRole('button', { name: 'Mark all as read' }).waitFor();
+    await row(page, only).click();
+    await page.getByRole('dialog').waitFor();
+    await waitUntilRead(only);
+    await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
+    await page.getByRole('button', { name: 'Mark all as read' }).waitFor({ state: 'detached' });
 
     await context.close();
 });

@@ -207,9 +207,24 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
         setReadHere((current) => new Set([...current, ...ids]));
     }
 
-    function showAsServerSays(ids: number[]) {
-        setReadHere((current) => new Set([...current].filter((id) => !ids.includes(id))));
-        reloadEntries();
+    function reread(ids: number[], settled: (stillUnread: boolean | null) => void = () => undefined) {
+        router.reload({
+            only: ['entries'],
+            onSuccess: (page) => {
+                const reread = (page.props.entries as InboxPageData).data;
+                setReadHere((current) => new Set([...current].filter((id) => !ids.includes(id))));
+                settled(reread.some((entry) => ids.includes(entry.id) && !entry.read));
+            },
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
+                settled(null);
+                return false;
+            },
+            onNetworkError: () => {
+                settled(null);
+                return false;
+            },
+        });
     }
 
     useEffect(() => {
@@ -225,10 +240,13 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                     window.location.reload();
                     return;
                 }
-                if (outcome === 'read') return;
+                if (outcome === 'read') {
+                    reloadEntries();
+                    return;
+                }
                 acknowledged.current.delete(id);
                 if (outcome === 'missing') closeEntry();
-                showAsServerSays([id]);
+                reread([id]);
             });
             return true;
         }
@@ -251,7 +269,7 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
     }, [selectedEntry]);
 
     const [markingAll, setMarkingAll] = useState(false);
-    const [markAllFailed, setMarkAllFailed] = useState(false);
+    const [markAllProblem, setMarkAllProblem] = useState<'failed' | 'unconfirmed' | null>(null);
     const [allMarkedIn, setAllMarkedIn] = useState<InboxPageData | null>(null);
     const showMarkAll = entries.hasUnread && allMarkedIn !== entries;
     const [seenThrough, setSeenThrough] = useState(0);
@@ -265,7 +283,7 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
             .filter((entry) => entry.position <= through && isUnread(entry))
             .map((entry) => entry.id);
         setMarkingAll(true);
-        setMarkAllFailed(false);
+        setMarkAllProblem(null);
         showAsRead(ids);
         const outcome = await sendRead('/inbox/read', { through });
         setMarkingAll(false);
@@ -278,8 +296,9 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
             reloadEntries();
             return;
         }
-        setMarkAllFailed(true);
-        showAsServerSays(ids);
+        reread(ids, (stillUnread) =>
+            setMarkAllProblem(stillUnread === null ? 'unconfirmed' : stillUnread ? 'failed' : null),
+        );
     }
 
     const list = entries.data;
@@ -401,9 +420,13 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                                 <RefreshFailed />
                             </div>
                         ) : null}
-                        {markAllFailed ? (
+                        {markAllProblem ? (
                             <div className="mt-4">
-                                <Notice announce>Couldn’t mark entries as read. Try again.</Notice>
+                                <Notice announce>
+                                    {markAllProblem === 'failed'
+                                        ? 'Couldn’t mark entries as read. Try again.'
+                                        : 'Couldn’t confirm whether your entries were marked as read. Check your connection and try again.'}
+                                </Notice>
                             </div>
                         ) : null}
                         {list.length === 0 ? (
