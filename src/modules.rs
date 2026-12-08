@@ -363,6 +363,15 @@ pub async fn installed_switch(key: ModuleKey) -> laravel::Result<Option<Switch>>
     Ok(Some(Switch::of(enabled)))
 }
 
+pub async fn switch_among(key: ModuleKey, on: &[ModuleKey]) -> laravel::Result<Option<Switch>> {
+    let installed = laravel::resolve::<Installed>().await?;
+    if !installed.modules.iter().any(|module| module.key == key) {
+        return Ok(None);
+    }
+
+    Ok(Some(Switch::of(Some(on.contains(&key)))))
+}
+
 async fn switch_checked(key: ModuleKey) -> laravel::Result<Switch> {
     Ok(installed_switch(key).await?.unwrap_or(Switch::Off))
 }
@@ -445,7 +454,7 @@ pub(crate) async fn availability_locked(owner: Owner) -> laravel::Result<Availab
     Ok(Availability::Module(Switch::of(enabled)))
 }
 
-pub(crate) async fn on_keys() -> laravel::Result<Vec<ModuleKey>> {
+pub async fn on_keys() -> laravel::Result<Vec<ModuleKey>> {
     let installed = laravel::resolve::<Installed>().await?;
     let enabled: Vec<String> = db::table("modules")
         .use_write_connection()

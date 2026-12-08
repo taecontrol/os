@@ -3,6 +3,7 @@ import { Button } from '@ui-sdk/react/button';
 import { Switch } from '@ui-sdk/react/switch';
 import { useEffect, useSyncExternalStore } from 'react';
 import { xsrfToken } from './csrf';
+import { useHydrated } from './hydration';
 import { moveName } from './list-motion';
 import { screenChange } from './motion';
 import { SectionLabel, Spinner, SwitchTrack, card, focusRing, muted } from './ui';
@@ -371,10 +372,15 @@ function retry(state: CardState, pushKey: string) {
 }
 
 function useThisDevice(pushKey: string | null) {
-    const state = useSyncExternalStore(subscribe, () => current);
-    const missing = unsupported(pushKey);
+    const hydrated = useHydrated();
+    const state = useSyncExternalStore(
+        subscribe,
+        () => current,
+        () => 'checking' as const,
+    );
+    const missing = hydrated || pushKey === null ? unsupported(pushKey) : null;
     useEffect(() => {
-        if (missing !== null) return;
+        if (!hydrated || missing !== null) return;
         leaving = false;
         run('checking', check);
         const returned = () => {
@@ -384,13 +390,13 @@ function useThisDevice(pushKey: string | null) {
         };
         document.addEventListener('visibilitychange', returned);
         return () => document.removeEventListener('visibilitychange', returned);
-    }, [missing]);
-    return { state, missing };
+    }, [hydrated, missing]);
+    return { state, missing, hydrated };
 }
 
 export function ThisDevice({ pushKey }: { pushKey: string | null }) {
-    const { state, missing } = useThisDevice(pushKey);
-    const device = isIPhone() ? 'iPhone' : 'device';
+    const { state, missing, hydrated } = useThisDevice(pushKey);
+    const device = hydrated && isIPhone() ? 'iPhone' : 'device';
     const label = `This ${device}`;
     const [status, template] = missing ? unsupportedCopy[missing] : settledCopy[state];
     const note = template.replace('{device}', device);

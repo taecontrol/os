@@ -2,13 +2,12 @@ import { Head, router } from '@inertiajs/react';
 import { Avatar, AvatarFallback } from '@ui-sdk/react/avatar';
 import { Button } from '@ui-sdk/react/button';
 import { useState } from 'react';
+import { daysBetween, useNow } from '../components/clock';
 import {
     ConnectionRow,
     FirstConnection,
     ListCard,
-    RefreshFailed,
     countsOf,
-    daysBetween,
     endedAt,
     useConnectionSheet,
     useFreshConnections,
@@ -16,12 +15,12 @@ import {
     type ClientListing,
     type Connection,
 } from '../components/connections';
+import { RefreshFailed } from '../components/freshness';
 import { InboxRow, type InboxEntrySummary } from '../components/inbox';
 import { moveName } from '../components/list-motion';
 import { screenChange } from '../components/motion';
-import { ResponsiveSheet } from '../components/overlays';
-import { NameForm, visit, type SpacesSummary } from '../components/spaces';
-import { Breakable } from '../components/sheet';
+import { NewSpaceSheet, preloadSpaceSheets, type SpacesSummary } from '../components/space-grants';
+import { Breakable } from '../components/breakable';
 import { ThisDevice, leaveThisDevice } from '../components/this-device';
 import {
     ChevronRightIcon,
@@ -113,8 +112,8 @@ function HomeScreen({
     const { refreshFailed } = useFreshConnections();
     const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed);
     const rows = useRows(connections, holding);
-    const now = new Date(checkedAt);
-    const endedToday = rows.ended.filter((connection) => daysBetween(endedAt(connection), now) === 0);
+    const now = useNow(checkedAt);
+    const endedToday = rows.ended.filter((connection) => daysBetween(endedAt(connection), now.at, now.zone) === 0);
     const shown = [...rows.active.slice(0, homeRowLimit), ...endedToday];
     return (
         <>
@@ -169,6 +168,9 @@ function HomeScreen({
                             </div>
                             <Button
                                 onClick={() => setCreatingSpace(true)}
+                                onPointerEnter={preloadSpaceSheets}
+                                onPointerDown={preloadSpaceSheets}
+                                onFocus={preloadSpaceSheets}
                                 className={`${groupRowButton} ${insetDivider} flex min-h-12 items-center gap-3 px-4 py-2 not-first:before:left-4 tight:px-3`}
                             >
                                 <span className="grid size-7 shrink-0 place-items-center rounded-[7px] bg-neutral-200/80 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200">
@@ -229,6 +231,7 @@ function HomeScreen({
                                     key={connection.id}
                                     connection={connection}
                                     twin={rows.twins.has(connection.id)}
+                                    now={now}
                                     onOpen={() => open(connection.id)}
                                 />
                             ))}
@@ -273,19 +276,7 @@ function HomeScreen({
                     </Button>
                 </div>
                 {sheet}
-                <ResponsiveSheet open={creatingSpace} onOpenChange={setCreatingSpace}>
-                    {creatingSpace ? (
-                        <NameForm
-                            title="New Space"
-                            initial=""
-                            hint="Starts closed to all connections."
-                            submitLabel="Create Space"
-                            focus={false}
-                            onSubmit={(name) => visit('post', '/spaces', { name }).then(() => setCreatingSpace(false))}
-                            onCancel={() => setCreatingSpace(false)}
-                        />
-                    ) : null}
-                </ResponsiveSheet>
+                <NewSpaceSheet open={creatingSpace} onOpenChange={setCreatingSpace} />
             </Page>
         </>
     );

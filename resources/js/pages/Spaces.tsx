@@ -1,18 +1,18 @@
 import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshFailed, useFreshScreen, type Connection } from '../components/connections';
-import { ResponsiveSheet } from '../components/overlays';
+import type { Connection } from '../components/connections';
+import { RefreshFailed, useFreshScreen } from '../components/freshness';
 import {
-    NameForm,
-    SpaceDetail,
+    NewSpaceSheet,
+    SpaceDetailSheet,
     allPaused,
     indexSpaceGrants,
-    visit,
+    preloadSpaceSheets,
     type SpaceCapability,
     type SpaceGrantRow,
     type SpaceListing,
-} from '../components/spaces';
+} from '../components/space-grants';
 import {
     BackButton,
     ChevronRightIcon,
@@ -99,6 +99,9 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
             <Button
                 key={space.id}
                 onClick={() => show(space.id)}
+                onPointerEnter={preloadSpaceSheets}
+                onPointerDown={preloadSpaceSheets}
+                onFocus={preloadSpaceSheets}
                 data-space={space.id}
                 className={`${groupRowButton} ${insetDivider} flex min-h-12 items-center gap-3 px-4 py-2.5 not-first:before:left-4`}
             >
@@ -135,6 +138,9 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
                                     setNotice(null);
                                     setCreating(true);
                                 }}
+                                onPointerEnter={preloadSpaceSheets}
+                                onPointerDown={preloadSpaceSheets}
+                                onFocus={preloadSpaceSheets}
                                 className={`flex h-11 items-center gap-1.5 rounded-lg px-2 text-[16px] font-medium text-neutral-900 hover:bg-neutral-200/60 dark:text-neutral-100 dark:hover:bg-neutral-800 ${focusRing}`}
                             >
                                 <PlusIcon />
@@ -175,6 +181,9 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
                                 setNotice(null);
                                 setCreating(true);
                             }}
+                            onPointerEnter={preloadSpaceSheets}
+                            onPointerDown={preloadSpaceSheets}
+                            onFocus={preloadSpaceSheets}
                             className={`${primaryButton} mt-4`}
                         >
                             New Space
@@ -196,32 +205,17 @@ function SpacesScreen({ spaces, grants, capabilities, connections, selectedSpace
                         ) : null}
                     </>
                 )}
-                <ResponsiveSheet open={shown !== undefined} onOpenChange={(next) => !next && hide()}>
-                    {shown ? (
-                        <SpaceDetail
-                            key={shown.id}
-                            space={shown}
-                            index={index}
-                            capabilities={capabilities}
-                            connections={connections}
-                            onMissing={handleMissing}
-                            onDeleted={() => setNotice(null)}
-                        />
-                    ) : null}
-                </ResponsiveSheet>
-                <ResponsiveSheet open={creating} onOpenChange={setCreating}>
-                    {creating ? (
-                        <NameForm
-                            title="New Space"
-                            initial=""
-                            hint="Starts closed to all connections."
-                            submitLabel="Create Space"
-                            focus={false}
-                            onSubmit={(name) => visit('post', '/spaces', { name }).then(() => setCreating(false))}
-                            onCancel={() => setCreating(false)}
-                        />
-                    ) : null}
-                </ResponsiveSheet>
+                <SpaceDetailSheet
+                    open={shown !== undefined}
+                    space={shown}
+                    index={index}
+                    capabilities={capabilities}
+                    connections={connections}
+                    onHide={hide}
+                    onMissing={handleMissing}
+                    onDeleted={() => setNotice(null)}
+                />
+                <NewSpaceSheet open={creating} onOpenChange={setCreating} />
             </Page>
         </>
     );

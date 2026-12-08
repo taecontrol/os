@@ -3,6 +3,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
 use crate::agents;
+use crate::events::Changes;
 use crate::inbox::{self, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
 use crate::models::User;
 
@@ -24,18 +25,19 @@ pub async fn index(
 ) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
     let limit = clamped_limit(filter.limit);
-    let entries = inbox::page(user.id, filter.before, limit, now).await?;
     let connections = agents::connections(user.id, now).await?;
+    let entries = inbox::page(user.id, filter.before, limit, now, &connections).await?;
+    let changes = Changes::of(user.id);
 
     Ok(inertia::render(
         "Inbox",
         props! {
             account => user.id,
-            entries => entries,
-            connections => connections,
+            entries => inertia::live(entries, changes.inbox()?),
+            connections => inertia::live(connections, changes.connections()?),
             selectedEntry => Option::<inbox::EntryDetail>::None,
             deepLink => false,
-            checkedAt => now,
+            checkedAt => inertia::live(now, changes.inbox()?).live(changes.connections()?),
         },
     )
     .with_header("cache-control", "private, no-store"))
@@ -47,22 +49,25 @@ pub async fn show(
     Query(filter): Query<InboxFilter>,
 ) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
-    let Some(selected) = inbox::entry(user.id, id, now).await? else {
+    let connections = agents::connections(user.id, now).await?;
+    let Some(selected) = inbox::entry(user.id, id, now, &connections).await? else {
         laravel::abort!(404);
     };
     let limit = clamped_limit(filter.limit);
-    let entries = inbox::page(user.id, filter.before, limit, now).await?;
-    let connections = agents::connections(user.id, now).await?;
+    let owner_id = user.id;
+    let listed = connections.clone();
+    let changes = Changes::of(user.id);
 
     Ok(inertia::render(
         "Inbox",
         props! {
             account => user.id,
-            entries => entries,
-            connections => connections,
+            entries => inertia::lazy(async move || inbox::page(owner_id, filter.before, limit, now, &listed).await)
+                .live(changes.inbox()?),
+            connections => inertia::live(connections, changes.connections()?),
             selectedEntry => Some(selected),
             deepLink => true,
-            checkedAt => now,
+            checkedAt => inertia::live(now, changes.inbox()?).live(changes.connections()?),
         },
     )
     .with_header("cache-control", "private, no-store"))

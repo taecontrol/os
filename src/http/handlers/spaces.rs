@@ -5,6 +5,7 @@ use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
 use crate::agents;
+use crate::events::Changes;
 use crate::grants;
 use crate::http::handlers::space_grants;
 use crate::models::User;
@@ -72,17 +73,24 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, Params(id): Param
 
 async fn screen(user: &User, selected: Option<i64>) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
+    let (listed, grants, capabilities, connections) = tokio::try_join!(
+        spaces::listed(user.id),
+        grants::space_grants(user.id, None),
+        spaces::capabilities(),
+        agents::connections(user.id, now)
+    )?;
+    let changes = Changes::of(user.id);
 
     Ok(inertia::render(
         "Spaces",
         props! {
             account => user.id,
-            spaces => spaces::listed(user.id).await?,
-            grants => grants::space_grants(user.id, None).await?,
-            capabilities => spaces::capabilities().await?,
-            connections => agents::connections(user.id, now).await?,
+            spaces => inertia::live(listed, changes.spaces()?),
+            grants => inertia::live(grants, changes.spaces()?).live(changes.connections()?),
+            capabilities => capabilities,
+            connections => inertia::live(connections, changes.connections()?),
             selectedSpaceId => selected,
-            checkedAt => now,
+            checkedAt => inertia::live(now, changes.spaces()?).live(changes.connections()?),
         },
     )
     .with_header("cache-control", "private, no-store"))

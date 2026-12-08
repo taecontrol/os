@@ -98,6 +98,7 @@ async fn consent(user: &User, authorization: &AuthorizationRequest) -> laravel::
             account => user.id,
             csrfToken => laravel::session::csrf_token()?,
             fields => authorization.fields(),
+            checkedAt => laravel::now().timestamp(),
         },
     ))
 }

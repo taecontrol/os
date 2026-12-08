@@ -1,16 +1,17 @@
 import { Head } from '@inertiajs/react';
+import { useNow } from '../components/clock';
 import {
     ConnectionRow,
     FirstConnection,
     GuideLink,
     ListCard,
-    RefreshFailed,
     useConnectionSheet,
     useFreshConnections,
     useRows,
     type ClientListing,
     type Connection,
 } from '../components/connections';
+import { RefreshFailed } from '../components/freshness';
 import { moveName } from '../components/list-motion';
 import { BackButton, GroupNote, LargeTitle, Page, SectionLabel, card, muted } from '../components/ui';
 
@@ -18,6 +19,7 @@ interface Props {
     account: number;
     connections: Connection[];
     selectedConnectionId: number | null;
+    checkedAt: string;
     mcpUrl: string;
     clients: ClientListing[];
 }
@@ -30,15 +32,17 @@ export default function Connections(props: Props) {
     return <ConnectionsScreen key={props.account} {...props} />;
 }
 
-function ConnectionsScreen({ connections, selectedConnectionId, mcpUrl, clients }: Props) {
+function ConnectionsScreen({ connections, selectedConnectionId, checkedAt, mcpUrl, clients }: Props) {
     const { refreshFailed } = useFreshConnections();
     const { open, holding, sheet } = useConnectionSheet(connections, refreshFailed, selectedConnectionId);
     const rows = useRows(connections, holding);
+    const now = useNow(checkedAt);
     const row = (connection: Connection) => (
         <ConnectionRow
             key={connection.id}
             connection={connection}
             twin={rows.twins.has(connection.id)}
+            now={now}
             onOpen={() => open(connection.id)}
         />
     );

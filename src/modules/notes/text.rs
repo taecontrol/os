@@ -265,53 +265,69 @@ pub fn excerpt(body: &str, terms: &Terms) -> String {
 }
 
 pub fn excerpt_with_passage(body: &str, terms: &Terms, passage_start: Option<usize>) -> String {
-    let plain: Vec<char> = plain_text(body).chars().collect();
-    let (folded, origins) = folded_with_origins(&plain);
-    let first_match = terms
+    if !terms.is_empty() {
+        let plain: Vec<char> = plain_text(body).chars().collect();
+        if let Some(at) = first_match(&plain, terms) {
+            return windowed(&plain, lead_start(&plain, at));
+        }
+    }
+
+    if let Some(char_offset) = passage_start.filter(|offset| *offset > 0)
+        && let Some(shown) = passage(body, char_offset)
+    {
+        return shown;
+    }
+
+    let leading: Vec<char> = plain_text_within(body, EXCERPT_CHARS + 1).chars().collect();
+    windowed(&leading, 0)
+}
+
+fn first_match(plain: &[char], terms: &Terms) -> Option<usize> {
+    let (folded, origins) = folded_with_origins(plain);
+    terms
         .terms
         .iter()
         .filter_map(|term| folded.find(term.folded.as_str()))
         .min()
-        .and_then(|byte| origins.get(byte).copied());
+        .and_then(|byte| origins.get(byte).copied())
+}
 
-    if first_match.is_none()
-        && let Some(char_offset) = passage_start
-        && char_offset > 0
-    {
-        let slice: String = body.chars().skip(char_offset).take(EXCERPT_CHARS * 4).collect();
-        let passage_plain: Vec<char> = plain_text(&slice).chars().collect();
-        if !passage_plain.is_empty() {
-            let end = EXCERPT_CHARS.min(passage_plain.len());
-            let window: String = passage_plain[..end].iter().collect();
-            let window = window.trim();
-            let mut shown = String::from("…");
-            shown.push_str(window);
-            if end < passage_plain.len() || body.chars().count() > char_offset + EXCERPT_CHARS * 4 {
-                shown.push('…');
-            }
-            return shown;
-        }
+fn lead_start(plain: &[char], at: usize) -> usize {
+    if at <= EXCERPT_LEAD_CHARS {
+        return 0;
     }
+    let mut start = at - EXCERPT_LEAD_CHARS;
+    while start < at && !plain[start - 1].is_whitespace() {
+        start += 1;
+    }
+    start
+}
 
-    let start = match first_match {
-        Some(at) if at > EXCERPT_LEAD_CHARS => {
-            let mut start = at - EXCERPT_LEAD_CHARS;
-            while start < at && !plain[start - 1].is_whitespace() {
-                start += 1;
-            }
-            start
-        }
-        _ => 0,
-    };
+fn passage(body: &str, char_offset: usize) -> Option<String> {
+    let slice: String = body.chars().skip(char_offset).take(EXCERPT_CHARS * 4).collect();
+    let passage_plain: Vec<char> = plain_text(&slice).chars().collect();
+    if passage_plain.is_empty() {
+        return None;
+    }
+    let end = EXCERPT_CHARS.min(passage_plain.len());
+    let window: String = passage_plain[..end].iter().collect();
+    let mut shown = String::from("…");
+    shown.push_str(window.trim());
+    if end < passage_plain.len() || body.chars().count() > char_offset + EXCERPT_CHARS * 4 {
+        shown.push('…');
+    }
+    Some(shown)
+}
+
+fn windowed(plain: &[char], start: usize) -> String {
     let end = (start + EXCERPT_CHARS).min(plain.len());
     let window: String = plain[start..end].iter().collect();
-    let window = window.trim();
 
     let mut shown = String::new();
     if start > 0 {
         shown.push('…');
     }
-    shown.push_str(window);
+    shown.push_str(window.trim());
     if end < plain.len() {
         shown.push('…');
     }
@@ -378,30 +394,42 @@ static INLINE_MARK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"!?\[([^\]]*)\]\([^)]*\)|\*\*|__|~~|`|\*").expect("inline mark pattern compiles"));
 
 fn plain_text(body: &str) -> String {
-    let lines: Vec<String> = body
-        .lines()
-        .filter(|line| !FENCE.is_match(line))
-        .map(|line| {
-            let unmarked = BLOCK_MARKER.replace(line, "");
-            INLINE_MARK
-                .replace_all(&unmarked, |captures: &regex::Captures<'_>| {
-                    captures.get(1).map_or(String::new(), |text| text.as_str().to_owned())
-                })
-                .into_owned()
-        })
-        .collect();
-    lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+    plain_text_within(body, usize::MAX)
+}
+
+fn plain_text_within(body: &str, min_chars: usize) -> String {
+    let mut plain = String::new();
+    let mut chars = 0;
+    for line in body.lines().filter(|line| !FENCE.is_match(line)) {
+        let unmarked = BLOCK_MARKER.replace(line, "");
+        let unstyled = INLINE_MARK.replace_all(&unmarked, "$1");
+        for word in unstyled.split_whitespace() {
+            if chars >= min_chars {
+                return plain;
+            }
+            if !plain.is_empty() {
+                plain.push(' ');
+                chars += 1;
+            }
+            plain.push_str(word);
+            chars += word.chars().count();
+        }
+    }
+    plain
 }
 
 fn folded_with_origins(chars: &[char]) -> (String, Vec<usize>) {
-    let mut folded = String::new();
-    let mut origins = Vec::new();
+    let mut folded = String::with_capacity(chars.len());
+    let mut origins = Vec::with_capacity(chars.len());
+    let mut encoded = [0_u8; 4];
     for (index, ch) in chars.iter().enumerate() {
-        let piece = fold(&ch.to_string());
-        for _ in 0..piece.len() {
-            origins.push(index);
-        }
-        folded.push_str(&piece);
+        folded.extend(
+            ch.encode_utf8(&mut encoded)
+                .nfkd()
+                .filter(|piece| !is_combining_mark(*piece))
+                .flat_map(char::to_lowercase),
+        );
+        origins.resize(folded.len(), index);
     }
     (folded, origins)
 }

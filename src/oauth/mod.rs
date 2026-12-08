@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::agents::{self, Approval, Issued};
 use crate::clients::{Callback, Client};
+use crate::events::{self, ConnectionsUpdated};
 use crate::models::AuthorizationCode;
 use params::Params;
 
@@ -262,6 +263,10 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
         refuse_replay(&found).await
     })
     .await;
+
+    if matches!(redeemed, Ok(Ok(_))) {
+        events::publish(ConnectionsUpdated { user_id: found.user_id }).await;
+    }
 
     match redeemed {
         Err(error) if db::is_foreign_key_violation(&error) => Ok(Err(TokenError::InvalidGrant)),

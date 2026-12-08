@@ -1,7 +1,8 @@
 import { Head, usePage } from '@inertiajs/react';
 import { Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger } from '@ui-sdk/react/accordion';
 import type { ClientKey } from '../components/clients';
-import { Address, RefreshFailed, useFreshScreen, type ClientListing } from '../components/connections';
+import { Address, type ClientListing } from '../components/connections';
+import { RefreshFailed, useFreshScreen } from '../components/freshness';
 import {
     BackButton,
     ChevronDownIcon,

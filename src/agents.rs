@@ -5,8 +5,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::clients::Client;
+use crate::events::{self, ConnectionsUpdated};
 use crate::gate;
 use crate::grants;
+use crate::inbox::EntryConnection;
 use crate::models::{AgentToken, Connection, Liveness};
 
 const TOKEN_PREFIX: &str = "os_at_";
@@ -37,7 +39,7 @@ pub struct Issued {
     pub expires_at: Timestamp,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionRow {
     id: i64,
@@ -62,6 +64,19 @@ impl ConnectionRow {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+}
+
+impl From<&ConnectionRow> for EntryConnection {
+    fn from(row: &ConnectionRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.name.clone(),
+            client: row.client,
+            client_key: row.client_key,
+            liveness: row.liveness,
+            notifications_allowed: row.notifications_allowed,
+        }
     }
 }
 
@@ -174,10 +189,13 @@ pub async fn revoke(owner_id: i64, connection_id: i64) -> laravel::Result<bool> 
     let now = laravel::now().timestamp();
     let owned = Connection::query().filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id));
 
-    update!(owned.clone().filter(Connection::revoked_at.is_null() & Connection::expires_at.gt(now)) {
+    let revoked = update!(owned.clone().filter(Connection::revoked_at.is_null() & Connection::expires_at.gt(now)) {
         revoked_at: now,
     })
     .await?;
+    if revoked > 0 {
+        events::publish(ConnectionsUpdated { user_id: owner_id }).await;
+    }
 
     owned.use_write_connection().exists().await
 }
@@ -207,14 +225,15 @@ pub async fn active_names(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<
 }
 
 pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<ConnectionRow>> {
-    let connections = Connection::query()
-        .use_write_connection()
-        .filter(Connection::user_id.eq(owner_id))
-        .order_by(Connection::created_at.desc())
-        .order_by(Connection::id.desc())
-        .get()
-        .await?;
-    let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
+    let (connections, allowed) = tokio::try_join!(
+        Connection::query()
+            .use_write_connection()
+            .filter(Connection::user_id.eq(owner_id))
+            .order_by(Connection::created_at.desc())
+            .order_by(Connection::id.desc())
+            .get(),
+        grants::notifications_allowed_by_connection(owner_id)
+    )?;
 
     Ok(connections
         .into_iter()
@@ -236,15 +255,16 @@ pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<C
 }
 
 pub async fn connection(owner_id: i64, connection_id: i64, now: Timestamp) -> laravel::Result<Option<ConnectionRow>> {
-    let Some(connection) = Connection::query()
-        .use_write_connection()
-        .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
-        .first()
-        .await?
-    else {
+    let (connection, allowed) = tokio::try_join!(
+        Connection::query()
+            .use_write_connection()
+            .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
+            .first(),
+        grants::notifications_allowed_by_connection(owner_id)
+    )?;
+    let Some(connection) = connection else {
         return Ok(None);
     };
-    let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
     let notifications_allowed = allowed.get(&connection.id).copied().unwrap_or(false);
 
     Ok(Some(ConnectionRow {

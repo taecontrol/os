@@ -1,17 +1,22 @@
 import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
-import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '@ui-sdk/react/dialog';
-import { useState } from 'react';
-import { RefreshFailed, useConnectionSheet, useFreshScreen, type Connection } from '../components/connections';
+import { Suspense, useEffect, useMemo, useState } from 'react';
+import { useNow, type Now } from '../components/clock';
+import { useConnectionSheet, type Connection } from '../components/connections';
+import { deferredSheet, lazyComponent } from '../components/deferred-sheet';
+import { RefreshFailed, useFreshScreen } from '../components/freshness';
+import { whenIdleAfterSettling } from '../components/idle';
 import {
-    EntryDetailContent,
     InboxRow,
     dayHeading,
+    loadEntryDetail,
+    preloadEntryDetail,
     type InboxEntryDetail,
     type InboxEntrySummary,
     type InboxPageData,
 } from '../components/inbox';
 import { useMedia } from '../components/list-motion';
+import { prefetchCache } from '../components/prefetch';
 import {
     BackButton,
     LargeTitle,
@@ -20,7 +25,6 @@ import {
     card,
     focusRing,
     muted,
-    quietButton,
     secondaryButton,
 } from '../components/ui';
 
@@ -84,7 +88,7 @@ function CloseIcon() {
     );
 }
 
-function groupByDay(entries: InboxEntrySummary[], now: Date) {
+function groupByDay(entries: InboxEntrySummary[], now: Now) {
     const groups: { label: string; items: InboxEntrySummary[] }[] = [];
     for (const entry of entries) {
         const label = dayHeading(entry.startedAt, now);
@@ -98,15 +102,78 @@ function groupByDay(entries: InboxEntrySummary[], now: Date) {
     return groups;
 }
 
+const EntryDetailContent = lazyComponent(loadEntryDetail, (module) => module.EntryDetailContent);
+
+const EntrySheet = deferredSheet(loadEntryDetail, (module) => module.EntrySheet);
+
 export default function Inbox(props: Props) {
     return <InboxScreen key={props.account} {...props} />;
 }
 
 const pageStep = 40;
 const maxWindow = 1000;
+const entryProps = ['selectedEntry', 'deepLink', 'checkedAt'];
+const sheetSettleMs = 350;
 
 function currentQuery() {
     return typeof window === 'undefined' ? '' : window.location.search;
+}
+
+function entryHref(id: number) {
+    return `/inbox/${id}${currentQuery()}`;
+}
+
+function prefetchEntry(id: number) {
+    preloadEntryDetail();
+    router.prefetch(entryHref(id), { method: 'get', only: entryProps }, prefetchCache);
+}
+
+function previewOf(summary: InboxEntrySummary): InboxEntryDetail {
+    return {
+        ...summary,
+        notification: summary.notification ? { message: summary.notification.message, details: null } : null,
+    };
+}
+
+interface Opening {
+    entry: InboxEntryDetail;
+    loadingDetails: boolean;
+}
+
+const sidePanel =
+    'sticky top-7 rounded-[16px] bg-neutral-50 ring-1 ring-black/[0.07] dark:bg-neutral-900 dark:ring-white/[0.07]';
+
+function EntryStepper({
+    newer,
+    older,
+    size,
+    onOpen,
+}: {
+    newer: InboxEntrySummary | undefined;
+    older: InboxEntrySummary | undefined;
+    size: string;
+    onOpen: (id: number) => void;
+}) {
+    return (
+        <>
+            <Button
+                onClick={() => newer && onOpen(newer.id)}
+                disabled={!newer}
+                aria-label="Newer entry"
+                className={`grid ${size} place-items-center rounded-lg text-neutral-700 hover:bg-neutral-200/70 disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 ${focusRing}`}
+            >
+                <ChevronUpIcon />
+            </Button>
+            <Button
+                onClick={() => older && onOpen(older.id)}
+                disabled={!older}
+                aria-label="Older entry"
+                className={`grid ${size} place-items-center rounded-lg text-neutral-700 hover:bg-neutral-200/70 disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 ${focusRing}`}
+            >
+                <ChevronDownSmallIcon />
+            </Button>
+        </>
+    );
 }
 
 function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) {
@@ -116,25 +183,56 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
     const wide = useMedia('(min-width: 1024px)');
     const { open: openConnection, sheet: connectionSheet } = useConnectionSheet(connections, refreshFailed);
 
-    const list = entries.data;
-    const now = new Date(checkedAt);
-    const groups = groupByDay(list, now);
+    const [opening, setOpening] = useState<Opening | null>(null);
+    if (opening && selectedEntry?.id === opening.entry.id) setOpening(null);
+    const shownEntry = opening?.entry ?? selectedEntry;
 
-    const selectedIndex = selectedEntry ? list.findIndex((item) => item.id === selectedEntry.id) : -1;
+    useEffect(() => preloadEntryDetail(), []);
+
+    const list = entries.data;
+    const now = useNow(checkedAt);
+    const groups = useMemo(() => groupByDay(list, now), [list, now]);
+
+    const selectedIndex = shownEntry ? list.findIndex((item) => item.id === shownEntry.id) : -1;
     const prevEntry = selectedIndex > 0 ? list[selectedIndex - 1] : undefined;
     const nextEntry = selectedIndex >= 0 && selectedIndex + 1 < list.length ? list[selectedIndex + 1] : undefined;
 
+    const prevId = prevEntry?.id;
+    const nextId = nextEntry?.id;
+    useEffect(() => {
+        if (prevId === undefined && nextId === undefined) return;
+        return whenIdleAfterSettling(() => {
+            if (prevId !== undefined) prefetchEntry(prevId);
+            if (nextId !== undefined) prefetchEntry(nextId);
+        }, sheetSettleMs);
+    }, [prevId, nextId]);
+
     function openEntry(id: number) {
-        router.visit(`/inbox/${id}${currentQuery()}`, {
+        preloadEntryDetail();
+        const summary = list.find((item) => item.id === id);
+        setOpening(
+            summary && selectedEntry?.id !== id
+                ? { entry: previewOf(summary), loadingDetails: Boolean(summary.notification?.hasDetails) }
+                : null,
+        );
+        router.visit(entryHref(id), {
+            only: entryProps,
             preserveScroll: true,
             preserveState: true,
+            onFinish: () => {
+                setOpening((current) => (current?.entry.id === id ? null : current));
+            },
         });
     }
 
     function closeEntry() {
-        router.visit(`/inbox${currentQuery()}`, {
-            preserveScroll: true,
+        if (opening) router.cancelAll({ async: false, prefetch: false });
+        setOpening(null);
+        router.replace({
+            url: `/inbox${currentQuery()}`,
+            props: (current) => ({ ...current, selectedEntry: null, deepLink: false }),
             preserveState: true,
+            preserveScroll: true,
         });
     }
 
@@ -176,16 +274,16 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
 
     return (
         <>
-            <Head title={selectedEntry ? `Entry ${selectedEntry.id} · Inbox` : 'Inbox'} />
+            <Head title={shownEntry ? `Entry ${shownEntry.id} · Inbox` : 'Inbox'} />
             <main
                 data-screen="inbox"
                 className="px-[calc(var(--safe-left)+16px)] pt-[calc(var(--safe-top)+12px)] pb-[calc(var(--safe-bottom)+32px)] [view-transition-name:screen] roomy:pt-[max(5vh,28px)]"
             >
                 <div
-                    className={`mx-auto w-full ${
-                        wide && selectedEntry
-                            ? 'grid max-w-[1040px] grid-cols-[minmax(0,440px)_minmax(0,560px)] items-start justify-center gap-8'
-                            : 'max-w-[420px] roomy:max-w-[480px]'
+                    className={`mx-auto w-full max-w-[420px] ${
+                        list.length > 0
+                            ? 'roomy:max-lg:max-w-[480px] lg:grid lg:max-w-[1040px] lg:grid-cols-[minmax(0,440px)_minmax(0,560px)] lg:items-start lg:justify-center lg:gap-8'
+                            : 'roomy:max-w-[480px]'
                     }`}
                 >
                     <div className="min-w-0">
@@ -218,9 +316,10 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                                                 <InboxRow
                                                     key={entry.id}
                                                     entry={entry}
-                                                    selected={selectedEntry?.id === entry.id}
+                                                    selected={shownEntry?.id === entry.id}
                                                     now={now}
                                                     onSelect={() => openEntry(entry.id)}
+                                                    onIntent={() => prefetchEntry(entry.id)}
                                                 />
                                             ))}
                                         </div>
@@ -244,31 +343,19 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                         )}
                     </div>
 
-                    {wide && selectedEntry ? (
+                    {wide && shownEntry ? (
                         <aside
                             aria-label="Inbox entry details"
-                            className="sticky top-7 max-h-[calc(100dvh-56px)] overflow-y-auto rounded-[16px] bg-neutral-50 ring-1 ring-black/[0.07] dark:bg-neutral-900 dark:ring-white/[0.07]"
+                            className={`${sidePanel} max-h-[calc(100dvh-56px)] overflow-y-auto overscroll-contain`}
                         >
                             <div className="flex items-center gap-1 px-4 pt-3 pb-1">
                                 {selectedIndex >= 0 ? (
-                                    <>
-                                        <Button
-                                            onClick={() => prevEntry && openEntry(prevEntry.id)}
-                                            disabled={!prevEntry}
-                                            aria-label="Newer entry"
-                                            className={`grid size-9 place-items-center rounded-lg text-neutral-700 hover:bg-neutral-200/70 disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 ${focusRing}`}
-                                        >
-                                            <ChevronUpIcon />
-                                        </Button>
-                                        <Button
-                                            onClick={() => nextEntry && openEntry(nextEntry.id)}
-                                            disabled={!nextEntry}
-                                            aria-label="Older entry"
-                                            className={`grid size-9 place-items-center rounded-lg text-neutral-700 hover:bg-neutral-200/70 disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 ${focusRing}`}
-                                        >
-                                            <ChevronDownSmallIcon />
-                                        </Button>
-                                    </>
+                                    <EntryStepper
+                                        newer={prevEntry}
+                                        older={nextEntry}
+                                        size="size-9"
+                                        onOpen={openEntry}
+                                    />
                                 ) : null}
                                 <span className="flex-1" />
                                 <Button
@@ -280,72 +367,41 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                                 </Button>
                             </div>
                             <div className="px-6 pt-1 pb-6">
-                                <EntryDetailContent
-                                    entry={selectedEntry}
-                                    now={now}
-                                    onOpenConnection={(id) => openConnection(id)}
-                                />
+                                <Suspense fallback={null}>
+                                    <EntryDetailContent
+                                        entry={shownEntry}
+                                        loadingDetails={opening?.loadingDetails ?? false}
+                                        now={now}
+                                        onOpenConnection={(id) => openConnection(id)}
+                                    />
+                                </Suspense>
                             </div>
                         </aside>
+                    ) : list.length > 0 ? (
+                        <div className={`${sidePanel} hidden px-6 py-12 text-center lg:block`}>
+                            <p className="text-[16px] font-semibold">Select an entry</p>
+                            <p className={`mx-auto mt-1 max-w-[320px] text-[14px] leading-[19px] text-pretty ${muted}`}>
+                                Choose an activity from the list to inspect its details, permissions, and claims.
+                            </p>
+                        </div>
                     ) : null}
                 </div>
 
                 {!wide ? (
-                    <Dialog
-                        open={selectedEntry !== null}
-                        presentation="sheet"
-                        onOpenChange={(open) => {
-                            if (!open) closeEntry();
-                        }}
-                    >
-                        <DialogBackdrop className="fixed inset-0 bg-black/30" />
-                        <DialogContent
-                            initialFocus="content"
-                            className="flex max-h-[calc(100dvh-24px)] w-full flex-col rounded-t-[16px] bg-neutral-50 pt-2 outline-none dark:bg-neutral-900"
-                        >
-                            <div
-                                aria-hidden="true"
-                                className="mx-auto mb-2 h-1 w-9 shrink-0 rounded-full bg-neutral-300 dark:bg-neutral-700"
-                            />
-                            <DialogTitle className="sr-only">
-                                {selectedEntry ? `Entry ${selectedEntry.id}` : 'Inbox entry'}
-                            </DialogTitle>
-                            <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
-                                {selectedEntry ? (
-                                    <EntryDetailContent
-                                        entry={selectedEntry}
-                                        now={now}
-                                        refreshFailed={refreshFailed}
-                                        onOpenConnection={(id) => openConnection(id)}
-                                    />
-                                ) : null}
-                            </div>
-                            <div className="flex items-center gap-1 border-t border-neutral-200 bg-neutral-50 px-3 pt-2 pb-[calc(var(--safe-bottom)+10px)] dark:border-neutral-800 dark:bg-neutral-900">
-                                {selectedIndex >= 0 ? (
-                                    <>
-                                        <Button
-                                            onClick={() => prevEntry && openEntry(prevEntry.id)}
-                                            disabled={!prevEntry}
-                                            aria-label="Newer entry"
-                                            className={`grid size-11 place-items-center rounded-lg text-neutral-700 hover:bg-neutral-200/70 disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 ${focusRing}`}
-                                        >
-                                            <ChevronUpIcon />
-                                        </Button>
-                                        <Button
-                                            onClick={() => nextEntry && openEntry(nextEntry.id)}
-                                            disabled={!nextEntry}
-                                            aria-label="Older entry"
-                                            className={`grid size-11 place-items-center rounded-lg text-neutral-700 hover:bg-neutral-200/70 disabled:opacity-35 dark:text-neutral-200 dark:hover:bg-neutral-800 ${focusRing}`}
-                                        >
-                                            <ChevronDownSmallIcon />
-                                        </Button>
-                                    </>
-                                ) : null}
-                                <span className="flex-1" />
-                                <DialogClose className={`${quietButton} !w-auto px-4`}>Done</DialogClose>
-                            </div>
-                        </DialogContent>
-                    </Dialog>
+                    <EntrySheet
+                        open={shownEntry !== null}
+                        entry={shownEntry}
+                        loadingDetails={opening?.loadingDetails ?? false}
+                        now={now}
+                        refreshFailed={refreshFailed}
+                        stepper={
+                            selectedIndex >= 0 ? (
+                                <EntryStepper newer={prevEntry} older={nextEntry} size="size-11" onOpen={openEntry} />
+                            ) : null
+                        }
+                        onOpenConnection={(id) => openConnection(id)}
+                        onClose={closeEntry}
+                    />
                 ) : null}
 
                 {connectionSheet}

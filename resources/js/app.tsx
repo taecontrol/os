@@ -1,10 +1,18 @@
 import '../css/app.css';
 import { createInertiaApp, router } from '@inertiajs/react';
 
+const live =
+    !import.meta.env.SSR && import.meta.env.VITE_REVERB_APP_KEY
+        ? await import('./live').then(({ connectLive }) => connectLive())
+        : undefined;
+
 void createInertiaApp({
     serverHead: true,
+    live,
     progress: {
-        color: '#F53003',
+        color: '#525252',
+        delay: 300,
+        showSpinner: false,
     },
 });
 

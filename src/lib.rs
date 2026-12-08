@@ -5,6 +5,7 @@ pub mod capabilities;
 pub mod clients;
 pub mod config;
 pub mod console;
+pub mod events;
 pub mod gate;
 pub mod grants;
 pub mod http;

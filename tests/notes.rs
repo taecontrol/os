@@ -1428,7 +1428,7 @@ async fn notes_reads_go_to_the_primary_database(app: Application) -> laravel::Re
             .await
             .assert_inertia()
             .equals("note.title", "Fresher");
-        let summary = serde_json::to_value(notes::pages::home(&owner).await?)?;
+        let summary = serde_json::to_value(notes::pages::home(&owner, &app::modules::on_keys().await?).await?)?;
         assert_eq!(summary, json!({ "count": 1, "paused": false }));
 
         let within = store::Within::owner(&owner);

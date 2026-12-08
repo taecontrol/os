@@ -4,19 +4,21 @@ use laravel::prelude::*;
 
 use crate::agents;
 use crate::clients::Client;
+use crate::events::Changes;
 use crate::models::User;
 use crate::oauth;
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
+    let changes = Changes::of(user.id);
 
     Ok(inertia::render(
         "Connections",
         props! {
             account => user.id,
-            connections => agents::connections(user.id, now).await?,
+            connections => inertia::live(agents::connections(user.id, now).await?, changes.connections()?),
             selectedConnectionId => Option::<i64>::None,
-            checkedAt => now,
+            checkedAt => inertia::live(now, changes.connections()?),
             mcpUrl => oauth::resource(),
             clients => Client::catalog(),
         },
@@ -29,14 +31,15 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
     if !agents::exists(user.id, id).await? {
         laravel::abort!(404);
     }
+    let changes = Changes::of(user.id);
 
     Ok(inertia::render(
         "Connections",
         props! {
             account => user.id,
-            connections => agents::connections(user.id, now).await?,
+            connections => inertia::live(agents::connections(user.id, now).await?, changes.connections()?),
             selectedConnectionId => Some(id),
-            checkedAt => now,
+            checkedAt => inertia::live(now, changes.connections()?),
             mcpUrl => oauth::resource(),
             clients => Client::catalog(),
         },

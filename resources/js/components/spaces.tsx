@@ -5,10 +5,20 @@ import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/f
 import { Input } from '@ui-sdk/react/input';
 import { Switch } from '@ui-sdk/react/switch';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { ClientKey } from './clients';
 import { xsrfToken } from './csrf';
-import type { InboxEntrySummary } from './inbox';
-import { ConfirmAlert } from './overlays';
+import { ConfirmAlert, ResponsiveSheet } from './overlays';
+import {
+    allPaused,
+    fetchSpaceAccess,
+    hasEnded,
+    indexSpaceGrants,
+    takeConnectionAccess,
+    type Holder,
+    type SpaceAccess,
+    type SpaceCapability,
+    type SpaceGrantIndex,
+    type SpaceListing,
+} from './space-grants';
 import {
     ChevronLeftIcon,
     ChevronRightIcon,
@@ -25,48 +35,7 @@ import {
     muted,
     primaryButton,
     quietButton,
-    type Status,
 } from './ui';
-
-export interface SpaceListing {
-    id: number;
-    name: string;
-}
-
-export interface SpaceGrantRow {
-    connectionId: number;
-    spaceId: number;
-    capability: string;
-    mode: 'allow' | 'ask' | 'deny';
-}
-
-export interface SpaceCapability {
-    key: string;
-    title: string;
-    on: boolean;
-}
-
-export interface SpaceAccess {
-    connectionId: number;
-    spaces: SpaceListing[];
-    grants: SpaceGrantRow[];
-    capabilities: SpaceCapability[];
-    recent: InboxEntrySummary[];
-}
-
-export interface Holder {
-    id: number;
-    name: string;
-    client: string;
-    clientKey: ClientKey;
-    liveness: Status;
-}
-
-export interface SpacesSummary {
-    total: number;
-    open: number;
-    paused: boolean;
-}
 
 const nameLimit = 64;
 const counterFrom = 48;
@@ -83,80 +52,11 @@ function isMissingSpaceError(error: unknown) {
     return error instanceof MissingSpaceError;
 }
 
-function hasEnded(liveness: Status) {
-    return liveness === 'revoked' || liveness === 'ended';
-}
-
-function reaching(grant: SpaceGrantRow) {
-    return grant.mode === 'allow' || grant.mode === 'ask';
-}
-
-export interface SpaceGrantIndex {
-    keys: (connectionId: number, spaceId: number) => string[];
-    holders: (spaceId: number) => Holder[];
-    isOpen: (spaceId: number) => boolean;
-}
-
-export function indexSpaceGrants(
-    grants: SpaceGrantRow[],
-    connections: Holder[],
-    capabilities: SpaceCapability[],
-): SpaceGrantIndex {
-    const byPair = new Map<string, string[]>();
-    const spacesByConnection = new Map<number, Set<number>>();
-    const openSpaces = new Set<number>();
-    const on = new Set(capabilities.filter((capability) => capability.on).map((capability) => capability.key));
-    const activeIds = new Set(
-        connections.filter((connection) => connection.liveness === 'active').map((connection) => connection.id),
-    );
-
-    for (const grant of grants) {
-        if (!reaching(grant)) continue;
-        const pairKey = `${grant.connectionId}:${grant.spaceId}`;
-        const list = byPair.get(pairKey);
-        if (list) list.push(grant.capability);
-        else byPair.set(pairKey, [grant.capability]);
-
-        let connectionSpaces = spacesByConnection.get(grant.connectionId);
-        if (!connectionSpaces) {
-            connectionSpaces = new Set();
-            spacesByConnection.set(grant.connectionId, connectionSpaces);
-        }
-        connectionSpaces.add(grant.spaceId);
-
-        if (activeIds.has(grant.connectionId) && on.has(grant.capability)) {
-            openSpaces.add(grant.spaceId);
-        }
-    }
-
-    const holdersBySpace = new Map<number, Holder[]>();
-    for (const connection of connections) {
-        if (hasEnded(connection.liveness)) continue;
-        const spaceIds = spacesByConnection.get(connection.id);
-        if (!spaceIds) continue;
-        for (const spaceId of spaceIds) {
-            const list = holdersBySpace.get(spaceId);
-            if (list) list.push(connection);
-            else holdersBySpace.set(spaceId, [connection]);
-        }
-    }
-
-    return {
-        keys: (connectionId, spaceId) => byPair.get(`${connectionId}:${spaceId}`) ?? [],
-        holders: (spaceId) => holdersBySpace.get(spaceId) ?? [],
-        isOpen: (spaceId) => openSpaces.has(spaceId),
-    };
-}
-
 function accessLabel(keys: string[], capabilities: SpaceCapability[]) {
     const held = capabilities.filter((capability) => keys.includes(capability.key));
     if (capabilities.length > 1 && held.length === capabilities.length) return 'Full access';
     if (held.length === 1) return held[0].title;
     return `${held.length} of ${capabilities.length}`;
-}
-
-export function allPaused(capabilities: SpaceCapability[]) {
-    return capabilities.length > 0 && capabilities.every((capability) => !capability.on);
 }
 
 type JsonOutcome<T = unknown> =
@@ -246,7 +146,7 @@ function reloadPageProps(only?: string[]) {
     });
 }
 
-export function visit(
+function visit(
     method: 'post' | 'put' | 'delete',
     url: string,
     data: Record<string, string> = {},
@@ -416,7 +316,6 @@ export function ToggleRow({
                 <span className="block text-[16px] leading-[21px] font-medium">{title}</span>
                 {note ? <span className={`block text-[13px] leading-[18px] ${muted}`}>{note}</span> : null}
             </span>
-            {busy ? <Spinner /> : null}
             <Switch
                 checked={checked}
                 disabled={disabled}
@@ -427,7 +326,14 @@ export function ToggleRow({
                 aria-label={label}
                 className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md aria-disabled:cursor-wait disabled:cursor-not-allowed disabled:opacity-50 ${focusRing}`}
             >
-                <SwitchTrack />
+                <span className="col-start-1 row-start-1">
+                    <SwitchTrack />
+                </span>
+                {busy ? (
+                    <span className="col-start-1 row-start-1 grid -translate-x-[9px] text-neutral-500 transition-transform duration-200 group-aria-checked:translate-x-[9px] dark:text-neutral-400">
+                        <Spinner />
+                    </span>
+                ) : null}
             </Switch>
         </div>
     );
@@ -667,7 +573,7 @@ function PairEditor({
     );
 }
 
-export function NameForm({
+function NameForm({
     title,
     initial,
     hint,
@@ -782,7 +688,7 @@ function DeleteSpaceAlert({
 
 type SpaceStep = { kind: 'detail' } | { kind: 'rename' } | { kind: 'pick' } | { kind: 'pair'; connectionId: number };
 
-export function SpaceDetail({
+function SpaceDetail({
     space,
     index,
     capabilities,
@@ -977,16 +883,6 @@ export function SpaceDetail({
     );
 }
 
-async function fetchAccess(connectionId: number): Promise<SpaceAccess> {
-    const response = await fetch(`/connections/${connectionId}/spaces`, {
-        headers: { Accept: 'application/json' },
-        credentials: 'same-origin',
-        cache: 'no-store',
-    });
-    if (!response.ok) throw new Error('Couldn’t load Space access.');
-    return (await response.json()) as SpaceAccess;
-}
-
 type ConnectionStep = { kind: 'pick' } | { kind: 'create' } | { kind: 'pair'; spaceId: number };
 
 export function useConnectionSpaces(connection: Holder, refreshKey?: string) {
@@ -999,7 +895,7 @@ export function useConnectionSpaces(connection: Holder, refreshKey?: string) {
 
     async function load(): Promise<boolean> {
         try {
-            const read = await fetchAccess(id);
+            const read = await fetchSpaceAccess(id);
             setAccess(read);
             setFailed(false);
             return true;
@@ -1011,7 +907,7 @@ export function useConnectionSpaces(connection: Holder, refreshKey?: string) {
 
     useEffect(() => {
         let current = true;
-        fetchAccess(id).then(
+        takeConnectionAccess(id).then(
             (read) => {
                 if (!current) return;
                 setAccess(read);
@@ -1196,6 +1092,7 @@ function ConnectionSpaceSection({
             </>
         );
     }
+    if (!access && !failed) return <SpaceAccessSkeleton />;
     if (!access || !index || access.capabilities.length === 0) return null;
     const ended = hasEnded(connection.liveness);
     const reached = access.spaces.filter((space) => index.keys(connection.id, space.id).length > 0);
@@ -1249,5 +1146,78 @@ function ConnectionSpaceSection({
                 </>
             )}
         </div>
+    );
+}
+
+function SpaceAccessSkeleton() {
+    const bar = 'inline-block animate-pulse rounded-full bg-neutral-200 align-middle dark:bg-neutral-800';
+    return (
+        <div aria-hidden="true">
+            <div className="mt-5 mb-1.5 px-1">
+                <p className="text-[12px]">
+                    <span className={`${bar} h-2 w-24`} />
+                </p>
+            </div>
+            <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
+                <div className="flex min-h-12 items-center px-4 py-2">
+                    <span className={`${bar} h-3 w-36`} />
+                </div>
+            </div>
+        </div>
+    );
+}
+
+export function NewSpaceSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+    return (
+        <ResponsiveSheet open={open} onOpenChange={onOpenChange}>
+            <NameForm
+                title="New Space"
+                initial=""
+                hint="Starts closed to all connections."
+                submitLabel="Create Space"
+                focus={false}
+                onSubmit={(name) => visit('post', '/spaces', { name }).then(() => onOpenChange(false))}
+                onCancel={() => onOpenChange(false)}
+            />
+        </ResponsiveSheet>
+    );
+}
+
+export function SpaceDetailSheet({
+    open,
+    space,
+    index,
+    capabilities,
+    connections,
+    onHide,
+    onMissing,
+    onDeleted,
+}: {
+    open: boolean;
+    space: SpaceListing | undefined;
+    index: SpaceGrantIndex;
+    capabilities: SpaceCapability[];
+    connections: Holder[];
+    onHide: () => void;
+    onMissing: () => void;
+    onDeleted: () => void;
+}) {
+    const [held, setHeld] = useState(space);
+    if (space && space !== held) setHeld(space);
+    const shown = space ?? held;
+    return (
+        <ResponsiveSheet open={open} onOpenChange={(next) => !next && onHide()} onClosed={() => setHeld(undefined)}>
+            {shown ? (
+                <SpaceDetail
+                    key={shown.id}
+                    space={shown}
+                    index={index}
+                    capabilities={capabilities}
+                    connections={connections}
+                    onMissing={onMissing}
+                    onDeleted={onDeleted}
+                />
+            ) : null}
+        </ResponsiveSheet>
     );
 }

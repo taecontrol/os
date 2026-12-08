@@ -41,7 +41,13 @@ export function ResponsiveSheet({
                         className="mx-auto h-1 w-9 rounded-full bg-neutral-300 dark:bg-neutral-700"
                     />
                 )}
-                <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">{children}</div>
+                <div
+                    inert={!open}
+                    aria-hidden={!open || undefined}
+                    className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 md:px-6"
+                >
+                    {children}
+                </div>
             </DialogContent>
         </Dialog>
     );
