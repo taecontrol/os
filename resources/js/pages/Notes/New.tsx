@@ -33,6 +33,7 @@ import {
     muted,
     primaryButton,
 } from '../../components/ui';
+import { sessionRefused } from '../../components/csrf';
 
 interface Props {
     account: number;
@@ -116,8 +117,8 @@ function NewNoteForm({ space, spaces, tags }: { space: number; spaces: NoteSpace
         }));
         form.post('/notes', {
             onSuccess: () => router.flushAll(),
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 setProblem(response.status === 409 ? 'paused' : 'failed');
                 return false;
             },

@@ -813,7 +813,7 @@ pub async fn delete(place: &InSpace, id: NoteId, expected_version: i64) -> larav
             .filter(col("version").eq(expected_version))
             .delete()
             .await?;
-        if deleted != 1 {
+        if deleted == 0 {
             return Ok((Written::VersionConflict, Vec::new()));
         }
 

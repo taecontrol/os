@@ -18,19 +18,22 @@ async fn the_forms_refuse_cross_site_requests(app: Application) -> laravel::Resu
         .header("sec-fetch-site", "cross-site")
         .form([("email", "ana@example.com"), ("password", PASSWORD)])
         .await
-        .assert_status(419);
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch");
 
     app.post("/logout")
         .header("sec-fetch-site", "cross-site")
         .with_cookies_from(&signed_in)
         .await
-        .assert_status(419);
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch");
     let home = account(app.get("/").with_cookies_from(&signed_in)).await;
     assert_eq!(home.as_deref(), Some("ana@example.com"));
 
     choose(app.post(&link).header("sec-fetch-site", "cross-site"), NEW_PASSWORD)
         .await
-        .assert_status(419);
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch");
     sign_in(&app, "ana@example.com", PASSWORD).await.assert_authenticated();
     app.get(&link).await.assert_inertia().component("auth/ChoosePassword");
 
@@ -38,7 +41,9 @@ async fn the_forms_refuse_cross_site_requests(app: Application) -> laravel::Resu
     let (action, form) = approval(&consent.with_cookies_from(&signed_in).await);
     let forged = app.post(&action).header("sec-fetch-site", "cross-site");
     let forged = forged.with_cookies_from(&signed_in).form(form).await;
-    assert!(forged.status() == 419, "a cross-site consent post is refused");
+    forged
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch");
     app.assert_database_empty("authorization_codes").await;
 
     let live = connection(&ana, Client::Codex, 7).await?;
@@ -46,7 +51,8 @@ async fn the_forms_refuse_cross_site_requests(app: Application) -> laravel::Resu
         .header("sec-fetch-site", "cross-site")
         .with_cookies_from(&signed_in)
         .await
-        .assert_status(419);
+        .assert_status(403)
+        .assert_header("x-csrf-error", "token-mismatch");
     assert_eq!(mcp(&app, &live.token).await, StatusCode::OK);
 
     Ok(())
@@ -247,7 +253,10 @@ async fn the_phone_routes_answer_only_the_browser_of_a_signed_in_user(app: Appli
         let forged = request
             .header("sec-fetch-site", "cross-site")
             .with_cookies_from(&signed_in);
-        forged.await.assert_status(419);
+        forged
+            .await
+            .assert_status(403)
+            .assert_header("x-csrf-error", "token-mismatch");
     }
     check()
         .with_cookies_from(&signed_in)

@@ -31,6 +31,7 @@ import {
     quietButton,
     type Status,
 } from './ui';
+import { sessionRefused } from './csrf';
 
 function explanationFor(entry: InboxEntryDetail): { title: string; body: string } | null {
     const isNotification = entry.capability === notificationCapability;
@@ -259,8 +260,8 @@ export function NotificationPermissionControl({
             onCancel: () => {
                 setSave({ kind: 'idle' });
             },
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 setSave({ kind: 'unconfirmed' });
                 return false;
             },
@@ -293,8 +294,8 @@ export function NotificationPermissionControl({
                     target: nextAllowed,
                 });
             },
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 confirmFromServer(nextAllowed);
                 return false;
             },

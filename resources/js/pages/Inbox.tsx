@@ -27,6 +27,7 @@ import {
     muted,
     secondaryButton,
 } from '../components/ui';
+import { sessionRefused } from '../components/csrf';
 
 interface Props {
     account: number;
@@ -257,8 +258,8 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
             onSuccess: () => {
                 setLoadMoreFailed(false);
             },
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
                 setLoadMoreFailed(true);
                 return false;
             },

@@ -146,15 +146,10 @@ pub async fn rename(owner_id: i64, id: i64, name: &SpaceName) -> laravel::Result
         }
         Err(error) => match named(owner_id, name).await? {
             Some(other) if other.id != space.id => Ok(Saved::Duplicate(other.name)),
-            _ if is_unique_violation(&error) => Ok(Saved::Duplicate(name.as_str().to_owned())),
+            _ if db::is_unique_violation(&error) => Ok(Saved::Duplicate(name.as_str().to_owned())),
             _ => Err(error),
         },
     }
-}
-
-fn is_unique_violation(error: &laravel::Error) -> bool {
-    let text = error.to_string().to_ascii_lowercase();
-    text.contains("unique constraint") || text.contains("duplicate key") || text.contains("23505")
 }
 
 pub async fn delete(owner_id: i64, id: i64) -> laravel::Result<bool> {

@@ -13,6 +13,8 @@ use crate::routes;
 use crate::storage_claims;
 use crate::transfers;
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 pub fn configure() -> ApplicationBuilder {
     configure_shipping(shipped())
 }
@@ -27,7 +29,7 @@ pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
             providers.add(storage_claims::Provider);
             providers.add(Modules::new(modules));
         })
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_services(|app| {
             app.instance(PrimaryUsers);
