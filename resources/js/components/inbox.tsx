@@ -1,6 +1,7 @@
 import { Button } from '@ui-sdk/react/button';
 import type { ClientKey } from './clients';
 import { clockTime, daysBetween, shortDate, type Now } from './clock';
+import { sessionRefused, xsrfToken } from './csrf';
 import { preloader } from './idle';
 import {
     ChevronRightIcon,
@@ -77,6 +78,8 @@ export interface InboxEntrySummary {
     claims: EntryClaims;
     notification: NotificationSummary | null;
     space: EntrySpace | null;
+    position: number;
+    read: boolean;
 }
 
 export interface InboxEntryDetail {
@@ -93,17 +96,56 @@ export interface InboxEntryDetail {
     claims: EntryClaims;
     notification: NotificationDetail | null;
     space: EntrySpace | null;
+    position: number;
+    read: boolean;
 }
 
 export interface InboxPageData {
     data: InboxEntrySummary[];
     next: number | null;
+    hasUnread: boolean;
 }
 
 export const loadEntryDetail = preloader(() => import('./inbox-detail'));
 
 export function preloadEntryDetail() {
     void loadEntryDetail().catch(() => undefined);
+}
+
+export type ReadOutcome = 'read' | 'missing' | 'signed_out' | 'failed';
+
+export async function sendRead(url: string, body: Record<string, number> = {}): Promise<ReadOutcome> {
+    try {
+        const response = await fetch(url, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-XSRF-TOKEN': xsrfToken(),
+            },
+            body: JSON.stringify(body),
+        });
+        if (sessionRefused(response)) return 'signed_out';
+        if (response.status === 404) return 'missing';
+        return response.ok ? 'read' : 'failed';
+    } catch {
+        return 'failed';
+    }
+}
+
+function UnreadDot() {
+    return (
+        <>
+            <span
+                aria-hidden="true"
+                className="absolute top-[29px] left-[5px] size-2 rounded-full bg-[oklch(0.58_0.19_255)] tight:left-[3px] dark:bg-[oklch(0.7_0.16_255)]"
+            />
+            <span className="sr-only">Unread. </span>
+        </>
+    );
 }
 
 export function dayHeading(iso: string, now: Now) {
@@ -336,12 +378,14 @@ export function StatusLine({
 
 export function InboxRow({
     entry,
+    unread = !entry.read,
     selected = false,
     now,
     onSelect,
     onIntent,
 }: {
     entry: InboxEntrySummary;
+    unread?: boolean;
     selected?: boolean;
     now: Now;
     onSelect?: () => void;
@@ -350,6 +394,7 @@ export function InboxRow({
     const headline = rowHeadline(entry);
     const content = (
         <>
+            {unread ? <UnreadDot /> : null}
             <ClientTile client={entry.connection.clientKey} quiet={entry.connection.liveness !== 'active'} />
             <span className="min-w-0 flex-1">
                 <span className="flex items-baseline justify-between gap-2">
@@ -390,6 +435,7 @@ export function InboxRow({
                 onPointerDown={onIntent}
                 onFocus={onIntent}
                 data-entry={entry.id}
+                data-unread={unread ? '' : undefined}
                 aria-current={selected ? 'true' : undefined}
                 className={rowClass}
             >
@@ -411,6 +457,7 @@ export function InboxRow({
                 />
             }
             data-entry={entry.id}
+            data-unread={unread ? '' : undefined}
             className={rowClass}
         >
             {content}

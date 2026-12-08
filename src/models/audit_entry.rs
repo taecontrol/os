@@ -46,4 +46,6 @@ pub struct AuditEntry {
     pub finished_at: Option<Timestamp>,
     pub space_id: Option<i64>,
     pub space_name: Option<String>,
+    pub inbox_position: i64,
+    pub read_at: Option<Timestamp>,
 }

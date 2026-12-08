@@ -1,0 +1,21 @@
+use laravel::auth::Authenticated;
+use laravel::prelude::*;
+
+use crate::inbox;
+use crate::models::User;
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ReadThrough {
+    #[validate(required, min_value(1))]
+    through: i64,
+}
+
+pub async fn store(
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<ReadThrough>,
+) -> laravel::Result<StatusCode> {
+    inbox::mark_read_through(user.id, input.through).await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}

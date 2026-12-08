@@ -1,10 +1,17 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
+use laravel::container::{Container, Registrar};
+use laravel::db::{self, Row};
+use laravel::foundation::ServiceProvider;
+use laravel::model::update;
+use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::agents::{self, ConnectionRow};
 use crate::capabilities::{self, Catalog};
+use crate::config::inbox::Inbox;
+use crate::events::{self, InboxUpdated};
 use crate::models::{AuditEntry, Liveness, Outcome, Reason, Space};
 use crate::notifications;
 
@@ -13,6 +20,7 @@ pub const MAX_PAGE_SIZE: usize = 1_000;
 pub const HOME_PREVIEW_SIZE: usize = 3;
 pub const CONNECTION_PREVIEW_SIZE: usize = 2;
 pub const INTERRUPTED_AFTER_SECONDS: i64 = 120;
+pub const REAP_BATCH_SIZE: i64 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,6 +90,8 @@ pub struct EntrySummary {
     pub finished_at: Option<Timestamp>,
     pub claims: EntryClaims,
     pub space: Option<EntrySpace>,
+    pub position: i64,
+    pub read: bool,
     pub notification: Option<notifications::Summary>,
 }
 
@@ -100,6 +110,8 @@ pub struct EntryDetail {
     pub finished_at: Option<Timestamp>,
     pub claims: EntryClaims,
     pub space: Option<EntrySpace>,
+    pub position: i64,
+    pub read: bool,
     pub notification: Option<notifications::Detail>,
 }
 
@@ -108,6 +120,7 @@ pub struct EntryDetail {
 pub struct InboxPage {
     pub data: Vec<EntrySummary>,
     pub next: Option<i64>,
+    pub has_unread: bool,
 }
 
 pub async fn page(
@@ -133,9 +146,12 @@ pub async fn page(
         rows.truncate(limit);
     }
     let next = has_more.then(|| rows.last().map(|row| row.id)).flatten();
-    let data = hydrate_summaries(owner_id, rows, now, connections).await?;
+    let (data, has_unread) = tokio::try_join!(
+        hydrate_summaries(owner_id, rows, now, connections),
+        has_unread(owner_id)
+    )?;
 
-    Ok(InboxPage { data, next })
+    Ok(InboxPage { data, next, has_unread })
 }
 
 pub async fn recent_for_home(
@@ -201,6 +217,103 @@ pub async fn entry(
     )))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marked {
+    Read,
+    Missing,
+}
+
+pub async fn mark_read(owner_id: i64, entry_id: i64) -> laravel::Result<Marked> {
+    let changed = update!(AuditEntry::query().filter(
+        AuditEntry::user_id.eq(owner_id) & AuditEntry::id.eq(entry_id) & AuditEntry::read_at.is_null()
+    ) {
+        read_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    if changed > 0 {
+        events::publish(InboxUpdated { user_id: owner_id }).await;
+        return Ok(Marked::Read);
+    }
+
+    let exists = AuditEntry::query()
+        .use_write_connection()
+        .filter(AuditEntry::user_id.eq(owner_id) & AuditEntry::id.eq(entry_id))
+        .exists()
+        .await?;
+
+    Ok(if exists { Marked::Read } else { Marked::Missing })
+}
+
+pub async fn mark_read_through(owner_id: i64, position: i64) -> laravel::Result<u64> {
+    let changed = update!(AuditEntry::query().filter(
+        AuditEntry::user_id.eq(owner_id) & AuditEntry::inbox_position.le(position) & AuditEntry::read_at.is_null()
+    ) {
+        read_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    if changed > 0 {
+        events::publish(InboxUpdated { user_id: owner_id }).await;
+    }
+
+    Ok(changed)
+}
+
+pub async fn reap(retention_days: u32) -> laravel::Result<u64> {
+    let cutoff = laravel::now()
+        .minus((i64::from(retention_days) * 24).hours())
+        .timestamp();
+    let mut deleted = 0;
+
+    loop {
+        let batch = AuditEntry::query()
+            .use_write_connection()
+            .filter(AuditEntry::read_at.le(cutoff))
+            .order_by(AuditEntry::id.asc())
+            .limit(REAP_BATCH_SIZE as u64)
+            .get()
+            .await?;
+        if batch.is_empty() {
+            return Ok(deleted);
+        }
+
+        let ids: Vec<i64> = batch.iter().map(|row| row.id).collect();
+        AuditEntry::query()
+            .filter(AuditEntry::id.is_in(ids) & AuditEntry::read_at.le(cutoff))
+            .delete()
+            .await?;
+        deleted += batch.len() as u64;
+
+        let owners: BTreeSet<i64> = batch.iter().map(|row| row.user_id).collect();
+        for user_id in owners {
+            events::publish(InboxUpdated { user_id }).await;
+        }
+
+        if (batch.len() as i64) < REAP_BATCH_SIZE {
+            return Ok(deleted);
+        }
+    }
+}
+
+pub async fn next_position(owner_id: i64) -> laravel::Result<i64> {
+    let row: Option<Row> = db::query!(
+        "UPDATE users SET inbox_position = inbox_position + 1 WHERE id = {owner_id} RETURNING inbox_position"
+    )
+    .update_returning()
+    .await?;
+    let Some(row) = row else {
+        return Err(laravel::Error::msg("The Inbox owner no longer exists."));
+    };
+
+    row.try_get("inbox_position")
+}
+
+async fn has_unread(owner_id: i64) -> laravel::Result<bool> {
+    AuditEntry::query()
+        .filter(AuditEntry::user_id.eq(owner_id) & AuditEntry::read_at.is_null())
+        .exists()
+        .await
+}
+
 async fn hydrate_summaries(
     owner_id: i64,
     rows: Vec<AuditEntry>,
@@ -248,6 +361,8 @@ struct CommonEntry {
     finished_at: Option<Timestamp>,
     space: Option<EntrySpace>,
     claims: EntryClaims,
+    position: i64,
+    read: bool,
 }
 
 impl EntrySummary {
@@ -265,6 +380,8 @@ impl EntrySummary {
             finished_at: common.finished_at,
             space: common.space,
             claims: common.claims,
+            position: common.position,
+            read: common.read,
             notification,
         }
     }
@@ -285,6 +402,8 @@ impl EntryDetail {
             finished_at: common.finished_at,
             space: common.space,
             claims: common.claims,
+            position: common.position,
+            read: common.read,
             notification,
         }
     }
@@ -313,6 +432,8 @@ fn project_common(
             purpose: row.claimed_purpose,
             session: row.claimed_session,
         },
+        position: row.inbox_position,
+        read: row.read_at.is_some(),
     }
 }
 
@@ -359,4 +480,36 @@ fn tool_title_of(catalog: &Catalog, capability: Option<&str>, tool: Option<&str>
     tool.and_then(|name| catalog.tool(name))
         .filter(|entry| entry.capability().as_str() == capability)
         .map(|entry| entry.title())
+}
+
+pub struct Provider;
+
+impl ServiceProvider for Provider {
+    fn register(&self, app: &mut Registrar) {
+        app.schedule().call(reap_scheduled).daily();
+    }
+
+    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+        app.config()
+            .section::<Inbox>()
+            .retention_days()
+            .map(|_| ())
+            .map_err(|problem| laravel::Error::msg(format!("OS refuses to start: {problem}.")))
+    }
+}
+
+async fn reap_scheduled() -> laravel::Result<()> {
+    let retention_days = match laravel::config().section::<Inbox>().retention_days() {
+        Ok(days) => days,
+        Err(problem) => {
+            tracing::error!(%problem, "OS skipped deleting read Inbox entries");
+            return Ok(());
+        }
+    };
+
+    match reap(retention_days).await {
+        Ok(deleted) => tracing::info!(deleted, retention_days, "OS deleted read Inbox entries past retention"),
+        Err(error) => tracing::error!(%error, "OS could not delete read Inbox entries past retention"),
+    }
+    Ok(())
 }

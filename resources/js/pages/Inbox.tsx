@@ -1,6 +1,6 @@
 import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useNow, type Now } from '../components/clock';
 import { useConnectionSheet, type Connection } from '../components/connections';
 import { deferredSheet, lazyComponent } from '../components/deferred-sheet';
@@ -11,6 +11,7 @@ import {
     dayHeading,
     loadEntryDetail,
     preloadEntryDetail,
+    sendRead,
     type InboxEntryDetail,
     type InboxEntrySummary,
     type InboxPageData,
@@ -103,6 +104,14 @@ function groupByDay(entries: InboxEntrySummary[], now: Now) {
     return groups;
 }
 
+function newestPosition(entries: InboxEntrySummary[]) {
+    return entries.reduce((newest, entry) => Math.max(newest, entry.position), 0);
+}
+
+function reloadEntries() {
+    router.reload({ only: ['entries'] });
+}
+
 const EntryDetailContent = lazyComponent(loadEntryDetail, (module) => module.EntryDetailContent);
 
 const EntrySheet = deferredSheet(loadEntryDetail, (module) => module.EntrySheet);
@@ -189,6 +198,77 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
     const shownEntry = opening?.entry ?? selectedEntry;
 
     useEffect(() => preloadEntryDetail(), []);
+
+    const [readHere, setReadHere] = useState<ReadonlySet<number>>(() => new Set());
+    const acknowledged = useRef(new Set<number>());
+    const isUnread = (entry: { id: number; read: boolean }) => !entry.read && !readHere.has(entry.id);
+
+    function showAsRead(ids: number[]) {
+        setReadHere((current) => new Set([...current, ...ids]));
+    }
+
+    function showAsServerSays(ids: number[]) {
+        setReadHere((current) => new Set([...current].filter((id) => !ids.includes(id))));
+        reloadEntries();
+    }
+
+    useEffect(() => {
+        if (!selectedEntry || selectedEntry.read || acknowledged.current.has(selectedEntry.id)) return;
+        const id = selectedEntry.id;
+
+        function acknowledge() {
+            if (document.visibilityState !== 'visible') return false;
+            acknowledged.current.add(id);
+            showAsRead([id]);
+            void sendRead(`/inbox/${id}/read`).then((outcome) => {
+                if (outcome === 'signed_out') {
+                    window.location.reload();
+                    return;
+                }
+                if (outcome === 'read') return;
+                acknowledged.current.delete(id);
+                if (outcome === 'missing') closeEntry();
+                showAsServerSays([id]);
+            });
+            return true;
+        }
+
+        if (acknowledge()) return;
+        function onVisible() {
+            if (acknowledge()) document.removeEventListener('visibilitychange', onVisible);
+        }
+        document.addEventListener('visibilitychange', onVisible);
+        return () => document.removeEventListener('visibilitychange', onVisible);
+    }, [selectedEntry]);
+
+    const [markingAll, setMarkingAll] = useState(false);
+    const [markAllFailed, setMarkAllFailed] = useState(false);
+    const [allMarkedIn, setAllMarkedIn] = useState<InboxPageData | null>(null);
+    const showMarkAll = entries.hasUnread && allMarkedIn !== entries;
+
+    async function markAllRead() {
+        if (markingAll) return;
+        const through = newestPosition(entries.data);
+        const ids = entries.data
+            .filter((entry) => entry.position <= through && isUnread(entry))
+            .map((entry) => entry.id);
+        setMarkingAll(true);
+        setMarkAllFailed(false);
+        showAsRead(ids);
+        const outcome = await sendRead('/inbox/read', { through });
+        setMarkingAll(false);
+        if (outcome === 'signed_out') {
+            window.location.reload();
+            return;
+        }
+        if (outcome === 'read') {
+            setAllMarkedIn(entries);
+            reloadEntries();
+            return;
+        }
+        setMarkAllFailed(true);
+        showAsServerSays(ids);
+    }
 
     const list = entries.data;
     const now = useNow(checkedAt);
@@ -290,6 +370,15 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                     <div className="min-w-0">
                         <div className="-mr-2 flex items-center justify-between">
                             <BackButton label="OS" href="/" screen="Home" />
+                            {showMarkAll ? (
+                                <Button
+                                    onClick={() => void markAllRead()}
+                                    disabled={markingAll}
+                                    className={`flex h-11 items-center rounded-lg px-2 text-[17px] text-neutral-600 hover:text-neutral-900 disabled:opacity-50 dark:text-neutral-300 dark:hover:text-white ${focusRing}`}
+                                >
+                                    Mark all as read
+                                </Button>
+                            ) : null}
                         </div>
                         <LargeTitle>Inbox</LargeTitle>
                         <p className={`mt-1 text-[14px] leading-[19px] ${muted}`}>
@@ -298,6 +387,11 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                         {refreshFailed ? (
                             <div className="mt-4">
                                 <RefreshFailed />
+                            </div>
+                        ) : null}
+                        {markAllFailed ? (
+                            <div className="mt-4">
+                                <Notice announce>Couldn’t mark entries as read. Try again.</Notice>
                             </div>
                         ) : null}
                         {list.length === 0 ? (
@@ -317,6 +411,7 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                                                 <InboxRow
                                                     key={entry.id}
                                                     entry={entry}
+                                                    unread={isUnread(entry)}
                                                     selected={shownEntry?.id === entry.id}
                                                     now={now}
                                                     onSelect={() => openEntry(entry.id)}

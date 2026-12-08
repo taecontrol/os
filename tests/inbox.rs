@@ -20,6 +20,7 @@ async fn inbox_lists_entries_newest_first_paginates_and_enforces_user_isolation(
         .insert_get_id(
             values! {
                 user_id: alice.id,
+                inbox_position: app::inbox::next_position(alice.id).await?,
                 connection_id: alice_conn.connection_id,
                 capability: "notifications.send",
                 outcome: "succeeded",
@@ -45,6 +46,7 @@ async fn inbox_lists_entries_newest_first_paginates_and_enforces_user_isolation(
         .insert_get_id(
             values! {
                 user_id: alice.id,
+                inbox_position: app::inbox::next_position(alice.id).await?,
                 connection_id: alice_conn.connection_id,
                 capability: "notifications.send",
                 started_at: now,
@@ -66,6 +68,7 @@ async fn inbox_lists_entries_newest_first_paginates_and_enforces_user_isolation(
         .insert_get_id(
             values! {
                 user_id: bob.id,
+                inbox_position: app::inbox::next_position(bob.id).await?,
                 connection_id: bob_conn.connection_id,
                 outcome: "refused",
                 reason: "connection_revoked",
@@ -146,6 +149,7 @@ async fn unauthenticated_inbox_deep_link_returns_to_the_entry_after_sign_in(app:
         .insert_get_id(
             values! {
                 user_id: owner.id,
+                inbox_position: app::inbox::next_position(owner.id).await?,
                 connection_id: conn.connection_id,
                 capability: "notifications.send",
                 outcome: "succeeded",
@@ -190,6 +194,7 @@ async fn home_previews_the_newest_entries_and_connection_access_carries_that_con
             .insert_get_id(
                 values! {
                     user_id: owner.id,
+                    inbox_position: app::inbox::next_position(owner.id).await?,
                     connection_id: connection_id,
                     capability: "notifications.send",
                     outcome: "succeeded",

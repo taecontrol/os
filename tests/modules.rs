@@ -705,6 +705,7 @@ async fn turning_off_reports_actions_that_are_still_running(app: Application) ->
     db::table("audit_entries")
         .insert(values! {
             user_id: owner.id,
+            inbox_position: app::inbox::next_position(owner.id).await?,
             connection_id: issued.connection_id,
             capability: "probe.write",
             started_at: laravel::now().timestamp(),
@@ -762,6 +763,7 @@ async fn a_shipped_module_left_out_of_modules_mounts_nothing_and_never_runs(app:
         .insert_get_id(
             values! {
                 user_id: owner.id,
+                inbox_position: app::inbox::next_position(owner.id).await?,
                 connection_id: issued.connection_id,
                 capability: "probe.write",
                 tool: probe::TOOL,
