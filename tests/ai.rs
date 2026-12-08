@@ -548,7 +548,9 @@ async fn zero_dimensions_leaves_openrouter_unconfigured(_app: Application) -> la
 }
 
 #[laravel::test(app = openrouter_app)]
-async fn model_mismatch_retry_after_variants_and_extreme_norms_are_handled(app: Application) -> laravel::Result<()> {
+async fn provider_model_ids_retry_after_variants_and_extreme_norms_are_handled(
+    app: Application,
+) -> laravel::Result<()> {
     app.freeze_time();
     let now = laravel::now().timestamp().as_second();
 
@@ -559,11 +561,23 @@ async fn model_mismatch_retry_after_variants_and_extreme_norms_are_handled(app: 
         "openrouter.ai/*",
         client::sequence()
             .push(client::response().status(200).json(json!({
-                "model": "other/model",
+                "model": "BAAI/bge-m3",
+                "data": [{ "index": 0, "embedding": [3.0, 4.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "parasail-bge-m3",
+                "data": [{ "index": 0, "embedding": [0.0, 3.0, 4.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "cohere/embed-v4.0",
                 "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }]
             })))
             .push(client::response().status(200).json(json!({
                 "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "   ",
+                "data": [{ "index": 0, "embedding": [0.0, 1.0, 0.0] }]
             })))
             .push(client::response().status(200).json(json!({
                 "model": "baai/bge-m3",
@@ -575,6 +589,18 @@ async fn model_mismatch_retry_after_variants_and_extreme_norms_are_handled(app: 
             .push(client::response().status(503).header("retry-after", "300"))
             .push(client::response().status(429).header("retry-after", "7200")),
     );
+
+    let deepinfra = Embeddings::of(["a"]).generate().await?;
+    assert_eq!(deepinfra.model.model, "BAAI/bge-m3");
+    assert_eq!(deepinfra.embeddings, vec![vec![0.6, 0.8, 0.0]]);
+
+    let parasail = Embeddings::of(["a"]).generate().await?;
+    assert_eq!(parasail.model.model, "parasail-bge-m3");
+    assert_eq!(parasail.embeddings, vec![vec![0.0, 0.6, 0.8]]);
+
+    let canonical = Embeddings::of(["a"]).generate().await?;
+    assert_eq!(canonical.model.model, "cohere/embed-v4.0");
+    assert_eq!(canonical.embeddings, vec![vec![1.0, 0.0, 0.0]]);
 
     assert_eq!(Embeddings::of(["a"]).generate().await.unwrap_err(), AiError::Malformed);
     assert_eq!(Embeddings::of(["a"]).generate().await.unwrap_err(), AiError::Malformed);
@@ -654,7 +680,7 @@ async fn model_mismatch_retry_after_variants_and_extreme_norms_are_handled(app: 
         );
         assert_eq!(laravel::cache::get::<i64>(BREAKER_KEY).await?, Some(now + 300));
     }
-    assert_eq!(http.sent().len(), 5);
+    assert_eq!(http.sent().len(), 8);
 
     let nan_bytes = f32::NAN.to_le_bytes();
     assert_eq!(recall::unpack(&nan_bytes), None);

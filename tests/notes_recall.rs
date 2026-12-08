@@ -1252,6 +1252,75 @@ async fn native_profile_locks_dimensions_after_first_write(app: Application) -> 
     Ok(())
 }
 
+#[laravel::test(app = native_openrouter_app)]
+async fn notes_index_and_recall_across_openrouter_upstream_provider_model_names(
+    app: Application,
+) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("provider-models@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let space_row = spaces::find(owner.id, personal.get()).await?.expect("space");
+    let reader = agent(&owner, "Claude laptop", &[(personal, &[notes::READ])]).await?;
+
+    let _http = client::fake().with(
+        "openrouter.ai/*",
+        client::sequence()
+            .push(client::response().status(200).json(json!({
+                "model": "BAAI/bge-m3",
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0, 0.0] }]
+            })))
+            .push(client::response().status(200).json(json!({
+                "model": "parasail-bge-m3",
+                "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0, 0.0] }]
+            }))),
+    );
+
+    let saved = store::create(
+        &InSpace::owned(&space_row),
+        &Draft {
+            title: Title::parse("Receta de arepas").expect("valid"),
+            body: Body::parse("Harina precocida, agua tibia y sal.").expect("valid"),
+            tags: Tags::default(),
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        db::table("note_embeddings")
+            .filter(col("user_id").eq(owner.id) & col("note_id").eq(saved.id.get()))
+            .count()
+            .await?,
+        1
+    );
+
+    let missing_model = store::create(
+        &InSpace::owned(&space_row),
+        &Draft {
+            title: Title::parse("Missing model response").expect("valid"),
+            body: Body::parse("OpenRouter responses without a model name are rejected.").expect("valid"),
+            tags: Tags::default(),
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        db::table("note_embeddings")
+            .filter(col("user_id").eq(owner.id) & col("note_id").eq(missing_model.id.get()))
+            .count()
+            .await?,
+        0
+    );
+
+    let found = search(&app, &reader, json!({ "query": "cornmeal flatbread" })).await;
+    assert_eq!(found["ranking"], "hybrid", "{found}");
+    assert_eq!(ids(&found), vec![saved.id.get()]);
+
+    Ok(())
+}
+
 #[laravel::test(app = recall_app)]
 async fn recheck_regressions_cover_edited_pages_rate_limited_sweeps_and_vector_expiry(
     app: Application,
