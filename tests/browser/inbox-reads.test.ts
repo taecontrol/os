@@ -136,7 +136,7 @@ void test('a failed mark all shows a notice and leaves entries unread', async ()
     await page.waitForSelector('main[data-screen=inbox]');
     await page.route('**/inbox/read', (route) => route.fulfill({ status: 500, body: 'Server error' }), { times: 1 });
     await page.getByRole('button', { name: 'Mark all as read' }).click();
-    await page.getByText('Couldn’t mark entries as read. Try again.').waitFor();
+    await page.getByText('Couldn’t mark as read. Try again.').waitFor();
     await page.waitForFunction(
         (id) => document.querySelector(`[data-entry="${id}"]`)?.hasAttribute('data-unread'),
         entryId,
@@ -269,15 +269,20 @@ void test('a read whose response is lost after the server saved it still shows a
         { times: 1 },
     );
     await page.route(
-        (url) => url.pathname === '/inbox',
-        (route) => route.abort('failed'),
+        (url) => url.pathname.startsWith('/inbox') && !url.pathname.endsWith('/read'),
+        (route) =>
+            route.request().headers()['x-inertia-partial-data'] === 'entries'
+                ? route.abort('failed')
+                : route.continue(),
     );
     await row(page, single).click();
     await page.getByRole('dialog').waitFor();
     await waitUntilRead(single);
     await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
     await page.getByRole('dialog').waitFor({ state: 'detached' });
-    await page.waitForTimeout(500);
+    await page
+        .getByText('Couldn’t confirm whether OS saved what you read. Check your connection and try again.')
+        .waitFor();
     assert.equal(await isUnread(page, single), false);
 
     await context.close();
@@ -297,6 +302,37 @@ void test('reading the last unread entry removes mark all as read', async () => 
     await waitUntilRead(only);
     await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
     await page.getByRole('button', { name: 'Mark all as read' }).waitFor({ state: 'detached' });
+
+    await context.close();
+});
+
+void test('a failed mark all warns even when the only unread entry is on an older page', async () => {
+    const email = 'reads-older-failed@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Elena Ruiz');
+    const codex = installation.seedConnection(email, { client: 'codex', name: 'Codex CLI' });
+    const now = Math.floor(Date.now() / 1000);
+    const older = installation.seedEntry(email, {
+        connectionId: codex,
+        startedAt: now - 7_200,
+        message: 'Certificate renews next week',
+    });
+    for (let index = 0; index < 40; index++) {
+        installation.seedEntry(email, {
+            connectionId: codex,
+            startedAt: now - 3_600 + index,
+            message: `Read alert ${index + 1}`,
+            readAt: now,
+        });
+    }
+
+    await page.goto('/inbox');
+    await page.waitForSelector('main[data-screen=inbox]');
+    assert.equal(await row(page, older).count(), 0);
+    await page.route('**/inbox/read', (route) => route.abort('failed'), { times: 1 });
+    await page.getByRole('button', { name: 'Mark all as read' }).click();
+    await page.getByText('Couldn’t mark as read. Try again.').waitFor();
+    assert.equal(installation.entryReadAt(older), null);
+    await page.getByRole('button', { name: 'Mark all as read' }).waitFor();
 
     await context.close();
 });

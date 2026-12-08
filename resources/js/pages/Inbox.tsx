@@ -207,21 +207,23 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
         setReadHere((current) => new Set([...current, ...ids]));
     }
 
-    function reread(ids: number[], settled: (stillUnread: boolean | null) => void = () => undefined) {
+    const [readProblem, setReadProblem] = useState<'failed' | 'unconfirmed' | null>(null);
+
+    function reread(ids: number[], stillUnread: (reread: InboxPageData) => boolean) {
         router.reload({
             only: ['entries'],
             onSuccess: (page) => {
-                const reread = (page.props.entries as InboxPageData).data;
+                const reread = page.props.entries as InboxPageData;
                 setReadHere((current) => new Set([...current].filter((id) => !ids.includes(id))));
-                settled(reread.some((entry) => ids.includes(entry.id) && !entry.read));
+                setReadProblem(stillUnread(reread) ? 'failed' : null);
             },
             onHttpException: (response: { status: number; headers: Record<string, string> }) => {
                 if (sessionRefused(response)) return true;
-                settled(null);
+                setReadProblem('unconfirmed');
                 return false;
             },
             onNetworkError: () => {
-                settled(null);
+                setReadProblem('unconfirmed');
                 return false;
             },
         });
@@ -245,8 +247,12 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                     return;
                 }
                 acknowledged.current.delete(id);
-                if (outcome === 'missing') closeEntry();
-                reread([id]);
+                if (outcome === 'missing') {
+                    closeEntry();
+                    reloadEntries();
+                    return;
+                }
+                reread([id], (reread) => reread.data.some((entry) => entry.id === id && !entry.read));
             });
             return true;
         }
@@ -269,7 +275,6 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
     }, [selectedEntry]);
 
     const [markingAll, setMarkingAll] = useState(false);
-    const [markAllProblem, setMarkAllProblem] = useState<'failed' | 'unconfirmed' | null>(null);
     const [allMarkedIn, setAllMarkedIn] = useState<InboxPageData | null>(null);
     const showMarkAll = entries.hasUnread && allMarkedIn !== entries;
     const [seenThrough, setSeenThrough] = useState(0);
@@ -283,7 +288,7 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
             .filter((entry) => entry.position <= through && isUnread(entry))
             .map((entry) => entry.id);
         setMarkingAll(true);
-        setMarkAllProblem(null);
+        setReadProblem(null);
         showAsRead(ids);
         const outcome = await sendRead('/inbox/read', { through });
         setMarkingAll(false);
@@ -296,9 +301,7 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
             reloadEntries();
             return;
         }
-        reread(ids, (stillUnread) =>
-            setMarkAllProblem(stillUnread === null ? 'unconfirmed' : stillUnread ? 'failed' : null),
-        );
+        reread(ids, (reread) => reread.hasUnread);
     }
 
     const list = entries.data;
@@ -420,12 +423,12 @@ function InboxScreen({ entries, connections, selectedEntry, checkedAt }: Props) 
                                 <RefreshFailed />
                             </div>
                         ) : null}
-                        {markAllProblem ? (
+                        {readProblem ? (
                             <div className="mt-4">
                                 <Notice announce>
-                                    {markAllProblem === 'failed'
-                                        ? 'Couldn’t mark entries as read. Try again.'
-                                        : 'Couldn’t confirm whether your entries were marked as read. Check your connection and try again.'}
+                                    {readProblem === 'failed'
+                                        ? 'Couldn’t mark as read. Try again.'
+                                        : 'Couldn’t confirm whether OS saved what you read. Check your connection and try again.'}
                                 </Notice>
                             </div>
                         ) : null}
