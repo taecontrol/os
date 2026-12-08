@@ -15,6 +15,7 @@ use super::store::{Author, InSpace, NoteId, SpaceRef, Within};
 use crate::capabilities::Owner;
 use crate::config::database::reserve_sqlite_writer;
 use crate::config::notes::Notes;
+use crate::events::{self, NotesUpdated};
 use crate::gate::{Availability, is_bidi_control};
 use crate::modules::{self, Switch};
 use crate::storage_claims;
@@ -381,7 +382,13 @@ pub async fn attach(place: &InSpace, note_id: NoteId, incoming: Incoming) -> lar
     .await;
 
     match publish_result {
-        Ok(Attached::New(info)) => Ok(Attached::New(info)),
+        Ok(Attached::New(info)) => {
+            events::publish(NotesUpdated {
+                user_id: place.user_id(),
+            })
+            .await;
+            Ok(Attached::New(info))
+        }
         Ok(other) => {
             storage_claims::release(place.user_id(), claim.id()).await;
             Ok(other)
@@ -463,6 +470,10 @@ pub async fn remove(
 
     if let Some(key) = outcome.1 {
         storage_claims::delete_objects(&[key]).await;
+        events::publish(NotesUpdated {
+            user_id: place.user_id(),
+        })
+        .await;
     }
 
     Ok(outcome.0)

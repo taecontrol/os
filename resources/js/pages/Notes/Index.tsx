@@ -2,13 +2,15 @@ import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Input, InputClear, InputGroup } from '@ui-sdk/react/input';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@ui-sdk/react/menu';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNow, type Now } from '../../components/clock';
 import {
     Highlight,
     containsAll,
     dayGroup,
     notesColumn,
     notesMain,
+    preloadNoteEditor,
     rememberNotesList,
     rowTime,
     searchTerms,
@@ -70,8 +72,8 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
     const draftRef = useRef<NoteFilters>(filters);
     const pending = useRef<number | null>(null);
     const searchBox = useRef<HTMLDivElement | null>(null);
-    const now = new Date(checkedAt);
-    const terms = searchTerms(filters.query);
+    const now = useNow(checkedAt);
+    const terms = useMemo(() => searchTerms(filters.query), [filters.query]);
 
     useEffect(() => {
         if (pending.current !== null) return;
@@ -95,6 +97,7 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
     function applyFilters(next: NoteFilters) {
         setFilterFailed(false);
         router.get('/notes', parameters(next), {
+            only: ['notes', 'nextCursor', 'spaces', 'tags', 'filters', 'paused', 'checkedAt'],
             preserveState: true,
             preserveScroll: true,
             replace: true,
@@ -177,9 +180,13 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
         );
     }
 
-    const groups = groupOrder
-        .map((label) => ({ label, items: notes.filter((note) => dayGroup(note.updatedAt, now) === label) }))
-        .filter((group) => group.items.length > 0);
+    const groups = useMemo(
+        () =>
+            groupOrder
+                .map((label) => ({ label, items: notes.filter((note) => dayGroup(note.updatedAt, now) === label) }))
+                .filter((group) => group.items.length > 0),
+        [notes, now],
+    );
     const activeSpace = spaces.find((space) => space.id === filters.space) ?? null;
     const shownSpace = activeSpace?.name ?? (filters.space !== null ? 'Unavailable Space' : null);
     const canWrite = !paused && spaces.length > 0;
@@ -194,7 +201,16 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                         <BackButton label="OS" href="/" screen="Home" />
                         {canWrite && total > 0 ? (
                             <Button
-                                render={<ScreenLink href={newNoteHref} screen="Notes/New" change="enter" />}
+                                render={
+                                    <ScreenLink
+                                        href={newNoteHref}
+                                        screen="Notes/New"
+                                        change="enter"
+                                        onPointerEnter={preloadNoteEditor}
+                                        onPointerDown={preloadNoteEditor}
+                                        onFocus={preloadNoteEditor}
+                                    />
+                                }
                                 className={`-mr-2 flex h-11 items-center gap-1 rounded-lg px-2 text-[17px] font-semibold text-neutral-900 hover:text-neutral-700 dark:text-neutral-100 dark:hover:text-white ${focusRing}`}
                             >
                                 <PlusIcon />
@@ -220,7 +236,16 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
                             </p>
                             {canWrite ? (
                                 <Button
-                                    render={<ScreenLink href={newNoteHref} screen="Notes/New" change="enter" />}
+                                    render={
+                                        <ScreenLink
+                                            href={newNoteHref}
+                                            screen="Notes/New"
+                                            change="enter"
+                                            onPointerEnter={preloadNoteEditor}
+                                            onPointerDown={preloadNoteEditor}
+                                            onFocus={preloadNoteEditor}
+                                        />
+                                    }
                                     className={`${primaryButton} mx-auto mt-4 !w-auto px-5`}
                                 >
                                     <PlusIcon />
@@ -333,17 +358,7 @@ function NotesScreen({ notes, nextCursor, total, spaces, tags, filters, paused, 
     );
 }
 
-function NoteRow({
-    note,
-    terms,
-    showSpace,
-    now,
-}: {
-    note: ListedNote;
-    terms: string[];
-    showSpace: boolean;
-    now: Date;
-}) {
+function NoteRow({ note, terms, showSpace, now }: { note: ListedNote; terms: string[]; showSpace: boolean; now: Now }) {
     const excerpt = terms.length > 0 && !containsAll(note.title, terms) && note.excerpt !== '' ? note.excerpt : null;
     return (
         <ScreenLink

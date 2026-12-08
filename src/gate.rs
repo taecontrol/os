@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::agents::Agent;
 use crate::capabilities::{self, Capability, CapabilityKey, Naming, Owner, Reach, SPACE_ARGUMENT, Scope, Tool};
+use crate::events::{self, InboxUpdated};
 use crate::grants::{self, GrantScope, SpaceGrant};
 use crate::models::{AuditEntry, Connection, GrantMode, Liveness, Outcome, Reason, Space};
 use crate::modules::{self, Switch};
@@ -326,6 +327,7 @@ pub async fn run<A: Attempt>(
         tracing::error!(%error, connection_id, "OS could not check permission or record attempt");
         Unavailable
     })?;
+    events::publish(InboxUpdated { user_id }).await;
 
     let admission = match stage {
         Stage::Refused(refusal) => return Ok(Gated::Refused(refusal)),
@@ -379,6 +381,7 @@ pub(crate) async fn refuse_connection(user_id: i64, connection_id: i64, liveness
         space_name: None,
     })
     .await?;
+    events::publish(InboxUpdated { user_id }).await;
 
     Ok(())
 }
@@ -580,7 +583,9 @@ async fn record_outcome(entry: EntryId, user_id: i64, outcome: Outcome, reason: 
 
     if result.is_err() {
         tracing::error!(entry_id = entry.0, "OS could not record the outcome of an attempt");
+        return;
     }
+    events::publish(InboxUpdated { user_id }).await;
 }
 
 pub(crate) fn is_bidi_control(ch: char) -> bool {

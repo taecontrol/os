@@ -4,7 +4,6 @@ import { Field, FieldDescription, FieldError, FieldLabel } from '@ui-sdk/react/f
 import { Input } from '@ui-sdk/react/input';
 import { PasswordInput, PasswordInputControl, PasswordInputToggle } from '@ui-sdk/react/password-input';
 import {
-    Fragment,
     useEffect,
     useLayoutEffect,
     useRef,
@@ -13,6 +12,7 @@ import {
     type KeyboardEvent,
     type ReactNode,
 } from 'react';
+import { Breakable } from './breakable';
 import { screenChange, useGlide, useShortViewport } from './motion';
 
 const focusRing =
@@ -361,20 +361,6 @@ function keepSubmitAboveKeyboard(form: HTMLFormElement) {
         window.removeEventListener('resize', later);
         window.visualViewport?.removeEventListener('resize', later);
     };
-}
-
-export function Breakable({ text }: { text: string }) {
-    const pieces = text.split(/(?<=[@.-])/);
-    return (
-        <>
-            {pieces.map((piece, index) => (
-                <Fragment key={index}>
-                    {index > 0 ? <wbr /> : null}
-                    {piece}
-                </Fragment>
-            ))}
-        </>
-    );
 }
 
 export function PrimaryButton({

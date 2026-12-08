@@ -9,15 +9,21 @@ use crate::models::User;
 use crate::spaces::{self, SpaceId};
 
 pub async fn index(Authenticated(user): Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Response> {
-    let Some(grants) = grants::space_permissions(user.id, id).await? else {
+    let (grants, listed, capabilities, recent) = tokio::try_join!(
+        grants::space_permissions(user.id, id),
+        spaces::listed(user.id),
+        spaces::capabilities(),
+        inbox::recent_for_connection(user.id, id, laravel::now().timestamp())
+    )?;
+    let Some(grants) = grants else {
         laravel::abort!(404);
     };
     let access = json!({
         "connectionId": id,
-        "spaces": spaces::listed(user.id).await?,
+        "spaces": listed,
         "grants": grants,
-        "capabilities": spaces::capabilities().await?,
-        "recent": inbox::recent_for_connection(user.id, id, laravel::now().timestamp()).await?,
+        "capabilities": capabilities,
+        "recent": recent,
     });
 
     Ok(Json::<Value>(access).with_header("cache-control", "private, no-store"))

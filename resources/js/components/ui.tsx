@@ -1,10 +1,11 @@
-import { Link, router, type InertiaLinkProps } from '@inertiajs/react';
+import { Link, type InertiaLinkProps } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { SwitchThumb } from '@ui-sdk/react/switch';
 import { useEffect, useState, type ReactNode } from 'react';
 import { clients, type ClientKey } from './clients';
 import { moveName } from './list-motion';
 import { screenChange, type ScreenChange } from './motion';
+import { prefetchCache, prefetchScreen, resolveScreenWhenIdle } from './prefetch';
 
 export type Status = 'active' | 'blocked' | 'revoked' | 'ended';
 
@@ -122,31 +123,35 @@ export function ScreenLink({
     href,
     screen,
     change,
+    onPointerEnter,
     onPointerDown,
     onFocus,
     ...props
-}: Omit<InertiaLinkProps, 'href' | 'prefetch' | 'viewTransition'> & {
+}: Omit<InertiaLinkProps, 'href' | 'prefetch' | 'viewTransition' | 'cacheFor'> & {
     href: string;
     screen: string;
     change: ScreenChange;
 }) {
-    useEffect(() => {
-        void router.resolveComponent(screen);
-    }, [screen]);
-    const prefetch = () => router.prefetch(href, { method: 'get' });
+    useEffect(() => resolveScreenWhenIdle(screen), [screen]);
+    const intent = () => prefetchScreen(href, screen);
     return (
         <Link
             {...props}
             href={href}
             prefetch
+            cacheFor={prefetchCache.cacheFor}
             viewTransition={screenChange(change)}
+            onPointerEnter={(event) => {
+                onPointerEnter?.(event);
+                intent();
+            }}
             onPointerDown={(event) => {
                 onPointerDown?.(event);
-                prefetch();
+                intent();
             }}
             onFocus={(event) => {
                 onFocus?.(event);
-                prefetch();
+                intent();
             }}
         />
     );

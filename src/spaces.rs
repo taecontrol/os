@@ -10,11 +10,12 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::agents::ConnectionRow;
 use crate::capabilities::{self, CapabilityKey, Catalog, Owner, Scope};
+use crate::events::{self, NotesUpdated, SpacesUpdated};
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, GrantedSpace};
 use crate::grants;
 use crate::mcp::{self, ToolCall};
 use crate::models::{Liveness, Space};
-use crate::modules;
+use crate::modules::{self, ModuleKey};
 
 pub const LIST: CapabilityKey = CapabilityKey::new("spaces.list");
 pub const NAME_MAX_CHARS: usize = 64;
@@ -116,6 +117,7 @@ pub async fn create(owner_id: i64, name: &SpaceName) -> laravel::Result<Saved> {
     };
 
     if inserted == 1 {
+        events::publish(SpacesUpdated { user_id: owner_id }).await;
         Ok(Saved::Saved(space))
     } else {
         Ok(Saved::Duplicate(space.name))
@@ -138,7 +140,10 @@ pub async fn rename(owner_id: i64, id: i64, name: &SpaceName) -> laravel::Result
     })
     .await
     {
-        Ok(_) => Ok(find(owner_id, id).await?.map_or(Saved::Missing, Saved::Saved)),
+        Ok(_) => {
+            events::publish(SpacesUpdated { user_id: owner_id }).await;
+            Ok(find(owner_id, id).await?.map_or(Saved::Missing, Saved::Saved))
+        }
         Err(error) => match named(owner_id, name).await? {
             Some(other) if other.id != space.id => Ok(Saved::Duplicate(other.name)),
             _ if is_unique_violation(&error) => Ok(Saved::Duplicate(name.as_str().to_owned())),
@@ -157,6 +162,10 @@ pub async fn delete(owner_id: i64, id: i64) -> laravel::Result<bool> {
         .filter(Space::id.eq(id) & Space::user_id.eq(owner_id))
         .delete()
         .await?;
+    if deleted > 0 {
+        events::publish(SpacesUpdated { user_id: owner_id }).await;
+        events::publish(NotesUpdated { user_id: owner_id }).await;
+    }
 
     Ok(deleted > 0)
 }
@@ -196,8 +205,11 @@ pub struct SpaceCapability {
 }
 
 pub async fn capabilities() -> laravel::Result<Vec<SpaceCapability>> {
+    capabilities_among(&modules::on_keys().await?).await
+}
+
+pub async fn capabilities_among(on: &[ModuleKey]) -> laravel::Result<Vec<SpaceCapability>> {
     let catalog = capabilities::catalog().await?;
-    let on = modules::on_keys().await?;
 
     Ok(catalog
         .all()
@@ -222,9 +234,12 @@ pub struct Summary {
     pub paused: bool,
 }
 
-pub async fn summary(owner_id: i64, connections: &[ConnectionRow]) -> laravel::Result<Summary> {
-    let spaces = list(owner_id).await?;
-    let space_capabilities = capabilities().await?;
+pub async fn summary(owner_id: i64, connections: &[ConnectionRow], on: &[ModuleKey]) -> laravel::Result<Summary> {
+    let (spaces, space_capabilities, space_grants) = tokio::try_join!(
+        list(owner_id),
+        capabilities_among(on),
+        grants::space_grants(owner_id, None)
+    )?;
     let paused = !space_capabilities.is_empty() && space_capabilities.iter().all(|capability| !capability.on);
     let on: HashSet<&str> = space_capabilities
         .into_iter()
@@ -236,8 +251,7 @@ pub async fn summary(owner_id: i64, connections: &[ConnectionRow]) -> laravel::R
         .filter(|connection| connection.liveness() == Liveness::Active)
         .map(ConnectionRow::id)
         .collect();
-    let open: HashSet<i64> = grants::space_grants(owner_id, None)
-        .await?
+    let open: HashSet<i64> = space_grants
         .into_iter()
         .filter(|grant| grant.is_reaching() && on.contains(grant.capability) && active.contains(&grant.connection_id))
         .map(|grant| grant.space_id)

@@ -42,6 +42,8 @@
 
 **Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused. Pending `ask` approvals will also land here once approvals are built (#20).
 
+**Live update**: a change event, such as `InboxUpdated` or `SpacesUpdated`, that OS broadcasts with an empty payload on the private channel of the user whose data changed. A screen open in that user's browser reloads the props that listen for it; the event itself never carries their data.
+
 **Note**: a titled Markdown text with up to 16 tags that one user owns inside one Space. Agents granted `notes.read` search and read the notes in their admitted Spaces, and agents granted `notes.write` create, update, and delete them, naming the version they last read. The user reads every note in OS, even while the `notes` module is off, and creates, edits, and permanently deletes notes there while it is on.
 
 **Note attachment**: one immutable file owned by one user and attached to one note, stored as a single object on the installation's private disk. Attaching or removing a file never changes the note's text version or note meanings. The owner downloads attachments even while `notes` is off; agents read, upload, and remove attachments within their Space grants while `notes` is on.

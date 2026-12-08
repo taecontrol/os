@@ -3,9 +3,9 @@ use std::collections::HashMap;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::agents::{self, ConnectionRow};
 use crate::capabilities::{self, Catalog};
-use crate::grants;
-use crate::models::{AuditEntry, Connection, Liveness, Outcome, Reason, Space};
+use crate::models::{AuditEntry, Liveness, Outcome, Reason, Space};
 use crate::notifications;
 
 pub const DEFAULT_PAGE_SIZE: usize = 40;
@@ -110,7 +110,13 @@ pub struct InboxPage {
     pub next: Option<i64>,
 }
 
-pub async fn page(owner_id: i64, before: Option<i64>, limit: usize, now: Timestamp) -> laravel::Result<InboxPage> {
+pub async fn page(
+    owner_id: i64,
+    before: Option<i64>,
+    limit: usize,
+    now: Timestamp,
+    connections: &[ConnectionRow],
+) -> laravel::Result<InboxPage> {
     let mut query = AuditEntry::query().filter(AuditEntry::user_id.eq(owner_id));
     if let Some(cursor) = before {
         query = query.filter(AuditEntry::id.lt(cursor));
@@ -127,12 +133,16 @@ pub async fn page(owner_id: i64, before: Option<i64>, limit: usize, now: Timesta
         rows.truncate(limit);
     }
     let next = has_more.then(|| rows.last().map(|row| row.id)).flatten();
-    let data = hydrate_summaries(owner_id, rows, now).await?;
+    let data = hydrate_summaries(owner_id, rows, now, connections).await?;
 
     Ok(InboxPage { data, next })
 }
 
-pub async fn recent_for_home(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<EntrySummary>> {
+pub async fn recent_for_home(
+    owner_id: i64,
+    now: Timestamp,
+    connections: &[ConnectionRow],
+) -> laravel::Result<Vec<EntrySummary>> {
     let rows = AuditEntry::query()
         .filter(AuditEntry::user_id.eq(owner_id))
         .order_by(AuditEntry::id.desc())
@@ -140,7 +150,7 @@ pub async fn recent_for_home(owner_id: i64, now: Timestamp) -> laravel::Result<V
         .get()
         .await?;
 
-    hydrate_summaries(owner_id, rows, now).await
+    hydrate_summaries(owner_id, rows, now, connections).await
 }
 
 pub async fn recent_for_connection(
@@ -148,71 +158,77 @@ pub async fn recent_for_connection(
     connection_id: i64,
     now: Timestamp,
 ) -> laravel::Result<Vec<EntrySummary>> {
-    let rows = AuditEntry::query()
-        .filter(AuditEntry::user_id.eq(owner_id) & AuditEntry::connection_id.eq(connection_id))
-        .order_by(AuditEntry::id.desc())
-        .limit(CONNECTION_PREVIEW_SIZE as u64)
-        .get()
-        .await?;
+    let (rows, connection) = tokio::try_join!(
+        AuditEntry::query()
+            .filter(AuditEntry::user_id.eq(owner_id) & AuditEntry::connection_id.eq(connection_id))
+            .order_by(AuditEntry::id.desc())
+            .limit(CONNECTION_PREVIEW_SIZE as u64)
+            .get(),
+        agents::connection(owner_id, connection_id, now)
+    )?;
 
-    hydrate_summaries(owner_id, rows, now).await
+    hydrate_summaries(owner_id, rows, now, connection.as_slice()).await
 }
 
-pub async fn entry(owner_id: i64, entry_id: i64, now: Timestamp) -> laravel::Result<Option<EntryDetail>> {
-    let Some(row) = AuditEntry::query()
-        .filter(AuditEntry::user_id.eq(owner_id) & AuditEntry::id.eq(entry_id))
-        .first()
-        .await?
+pub async fn entry(
+    owner_id: i64,
+    entry_id: i64,
+    now: Timestamp,
+    connections: &[ConnectionRow],
+) -> laravel::Result<Option<EntryDetail>> {
+    let (row, notification) = tokio::try_join!(
+        AuditEntry::query()
+            .filter(AuditEntry::user_id.eq(owner_id) & AuditEntry::id.eq(entry_id))
+            .first(),
+        notifications::detail(owner_id, entry_id)
+    )?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let Some(connection) = connections
+        .iter()
+        .find(|connection| connection.id() == row.connection_id)
     else {
         return Ok(None);
     };
 
-    let Some(connection) = Connection::query()
-        .filter(Connection::user_id.eq(owner_id) & Connection::id.eq(row.connection_id))
-        .first()
-        .await?
-    else {
-        return Ok(None);
-    };
-
-    let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
-    let notification = notifications::detail(owner_id, row.id).await?;
     let catalog = capabilities::catalog().await?;
     let live = live_spaces(owner_id, std::slice::from_ref(&row)).await?;
 
     Ok(Some(EntryDetail::from_parts(
-        project_common(row, &connection, &allowed, &catalog, &live, now),
+        project_common(row, connection.into(), &catalog, &live, now),
         notification,
     )))
 }
 
-async fn hydrate_summaries(owner_id: i64, rows: Vec<AuditEntry>, now: Timestamp) -> laravel::Result<Vec<EntrySummary>> {
+async fn hydrate_summaries(
+    owner_id: i64,
+    rows: Vec<AuditEntry>,
+    now: Timestamp,
+    connections: &[ConnectionRow],
+) -> laravel::Result<Vec<EntrySummary>> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
 
-    let connection_ids: Vec<i64> = rows.iter().map(|row| row.connection_id).collect();
-    let connections: HashMap<i64, Connection> = Connection::query()
-        .filter(Connection::user_id.eq(owner_id) & Connection::id.is_in(connection_ids))
-        .get()
-        .await?
-        .into_iter()
-        .map(|connection| (connection.id, connection))
+    let connections: HashMap<i64, &ConnectionRow> = connections
+        .iter()
+        .map(|connection| (connection.id(), connection))
         .collect();
-
-    let allowed = grants::notifications_allowed_by_connection(owner_id).await?;
     let entry_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
-    let mut summaries = notifications::summaries(owner_id, &entry_ids).await?;
+    let (mut summaries, live) = tokio::try_join!(
+        notifications::summaries(owner_id, &entry_ids),
+        live_spaces(owner_id, &rows)
+    )?;
     let catalog = capabilities::catalog().await?;
-    let live = live_spaces(owner_id, &rows).await?;
 
     Ok(rows
         .into_iter()
         .filter_map(|row| {
-            let connection = connections.get(&row.connection_id)?;
+            let connection = *connections.get(&row.connection_id)?;
             let notification = summaries.remove(&row.id);
             Some(EntrySummary::from_parts(
-                project_common(row, connection, &allowed, &catalog, &live, now),
+                project_common(row, connection.into(), &catalog, &live, now),
                 notification,
             ))
         })
@@ -276,22 +292,14 @@ impl EntryDetail {
 
 fn project_common(
     row: AuditEntry,
-    connection: &Connection,
-    allowed: &HashMap<i64, bool>,
+    connection: EntryConnection,
     catalog: &Catalog,
     live: &HashMap<i64, String>,
     now: Timestamp,
 ) -> CommonEntry {
     CommonEntry {
         id: row.id,
-        connection: EntryConnection {
-            id: connection.id,
-            name: connection.name.clone(),
-            client: connection.client.name(),
-            client_key: connection.client.key(),
-            liveness: connection.liveness(now),
-            notifications_allowed: allowed.get(&connection.id).copied().unwrap_or(false),
-        },
+        connection,
         capability_title: title_of(catalog, row.capability.as_deref()),
         tool_title: tool_title_of(catalog, row.capability.as_deref(), row.tool.as_deref()),
         capability: row.capability,

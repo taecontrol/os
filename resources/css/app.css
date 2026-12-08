@@ -88,11 +88,12 @@ body {
 }
 
 [data-slot='segmented-control-indicator'] {
-    top: var(--segmented-control-indicator-top);
-    left: var(--segmented-control-indicator-left);
+    top: 0;
+    left: 0;
     width: var(--segmented-control-indicator-width);
     height: var(--segmented-control-indicator-height);
-    transition-property: top, left, width, height;
+    transform: translate3d(var(--segmented-control-indicator-left), var(--segmented-control-indicator-top), 0);
+    transition-property: transform, width, height;
     transition-duration: 200ms;
     transition-timing-function: var(--ease-settle);
 }
@@ -121,6 +122,25 @@ body {
 [data-slot='alert-dialog-content'][data-ending-style],
 [data-slot='dialog-content'][data-presentation='dialog'][data-ending-style] {
     transition-duration: 0.15s;
+}
+
+[data-slot='menu-content'],
+[data-slot='popover-content'] {
+    transform-origin: var(--transform-origin);
+    transition:
+        opacity 0.14s ease-out,
+        scale 0.16s var(--ease-settle);
+}
+
+[data-slot='menu-content']:is([data-starting-style], [data-ending-style]),
+[data-slot='popover-content']:is([data-starting-style], [data-ending-style]) {
+    opacity: 0;
+    scale: 0.96;
+}
+
+[data-slot='menu-content'][data-ending-style],
+[data-slot='popover-content'][data-ending-style] {
+    transition-duration: 0.11s;
 }
 
 [data-slot='alert-dialog-backdrop'],

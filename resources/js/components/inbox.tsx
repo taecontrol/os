@@ -1,19 +1,13 @@
-import { router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
-import { Switch } from '@ui-sdk/react/switch';
-import { useState } from 'react';
 import type { ClientKey } from './clients';
-import { SafeMarkdown } from './markdown';
+import { clockTime, daysBetween, shortDate, type Now } from './clock';
+import { preloader } from './idle';
 import {
     ChevronRightIcon,
     ClientTile,
-    Notice,
     ScreenLink,
     Spinner,
-    SwitchTrack,
-    card,
     caution,
-    focusRing,
     groupRowButton,
     insetDivider,
     muted,
@@ -106,46 +100,37 @@ export interface InboxPageData {
     next: number | null;
 }
 
-const dayMs = 86_400_000;
-const hourMinute = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
-const monthDayYear = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+export const loadEntryDetail = preloader(() => import('./inbox-detail'));
 
-function startOfDay(date: Date) {
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+export function preloadEntryDetail() {
+    void loadEntryDetail().catch(() => undefined);
 }
 
-function dayDiff(from: Date, to: Date) {
-    return Math.round((startOfDay(to) - startOfDay(from)) / dayMs);
-}
-
-export function dayHeading(iso: string, now: Date) {
+export function dayHeading(iso: string, now: Now) {
     const date = new Date(iso);
-    const diff = dayDiff(date, now);
+    const diff = daysBetween(date, now.at, now.zone);
     if (diff === 0) return 'Today';
     if (diff === 1) return 'Yesterday';
-    return date.getFullYear() === now.getFullYear() ? monthDay.format(date) : monthDayYear.format(date);
+    return shortDate(date, now);
 }
 
-export function shortTime(iso: string, now: Date) {
+export function shortTime(iso: string, now: Now) {
     const date = new Date(iso);
-    const seconds = Math.max(0, Math.floor((now.getTime() - date.getTime()) / 1000));
-    if (dayDiff(date, now) === 0) {
+    const seconds = Math.max(0, Math.floor((now.at.getTime() - date.getTime()) / 1000));
+    if (daysBetween(date, now.at, now.zone) === 0) {
         if (seconds < 45) return 'now';
         if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
-        return hourMinute.format(date);
     }
-    return hourMinute.format(date);
+    return clockTime(date, now.zone);
 }
 
-function detailTime(iso: string, now: Date) {
+export function detailTime(iso: string, now: Now) {
     const date = new Date(iso);
-    const diff = dayDiff(date, now);
-    const clock = hourMinute.format(date);
+    const diff = daysBetween(date, now.at, now.zone);
+    const clock = clockTime(date, now.zone);
     if (diff === 0) return `Today at ${clock}`;
     if (diff === 1) return `Yesterday at ${clock}`;
-    const label = date.getFullYear() === now.getFullYear() ? monthDay.format(date) : monthDayYear.format(date);
-    return `${label} at ${clock}`;
+    return `${shortDate(date, now)} at ${clock}`;
 }
 
 export function shortReason(reason: EntryReason | null, isNotification = true) {
@@ -185,9 +170,9 @@ export function shortReason(reason: EntryReason | null, isNotification = true) {
     }
 }
 
-const notificationCapability = 'notifications.send';
+export const notificationCapability = 'notifications.send';
 
-function statusLabelOf(status: EntryStatus, isNotification: boolean) {
+export function statusLabelOf(status: EntryStatus, isNotification: boolean) {
     if (status === 'succeeded') return isNotification ? 'Sent' : 'Succeeded';
     if (status === 'in_progress') return isNotification ? 'Sending now' : 'In progress';
     if (status === 'refused') return 'Refused';
@@ -211,7 +196,7 @@ export function rowHeadline(entry: InboxEntrySummary | InboxEntryDetail) {
     return { text: 'Notification attempt', authoredByOs: true };
 }
 
-function shownSpace(entry: InboxEntrySummary | InboxEntryDetail) {
+export function shownSpace(entry: InboxEntrySummary | InboxEntryDetail) {
     return entry.status === 'refused' ? null : entry.space;
 }
 
@@ -230,124 +215,6 @@ export function EntryHeadline({ entry }: { entry: InboxEntrySummary | InboxEntry
             )}
         </>
     );
-}
-
-function explanationFor(entry: InboxEntryDetail): { title: string; body: string } | null {
-    const isNotification = entry.capability === notificationCapability;
-    if (entry.status === 'interrupted') {
-        return {
-            title: 'Outcome unconfirmed',
-            body: isNotification
-                ? 'OS stopped before it recorded what happened. The notification may or may not have reached your phone.'
-                : 'OS stopped before it recorded what happened. The request may or may not have completed.',
-        };
-    }
-    if (entry.status === 'in_progress') {
-        return isNotification
-            ? {
-                  title: 'Sending now',
-                  body: 'OS is delivering this notification to your phones right now.',
-              }
-            : {
-                  title: 'In progress',
-                  body: 'OS is handling this request right now.',
-              };
-    }
-    if (entry.status === 'succeeded') return null;
-
-    switch (entry.reason) {
-        case 'not_granted':
-            return isNotification
-                ? {
-                      title: 'OS didn’t send this',
-                      body: `${entry.connection.name} isn’t allowed to send you notifications, so this never reached your phone.`,
-                  }
-                : {
-                      title: 'OS refused this',
-                      body: `${entry.connection.name} isn’t allowed to do this, so nothing happened.`,
-                  };
-        case 'denied_by_grant':
-            return isNotification
-                ? {
-                      title: 'OS didn’t send this',
-                      body: `Notifications are blocked for ${entry.connection.name}, so nothing was sent.`,
-                  }
-                : {
-                      title: 'OS refused this',
-                      body: `This permission is blocked for ${entry.connection.name}, so nothing happened.`,
-                  };
-        case 'module_off':
-            return {
-                title: 'Turned off on this OS',
-                body: 'The person who runs this OS turned this off for now, so OS refused the request and nothing happened. Your permissions and data are kept, and it works again once it’s turned back on.',
-            };
-        case 'approval_unavailable':
-            return {
-                title: isNotification ? 'OS didn’t send this' : 'OS refused this',
-                body: 'This permission asks for your approval, and OS can’t ask for approval yet.',
-            };
-        case 'connection_revoked':
-            return {
-                title: 'Connection revoked',
-                body: `${entry.connection.name} was revoked before this request arrived, so OS refused it without reading the request.`,
-            };
-        case 'connection_expired':
-            return {
-                title: 'Connection expired',
-                body: `${entry.connection.name} had already expired when this request arrived, so OS refused it.`,
-            };
-        case 'client_blocked':
-            return {
-                title: 'App not allowed',
-                body: `The person who runs this OS doesn’t allow ${entry.connection.client} right now, so OS refused this request.`,
-            };
-        case 'no_recipients':
-            return {
-                title: 'No phone to reach',
-                body: 'None of your phones have notifications turned on in OS. Turn them on under This iPhone on Home.',
-            };
-        case 'timed_out':
-            return {
-                title: 'Delivery unconfirmed',
-                body: 'The push service didn’t confirm this notification in time, so it may or may not have arrived.',
-            };
-        case 'unreachable':
-            return {
-                title: 'Couldn’t reach your phones',
-                body: 'Apple’s push service didn’t accept this notification. You can still read it here.',
-            };
-        case 'not_configured':
-            return {
-                title: 'Notifications aren’t set up',
-                body: 'This OS installation doesn’t have a push key configured yet.',
-            };
-        case 'invalid_input':
-            return {
-                title: 'OS couldn’t accept the request',
-                body: isNotification
-                    ? `${entry.connection.name} sent notification parameters that didn’t pass OS’s checks, so nothing was sent.`
-                    : `${entry.connection.name} sent parameters that didn’t pass OS’s checks, so nothing happened.`,
-            };
-        case 'not_found':
-            return {
-                title: 'Item not found',
-                body: 'OS couldn’t find that item, so nothing changed.',
-            };
-        case 'version_conflict':
-            return {
-                title: 'Version did not match',
-                body: 'The item didn’t match the version this connection expected, so OS stopped without changing it.',
-            };
-        case 'internal':
-            return {
-                title: 'Something went wrong',
-                body: isNotification
-                    ? 'OS ran into an internal problem while handling this notification.'
-                    : 'OS ran into an internal problem while handling this request.',
-            };
-        default:
-            return null;
-    }
 }
 
 export function BellIcon({ allowed, className = '' }: { allowed: boolean; className?: string }) {
@@ -386,7 +253,7 @@ export function BellIcon({ allowed, className = '' }: { allowed: boolean; classN
     );
 }
 
-function StatusIcon({ status }: { status: EntryStatus }) {
+export function StatusIcon({ status }: { status: EntryStatus }) {
     if (status === 'in_progress') return <Spinner />;
     if (status === 'succeeded') {
         return (
@@ -439,42 +306,6 @@ function StatusIcon({ status }: { status: EntryStatus }) {
     );
 }
 
-function ShieldCheckIcon() {
-    return (
-        <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            className="size-3.5 shrink-0"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-        >
-            <path d="M8 1.75 13 3.8v3.7c0 3.3-2.1 5.6-5 6.75-2.9-1.15-5-3.45-5-6.75V3.8L8 1.75Z" />
-            <path d="m5.7 8.2 1.6 1.6 3.1-3.4" />
-        </svg>
-    );
-}
-
-function NoteBubbleIcon() {
-    return (
-        <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            className="size-3.5 shrink-0"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.5}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-        >
-            <path d="M2.5 3.5h11v7.5H6.8L3.5 13.5V11h-1V3.5Z" />
-            <path d="M5.5 6.5h5M5.5 8.8h3.5" />
-        </svg>
-    );
-}
-
 export function StatusLine({
     status,
     reason,
@@ -508,11 +339,13 @@ export function InboxRow({
     selected = false,
     now,
     onSelect,
+    onIntent,
 }: {
     entry: InboxEntrySummary;
     selected?: boolean;
-    now: Date;
+    now: Now;
     onSelect?: () => void;
+    onIntent?: () => void;
 }) {
     const headline = rowHeadline(entry);
     const content = (
@@ -553,6 +386,9 @@ export function InboxRow({
         return (
             <Button
                 onClick={onSelect}
+                onPointerEnter={onIntent}
+                onPointerDown={onIntent}
+                onFocus={onIntent}
                 data-entry={entry.id}
                 aria-current={selected ? 'true' : undefined}
                 className={rowClass}
@@ -564,437 +400,20 @@ export function InboxRow({
 
     return (
         <Button
-            render={<ScreenLink href={`/inbox/${entry.id}`} screen="Inbox" change="enter" />}
+            render={
+                <ScreenLink
+                    href={`/inbox/${entry.id}`}
+                    screen="Inbox"
+                    change="enter"
+                    onPointerEnter={preloadEntryDetail}
+                    onPointerDown={preloadEntryDetail}
+                    onFocus={preloadEntryDetail}
+                />
+            }
             data-entry={entry.id}
             className={rowClass}
         >
             {content}
         </Button>
-    );
-}
-
-type SaveState =
-    | { kind: 'idle' }
-    | { kind: 'saving'; target: boolean }
-    | { kind: 'confirming' }
-    | { kind: 'rejected'; message: string; target: boolean }
-    | { kind: 'unconfirmed' };
-
-function readAllowedFromProps(props: Record<string, unknown>, connectionId: number): boolean | undefined {
-    const connections = props.connections as { id: number; notificationsAllowed: boolean }[] | undefined;
-    const match = connections?.find((connection) => connection.id === connectionId);
-    if (match) return match.notificationsAllowed;
-    const selected = props.selectedEntry as { connection?: { id: number; notificationsAllowed: boolean } } | undefined;
-    if (selected?.connection?.id === connectionId) return selected.connection.notificationsAllowed;
-    return undefined;
-}
-
-export function NotificationPermissionControl({
-    connectionId,
-    connectionName,
-    clientName,
-    liveness,
-    allowed,
-    inlineNote,
-}: {
-    connectionId: number;
-    connectionName: string;
-    clientName: string;
-    liveness: Status;
-    allowed: boolean;
-    inlineNote?: string;
-}) {
-    const [save, setSave] = useState<SaveState>({ kind: 'idle' });
-    const ended = liveness === 'revoked' || liveness === 'ended';
-    const busy = save.kind === 'saving' || save.kind === 'confirming';
-
-    function confirmFromServer(target: boolean | null) {
-        setSave({ kind: 'confirming' });
-        router.reload({
-            onSuccess: (page) => {
-                router.flushAll();
-                const fresh = readAllowedFromProps(page.props as Record<string, unknown>, connectionId);
-                if (target !== null && fresh !== undefined && fresh !== target) {
-                    setSave({
-                        kind: 'rejected',
-                        message: 'Couldn’t save this permission.',
-                        target,
-                    });
-                } else {
-                    setSave({ kind: 'idle' });
-                }
-            },
-            onCancel: () => {
-                setSave({ kind: 'idle' });
-            },
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
-                setSave({ kind: 'unconfirmed' });
-                return false;
-            },
-            onNetworkError: () => {
-                setSave({ kind: 'unconfirmed' });
-                return false;
-            },
-        });
-    }
-
-    function submit(nextAllowed: boolean) {
-        if (busy || ended) return;
-        setSave({ kind: 'saving', target: nextAllowed });
-        const url = `/connections/${connectionId}/grants/notifications.send`;
-        const options = {
-            preserveScroll: true,
-            preserveState: true,
-            onSuccess: () => {
-                router.flushAll();
-                setSave({ kind: 'idle' });
-            },
-            onCancel: () => {
-                setSave({ kind: 'idle' });
-            },
-            onError: (errors: Record<string, string>) => {
-                setSave({
-                    kind: 'rejected',
-                    message: errors.mode ?? 'Couldn’t save this permission.',
-                    target: nextAllowed,
-                });
-            },
-            onHttpException: (response: { status: number }) => {
-                if (response.status === 401 || response.status === 419) return true;
-                confirmFromServer(nextAllowed);
-                return false;
-            },
-            onNetworkError: () => {
-                confirmFromServer(nextAllowed);
-                return false;
-            },
-        };
-
-        if (nextAllowed) {
-            router.put(url, { mode: 'allow' }, options);
-        } else {
-            router.delete(url, options);
-        }
-    }
-
-    const statusLabel =
-        save.kind === 'saving'
-            ? save.target
-                ? 'Allowing…'
-                : 'Turning off…'
-            : save.kind === 'confirming'
-              ? 'Checking…'
-              : save.kind === 'unconfirmed'
-                ? 'Status unknown'
-                : ended
-                  ? 'Not available'
-                  : allowed
-                    ? 'Allowed'
-                    : 'Off';
-
-    const showActiveStyle = allowed && !ended && !busy && save.kind !== 'unconfirmed';
-
-    return (
-        <div>
-            <div className="flex items-center gap-3 px-4 py-3">
-                <span
-                    aria-hidden="true"
-                    className={`grid size-9 shrink-0 place-items-center rounded-[9px] ${
-                        showActiveStyle
-                            ? 'bg-[oklch(0.95_0.05_150)] text-[oklch(0.42_0.11_150)] dark:bg-[oklch(0.3_0.06_150)] dark:text-[oklch(0.85_0.12_150)]'
-                            : 'bg-neutral-200/80 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
-                    }`}
-                >
-                    <BellIcon allowed={showActiveStyle} />
-                </span>
-                <div className="min-w-0 flex-1">
-                    <p className="text-[16px] leading-[21px] font-medium">Send you notifications</p>
-                    <p
-                        role="status"
-                        aria-live="polite"
-                        className={`flex items-center gap-1.5 text-[13px] leading-[18px] ${
-                            showActiveStyle
-                                ? 'font-medium text-[oklch(0.42_0.11_150)] dark:text-[oklch(0.85_0.12_150)]'
-                                : muted
-                        }`}
-                    >
-                        {busy ? <Spinner /> : null}
-                        <span>{statusLabel}</span>
-                    </p>
-                </div>
-                {ended || save.kind === 'unconfirmed' ? null : (
-                    <Switch
-                        checked={allowed}
-                        aria-disabled={busy || undefined}
-                        onCheckedChange={(checked) => submit(checked)}
-                        aria-label={`Allow ${connectionName} to send you notifications`}
-                        className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md aria-disabled:cursor-wait aria-disabled:opacity-60 ${focusRing}`}
-                    >
-                        <SwitchTrack />
-                    </Switch>
-                )}
-            </div>
-            {save.kind === 'rejected' ? (
-                <div className="mx-3 mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-[oklch(0.97_0.035_85)] px-3 py-2.5 text-[14px] leading-[19px] text-[oklch(0.4_0.08_70)] dark:bg-[oklch(0.25_0.04_80)] dark:text-[oklch(0.88_0.08_85)]">
-                    <p role="alert" className="min-w-0 flex-1 text-pretty">
-                        {save.message}
-                    </p>
-                    <Button
-                        onClick={() => submit(save.target)}
-                        className={`min-h-9 rounded-lg bg-black/[0.07] px-3 text-[14px] font-semibold hover:bg-black/[0.12] dark:bg-white/[0.12] dark:hover:bg-white/[0.18] ${focusRing}`}
-                    >
-                        Try again
-                    </Button>
-                </div>
-            ) : save.kind === 'unconfirmed' ? (
-                <div className="mx-3 mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-[oklch(0.97_0.035_85)] px-3 py-2.5 text-[14px] leading-[19px] text-[oklch(0.4_0.08_70)] dark:bg-[oklch(0.25_0.04_80)] dark:text-[oklch(0.88_0.08_85)]">
-                    <p role="alert" className="min-w-0 flex-1 text-pretty">
-                        Couldn’t confirm whether this changed. Check again when OS is reachable.
-                    </p>
-                    <Button
-                        onClick={() => confirmFromServer(null)}
-                        className={`min-h-9 rounded-lg bg-black/[0.07] px-3 text-[14px] font-semibold hover:bg-black/[0.12] dark:bg-white/[0.12] dark:hover:bg-white/[0.18] ${focusRing}`}
-                    >
-                        Check again
-                    </Button>
-                </div>
-            ) : null}
-            {save.kind === 'unconfirmed' ? null : (
-                <p className={`px-4 pb-3 pl-[64px] text-[13px] leading-[18px] text-pretty ${muted}`}>
-                    {ended
-                        ? 'Ended connections can’t be given permissions.'
-                        : inlineNote
-                          ? inlineNote
-                          : liveness === 'blocked'
-                            ? `${clientName} isn’t allowed right now. Your choice here applies once the person who runs this OS allows ${clientName} again.`
-                            : allowed
-                              ? `${connectionName} can send you notifications. It sees the tool the next time it refreshes its tool list.`
-                              : `New connections start with this off. If you allow it, ${connectionName} sees the notification tool the next time it refreshes its tool list.`}
-                </p>
-            )}
-        </div>
-    );
-}
-
-function SpaceIcon() {
-    return (
-        <svg
-            aria-hidden="true"
-            viewBox="0 0 20 20"
-            className="size-[18px] shrink-0"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-        >
-            <path d="M2.75 6.25a1.5 1.5 0 0 1 1.5-1.5h3.4l1.6 1.75h6.5a1.5 1.5 0 0 1 1.5 1.5v6.75a1.5 1.5 0 0 1-1.5 1.5H4.25a1.5 1.5 0 0 1-1.5-1.5Z" />
-        </svg>
-    );
-}
-
-function SpaceLine({ space }: { space: EntrySpace }) {
-    const content = (
-        <>
-            <span className="grid size-7 shrink-0 place-items-center rounded-[7px] bg-neutral-200/80 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
-                <SpaceIcon />
-            </span>
-            <span className="min-w-0 flex-1">
-                <span className={`block text-[12px] leading-[16px] ${muted}`}>Space</span>
-                <span
-                    className={`block text-[15px] leading-[20px] font-medium [overflow-wrap:anywhere] ${space.deleted ? muted : ''}`}
-                >
-                    {space.deleted ? `${space.name} (deleted)` : space.name}
-                </span>
-            </span>
-        </>
-    );
-    if (space.id === null || space.deleted) {
-        return (
-            <div className="mt-1">
-                <div className="flex items-center gap-2.5 px-2.5 py-2">{content}</div>
-                <p className={`px-2.5 text-[13px] leading-[18px] ${muted}`}>Deleted Space. Activity history is kept.</p>
-            </div>
-        );
-    }
-    return (
-        <Button
-            render={<ScreenLink href={`/spaces/${space.id}`} screen="Spaces" change="enter" />}
-            className={`mt-1 flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-neutral-100 active:bg-neutral-200/70 dark:hover:bg-neutral-800/70 ${focusRing}`}
-        >
-            {content}
-            <ChevronRightIcon />
-        </Button>
-    );
-}
-
-export function EntryDetailContent({
-    entry,
-    now,
-    refreshFailed = false,
-    onOpenConnection,
-}: {
-    entry: InboxEntryDetail;
-    now: Date;
-    refreshFailed?: boolean;
-    onOpenConnection?: (connectionId: number) => void;
-}) {
-    const headline = rowHeadline(entry).text;
-    const explanation = explanationFor(entry);
-    const hasClaims = entry.claims.purpose !== null || entry.claims.session !== null;
-    const isEnded = entry.connection.liveness === 'revoked' || entry.connection.liveness === 'ended';
-    const isNotification = entry.capability === notificationCapability;
-    const showInlineGrant = isNotification && entry.status === 'refused' && entry.reason === 'not_granted' && !isEnded;
-    const space = shownSpace(entry);
-
-    return (
-        <div className="space-y-4">
-            {refreshFailed ? (
-                <Notice announce>
-                    Couldn’t check for changes, so what you see may be out of date. OS keeps trying.
-                </Notice>
-            ) : null}
-            <div>
-                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] leading-[18px]">
-                    <StatusIcon status={entry.status} />
-                    <span
-                        className={
-                            entry.status === 'succeeded' || entry.status === 'in_progress'
-                                ? 'font-medium text-neutral-700 dark:text-neutral-300'
-                                : entry.status === 'interrupted'
-                                  ? `font-medium ${caution}`
-                                  : 'font-medium text-danger dark:text-danger-dark'
-                        }
-                    >
-                        {statusLabelOf(entry.status, isNotification)}
-                    </span>
-                    <span className={muted}>·</span>
-                    <time dateTime={entry.startedAt} className={muted}>
-                        {detailTime(entry.startedAt, now)}
-                    </time>
-                </div>
-                <h2 className="mt-1.5 text-[22px] leading-[28px] font-bold tracking-[-0.015em] [overflow-wrap:anywhere]">
-                    {headline}
-                </h2>
-                {onOpenConnection ? (
-                    <Button
-                        onClick={() => onOpenConnection(entry.connection.id)}
-                        className={`mt-3 flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left transition-colors hover:bg-neutral-100 active:bg-neutral-200/70 dark:hover:bg-neutral-800/70 ${focusRing}`}
-                    >
-                        <ClientTile
-                            client={entry.connection.clientKey}
-                            size={28}
-                            quiet={entry.connection.liveness !== 'active'}
-                        />
-                        <span className="min-w-0 flex-1">
-                            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span className="text-[15px] font-medium [overflow-wrap:anywhere]">
-                                    {entry.connection.name}
-                                </span>
-                                <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[oklch(0.42_0.11_150)] dark:text-[oklch(0.85_0.12_150)]">
-                                    <ShieldCheckIcon />
-                                    Verified by OS
-                                </span>
-                            </span>
-                        </span>
-                        <ChevronRightIcon />
-                    </Button>
-                ) : (
-                    <div className="mt-3 flex items-center gap-2.5 px-1">
-                        <ClientTile
-                            client={entry.connection.clientKey}
-                            size={28}
-                            quiet={entry.connection.liveness !== 'active'}
-                        />
-                        <span className="text-[15px] font-medium [overflow-wrap:anywhere]">
-                            {entry.connection.name}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[oklch(0.42_0.11_150)] dark:text-[oklch(0.85_0.12_150)]">
-                            <ShieldCheckIcon />
-                            Verified by OS
-                        </span>
-                    </div>
-                )}
-                {space ? <SpaceLine space={space} /> : null}
-            </div>
-
-            {explanation ? (
-                <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
-                    <div className="px-4 py-3.5">
-                        <h3 className="text-[15px] leading-[20px] font-semibold">{explanation.title}</h3>
-                        <p className={`mt-1 text-[14px] leading-[20px] text-pretty ${muted}`}>{explanation.body}</p>
-                    </div>
-                    {showInlineGrant ? (
-                        <div className="border-t border-neutral-200 dark:border-neutral-800">
-                            <NotificationPermissionControl
-                                key={entry.connection.id}
-                                connectionId={entry.connection.id}
-                                connectionName={entry.connection.name}
-                                clientName={entry.connection.client}
-                                liveness={entry.connection.liveness}
-                                allowed={entry.connection.notificationsAllowed}
-                                inlineNote={
-                                    entry.connection.notificationsAllowed
-                                        ? `You’ve allowed notifications since. ${entry.connection.name} can notify you on its next try. OS won’t resend this one.`
-                                        : `If you allow it, ${entry.connection.name} can notify you from its next try. OS won’t send this one.`
-                                }
-                            />
-                        </div>
-                    ) : null}
-                </div>
-            ) : null}
-
-            {entry.notification?.details ? (
-                <div>
-                    {entry.status === 'refused' ? (
-                        <p className={`mb-1.5 px-1 text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>
-                            Details it wanted to send
-                        </p>
-                    ) : null}
-                    <div className={`px-4 py-3.5 ${card} dark:bg-neutral-950/60`}>
-                        <SafeMarkdown content={entry.notification.details} />
-                    </div>
-                </div>
-            ) : null}
-
-            {hasClaims ? (
-                <div>
-                    <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-[12px] leading-[16px]">
-                        <span className={`font-medium tracking-[0.02em] uppercase ${muted}`}>The agent says</span>
-                        <span className="inline-flex items-center gap-1 font-medium text-neutral-700 dark:text-neutral-300">
-                            <NoteBubbleIcon />
-                            Not verified by OS
-                        </span>
-                    </div>
-                    <dl className="divide-y divide-dashed divide-neutral-300 rounded-[10px] border border-dashed border-neutral-300 bg-neutral-100/50 dark:divide-neutral-700 dark:border-neutral-700 dark:bg-neutral-950/40">
-                        {entry.claims.purpose ? (
-                            <div className="px-4 py-3">
-                                <dt className={`text-[12px] leading-[16px] ${muted}`}>Purpose</dt>
-                                <dd className="mt-0.5 text-[15px] leading-[21px] [overflow-wrap:anywhere]">
-                                    “{entry.claims.purpose}”
-                                </dd>
-                            </div>
-                        ) : null}
-                        {entry.claims.session ? (
-                            <div className="px-4 py-3">
-                                <dt className={`text-[12px] leading-[16px] ${muted}`}>Session</dt>
-                                <dd className="mt-0.5 font-mono text-[13.5px] leading-[20px] [overflow-wrap:anywhere]">
-                                    “{entry.claims.session}”
-                                </dd>
-                            </div>
-                        ) : null}
-                    </dl>
-                    <p className={`mt-1.5 px-1 text-[12.5px] leading-[18px] text-pretty ${muted}`}>
-                        OS verified which connection sent this. The agent wrote the words, and OS can’t confirm they’re
-                        true.
-                    </p>
-                </div>
-            ) : null}
-
-            <p className={`px-1 text-[12.5px] leading-[18px] ${muted}`}>
-                {entry.capability === notificationCapability ? 'Notification' : 'Attempt'} · Entry {entry.id}
-            </p>
-        </div>
     );
 }

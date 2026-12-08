@@ -2,9 +2,11 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::http::middleware::{ConvertEmptyStringsToNull, TrimStrings};
 use laravel::validation::PasswordRule;
 use laravel::{Application, inertia};
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 
 use crate::http::handlers::passwords;
-use crate::http::middleware::{HandleInertiaRequests, guard_mcp_origin};
+use crate::http::middleware::{HandleInertiaRequests, cache_build_assets, guard_mcp_origin};
 use crate::models::PrimaryUsers;
 use crate::modules::{self, Module, Modules};
 use crate::routes;
@@ -48,6 +50,14 @@ pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
         .with_middleware(|middleware, _| {
             middleware.replace(TrimStrings::except(["body"]));
             middleware.replace(ConvertEmptyStringsToNull::except(["body", "title"]));
+            middleware.append(laravel::http::layer(
+                CompressionLayer::new()
+                    .quality(CompressionLevel::Precise(4))
+                    .compress_when(
+                        DefaultPredicate::new().and(NotForContentType::const_new("application/octet-stream")),
+                    ),
+            ));
+            middleware.append(cache_build_assets);
             middleware.append(guard_mcp_origin);
             middleware.append(transfers::audit_rejected_payloads);
             middleware.web(|web| {

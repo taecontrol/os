@@ -3,7 +3,9 @@ import { Button } from '@ui-sdk/react/button';
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from '@ui-sdk/react/segmented-control';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { codePoints, sameName, type ClientKey } from '../../components/clients';
-import { Breakable, Group, TextRow, focusField } from '../../components/sheet';
+import { longDate, useNow, type Now } from '../../components/clock';
+import { Breakable } from '../../components/breakable';
+import { Group, TextRow, focusField } from '../../components/sheet';
 import {
     ClientTile,
     Fade,
@@ -38,14 +40,13 @@ interface Props {
     account: number;
     csrfToken: string;
     fields: [string, string][];
+    checkedAt: string;
 }
 
-const longDate = new Intl.DateTimeFormat('en', { month: 'long', day: 'numeric', year: 'numeric' });
+const dayMs = 86_400_000;
 
-function endsAfter(days: number) {
-    const ends = new Date();
-    ends.setDate(ends.getDate() + days);
-    return longDate.format(ends);
+function endsAfter(days: number, now: Now) {
+    return longDate(new Date(now.at.getTime() + days * dayMs), now.zone);
 }
 
 function nameProblem(name: string, limit: number) {
@@ -98,6 +99,7 @@ function NameCount({ name, limit }: { name: string; limit: number }) {
 export default function Consent(props: Props) {
     const [name, setName] = useState(props.name);
     const [lifetime, setLifetime] = useState(props.defaultLifetime);
+    const now = useNow(props.checkedAt);
     const [problem, setProblem] = useState<string>();
     const [busy, setBusy] = useState<Decision | null>(null);
     const form = useRef<HTMLFormElement>(null);
@@ -229,7 +231,7 @@ export default function Consent(props: Props) {
                                     Lasts
                                 </span>
                                 <span aria-live="polite" className={`text-[14px] leading-[22px] tabular-nums ${muted}`}>
-                                    <Fade on={String(lifetime)}>Ends {endsAfter(lifetime)}</Fade>
+                                    <Fade on={String(lifetime)}>Ends {endsAfter(lifetime, now)}</Fade>
                                 </span>
                             </div>
                             <SegmentedControl

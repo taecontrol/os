@@ -1,6 +1,14 @@
 import { router } from '@inertiajs/react';
-import type { ReactNode } from 'react';
-import type { Status } from './ui';
+import { memo, useMemo } from 'react';
+import { clockTime, daysBetween, shortDate, type Now } from './clock';
+import { preloader } from './idle';
+import { focusRing, type Status } from './ui';
+
+export const loadNoteEditor = preloader(() => import('./note-editor'));
+
+export function preloadNoteEditor() {
+    void loadNoteEditor().catch(() => undefined);
+}
 
 export interface NoteSpace {
     id: number;
@@ -59,48 +67,41 @@ export interface NoteFilters {
     tag: string | null;
 }
 
+export const editHeader = 'flex h-11 items-center justify-between gap-3';
+
+export const stickyEditHeader = `${editHeader} sticky top-0 z-20 -mx-[16px] box-content bg-neutral-50 px-[16px] mt-[calc(var(--safe-top)*-1)] pt-[var(--safe-top)] dark:bg-neutral-950`;
+
+const headerButton = `-mx-2 flex h-11 items-center rounded-lg px-2 text-[17px] disabled:opacity-50 ${focusRing}`;
+
+export const headerText = `${headerButton} text-neutral-700 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white`;
+
+export const headerStrong = `${headerButton} font-semibold text-neutral-900 hover:text-neutral-700 dark:text-neutral-100 dark:hover:text-white`;
+
 export const notesColumn = 'mx-auto w-full max-w-[640px]';
 
 export const notesMain =
     'px-[calc(var(--safe-left)+16px)] pt-[calc(var(--safe-top)+12px)] pb-[calc(var(--safe-bottom)+32px)] [view-transition-name:screen] roomy:pt-[max(7vh,32px)]';
 
-const dayMs = 86_400_000;
-const hourMinute = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
-const monthDayYear = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-
-function startOfDay(date: Date) {
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
-function daysBefore(date: Date, now: Date) {
-    return Math.round((startOfDay(now) - startOfDay(date)) / dayMs);
-}
-
 export type DayGroup = 'Today' | 'Yesterday' | 'Earlier';
 
-export function dayGroup(iso: string, now: Date): DayGroup {
-    const days = daysBefore(new Date(iso), now);
+export function dayGroup(iso: string, now: Now): DayGroup {
+    const days = daysBetween(new Date(iso), now.at, now.zone);
     if (days <= 0) return 'Today';
     if (days === 1) return 'Yesterday';
     return 'Earlier';
 }
 
-function calendarDay(date: Date, now: Date) {
-    return date.getFullYear() === now.getFullYear() ? monthDay.format(date) : monthDayYear.format(date);
+export function rowTime(iso: string, now: Now) {
+    const date = new Date(iso);
+    return daysBetween(date, now.at, now.zone) <= 1 ? clockTime(date, now.zone) : shortDate(date, now);
 }
 
-export function rowTime(iso: string, now: Date) {
+export function bylineTime(iso: string, now: Now) {
     const date = new Date(iso);
-    return daysBefore(date, now) <= 1 ? hourMinute.format(date) : calendarDay(date, now);
-}
-
-export function bylineTime(iso: string, now: Date) {
-    const date = new Date(iso);
-    const days = daysBefore(date, now);
-    if (days <= 0) return `Today, ${hourMinute.format(date)}`;
-    if (days === 1) return `Yesterday, ${hourMinute.format(date)}`;
-    return calendarDay(date, now);
+    const days = daysBetween(date, now.at, now.zone);
+    if (days <= 0) return `Today, ${clockTime(date, now.zone)}`;
+    if (days === 1) return `Yesterday, ${clockTime(date, now.zone)}`;
+    return shortDate(date, now);
 }
 
 const statusWords: Record<Status, string | null> = {
@@ -138,8 +139,24 @@ export function containsAll(text: string, terms: string[]) {
     return terms.every((term) => folded.includes(term));
 }
 
-export function Highlight({ text, terms }: { text: string; terms: string[] }): ReactNode {
-    if (terms.length === 0) return text;
+export const Highlight = memo(function Highlight({ text, terms }: { text: string; terms: string[] }) {
+    const pieces = useMemo(() => (terms.length === 0 ? null : highlightedPieces(text, terms)), [text, terms]);
+    if (pieces === null) return text;
+    return pieces.map((piece, index) =>
+        piece.marked ? (
+            <mark
+                key={index}
+                className="rounded-[3px] bg-[oklch(0.93_0.09_95)] text-inherit dark:bg-[oklch(0.42_0.08_90)] dark:text-white"
+            >
+                {piece.text}
+            </mark>
+        ) : (
+            <span key={index}>{piece.text}</span>
+        ),
+    );
+});
+
+function highlightedPieces(text: string, terms: string[]) {
     const characters = Array.from(text);
     const decomposed = characters.map((character) => character.normalize('NFKD').replace(/\p{M}/gu, ''));
     const origin: number[] = [];
@@ -175,18 +192,7 @@ export function Highlight({ text, terms }: { text: string; terms: string[] }): R
         if (last && last.marked === isMarked) last.text += character;
         else pieces.push({ text: character, marked: isMarked });
     });
-    return pieces.map((piece, index) =>
-        piece.marked ? (
-            <mark
-                key={index}
-                className="rounded-[3px] bg-[oklch(0.93_0.09_95)] text-inherit dark:bg-[oklch(0.42_0.08_90)] dark:text-white"
-            >
-                {piece.text}
-            </mark>
-        ) : (
-            <span key={index}>{piece.text}</span>
-        ),
-    );
+    return pieces;
 }
 
 export function notesHref(filters: Partial<NoteFilters>) {

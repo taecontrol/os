@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, memo, useMemo, type ReactNode } from 'react';
 
 type ListItem = { text: string; task: 'open' | 'done' | null };
 
@@ -250,8 +250,8 @@ function TaskBox({ done }: { done: boolean }) {
     );
 }
 
-export function SafeMarkdown({ content }: { content: string }) {
-    const blocks = parseBlocks(content);
+export const SafeMarkdown = memo(function SafeMarkdown({ content }: { content: string }) {
+    const blocks = useMemo(() => parseBlocks(content), [content]);
     return (
         <div className="space-y-3 text-[16px] leading-[24px] text-neutral-800 [overflow-wrap:anywhere] dark:text-neutral-200">
             {blocks.map((block, index) => {
@@ -365,4 +365,4 @@ export function SafeMarkdown({ content }: { content: string }) {
             })}
         </div>
     );
-}
+});

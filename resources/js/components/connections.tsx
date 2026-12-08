@@ -1,28 +1,27 @@
-import { router, usePage } from '@inertiajs/react';
+import { usePage } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
-import { DialogClose, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { sameName, type ClientKey } from './clients';
-import { BellIcon, EntryHeadline, NotificationPermissionControl, StatusLine, shortTime } from './inbox';
+import { daysBetween, shortDate, type Now } from './clock';
+import { deferredSheet } from './deferred-sheet';
+import { useFreshScreen } from './freshness';
+import { preloader } from './idle';
+import { BellIcon } from './inbox';
+import { prefetchConnectionAccess } from './space-grants';
 import { moveName, useSettled } from './list-motion';
-import { ConfirmAlert, ResponsiveSheet } from './overlays';
-import { useConnectionSpaces } from './spaces';
 import {
     ChevronRightIcon,
     ClientTile,
     CopyButton,
     Fade,
-    Notice,
     PlusIcon,
     ScreenLink,
-    StatusPill,
     card,
     caution,
     focusRing,
     groupRowButton,
     insetDivider,
     muted,
-    quietButton,
     type Status,
 } from './ui';
 
@@ -44,36 +43,17 @@ export interface ClientListing {
     allowed: boolean;
 }
 
-const dayLength = 86_400_000;
-const longestTimer = 2_147_483_647;
-const settleDelay = 1000;
-const retryDelay = 5000;
 const soonDays = 3;
 
-const monthDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
-const monthDayYear = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-
-function startOfDay(date: Date) {
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
-export function daysBetween(from: Date, to: Date) {
-    return Math.round((startOfDay(to) - startOfDay(from)) / dayLength);
-}
-
-function shortDate(date: Date, now: Date) {
-    return date.getFullYear() === now.getFullYear() ? monthDay.format(date) : monthDayYear.format(date);
-}
-
-function timeLeft(date: Date, now: Date) {
-    const days = daysBetween(now, date);
+export function timeLeft(date: Date, now: Now) {
+    const days = daysBetween(now.at, date, now.zone);
     if (days <= 0) return 'today';
     if (days === 1) return 'tomorrow';
     return `in ${days} days`;
 }
 
-function timeSince(date: Date, now: Date) {
-    const days = daysBetween(date, now);
+export function timeSince(date: Date, now: Now) {
+    const days = daysBetween(date, now.at, now.zone);
     if (days <= 0) return 'today';
     if (days === 1) return 'yesterday';
     return `${days} days ago`;
@@ -87,15 +67,15 @@ export function endedAt(connection: Connection) {
     return new Date(connection.revokedAt ?? connection.endsAt);
 }
 
-function endsSoon(connection: Connection, now: Date) {
-    return connection.liveness === 'active' && daysBetween(now, new Date(connection.endsAt)) <= soonDays;
+function endsSoon(connection: Connection, now: Now) {
+    return connection.liveness === 'active' && daysBetween(now.at, new Date(connection.endsAt), now.zone) <= soonDays;
 }
 
-function statusLine(connection: Connection, now: Date) {
+function statusLine(connection: Connection, now: Now) {
     if (connection.liveness === 'active') return `Ends ${timeLeft(new Date(connection.endsAt), now)}`;
     if (connection.liveness === 'blocked') return 'Blocked, app not allowed';
     const when = endedAt(connection);
-    const day = daysBetween(when, now) === 0 ? 'today' : shortDate(when, now);
+    const day = daysBetween(when, now.at, now.zone) === 0 ? 'today' : shortDate(when, now);
     return `${connection.liveness === 'revoked' ? 'Revoked' : 'Expired'} ${day}`;
 }
 
@@ -130,49 +110,6 @@ export function countsOf(list: Connection[]) {
     return { active, blocked, ended: list.length - active - blocked };
 }
 
-let rereadRestored: (() => void) | undefined;
-
-const navigationStartedAt = 0;
-let pageVisitStartedAt = navigationStartedAt;
-const rereadStartedAt = new WeakMap<object, number>();
-
-router.on('start', (event) => {
-    if (!event.detail.visit.async) pageVisitStartedAt = performance.now();
-});
-
-router.on('navigate', (event) => {
-    if (event.detail.type === 'history' || event.detail.cached) rereadRestored?.();
-});
-
-function rereadWhenRestored(read: () => void) {
-    rereadRestored = read;
-    return () => {
-        if (rereadRestored === read) rereadRestored = undefined;
-    };
-}
-
-function readStartOf(props: object) {
-    return rereadStartedAt.get(props) ?? pageVisitStartedAt;
-}
-
-function reread(onFailure: () => void) {
-    const startedAt = performance.now();
-    router.flushAll();
-    router.reload({
-        onBeforeUpdate: (page) => {
-            rereadStartedAt.set(page.props, startedAt);
-        },
-        onNetworkError: () => {
-            onFailure();
-            return false;
-        },
-        onHttpException: () => {
-            onFailure();
-            return false;
-        },
-    });
-}
-
 function untilNextEnd(connections: Connection[], checkedAt: string) {
     const checked = Date.parse(checkedAt);
     return connections
@@ -192,68 +129,20 @@ export function useFreshConnections() {
     return useFreshScreen(untilNextEnd(props.connections, props.checkedAt));
 }
 
-export function useFreshScreen(untilNextChange?: number) {
-    const { props } = usePage();
-    const [failedRefreshOf, setFailedRefreshOf] = useState<object | null>(null);
-    useEffect(() => {
-        let shown = true;
-        let timer: number | undefined;
-        const after = (delay: number) => {
-            window.clearTimeout(timer);
-            timer = window.setTimeout(check, Math.min(delay, longestTimer));
-        };
-        const check = () => {
-            window.clearTimeout(timer);
-            reread(() => {
-                if (!shown) return;
-                setFailedRefreshOf(props);
-                if (document.visibilityState === 'visible') after(retryDelay);
-            });
-        };
-        const returned = () => {
-            if (document.visibilityState === 'visible') check();
-        };
-        const restored = (event: PageTransitionEvent) => {
-            if (event.persisted) check();
-        };
-        if (untilNextChange !== undefined)
-            after(readStartOf(props) + untilNextChange + settleDelay - performance.now());
-        const forget = rereadWhenRestored(check);
-        document.addEventListener('visibilitychange', returned);
-        window.addEventListener('pageshow', restored);
-        return () => {
-            shown = false;
-            window.clearTimeout(timer);
-            forget();
-            document.removeEventListener('visibilitychange', returned);
-            window.removeEventListener('pageshow', restored);
-        };
-    }, [props, untilNextChange]);
-    return { refreshFailed: failedRefreshOf === props };
-}
-
-export function RefreshFailed({ announce = true }: { announce?: boolean }) {
-    return (
-        <div className="animate-note-in">
-            <Notice announce={announce}>
-                Couldn’t check for changes, so what you see may be out of date. OS keeps trying.
-            </Notice>
-        </div>
-    );
-}
-
 export function useRows(list: Connection[], hold: boolean) {
     const arranged = useSettled(list, hold, sameArrangement);
-    const current = new Map(list.map((connection) => [connection.id, connection]));
-    const fresh = (connections: Connection[]) =>
-        connections.map((connection) => current.get(connection.id) ?? connection);
-    const open = arranged.filter((connection) => !isEnded(connection)).sort(byNewest);
-    return {
-        active: fresh(open.filter((connection) => connection.liveness === 'active')),
-        blocked: fresh(open.filter((connection) => connection.liveness === 'blocked')),
-        ended: fresh(arranged.filter(isEnded).sort(endedNewest)),
-        twins: sharedNames(list),
-    };
+    return useMemo(() => {
+        const current = new Map(list.map((connection) => [connection.id, connection]));
+        const fresh = (connections: Connection[]) =>
+            connections.map((connection) => current.get(connection.id) ?? connection);
+        const open = arranged.filter((connection) => !isEnded(connection)).sort(byNewest);
+        return {
+            active: fresh(open.filter((connection) => connection.liveness === 'active')),
+            blocked: fresh(open.filter((connection) => connection.liveness === 'blocked')),
+            ended: fresh(arranged.filter(isEnded).sort(endedNewest)),
+            twins: sharedNames(list),
+        };
+    }, [list, arranged]);
 }
 
 export function ListCard({
@@ -275,13 +164,14 @@ export function ListCard({
 export function ConnectionRow({
     connection,
     twin,
+    now,
     onOpen,
 }: {
     connection: Connection;
     twin: boolean;
+    now: Now;
     onOpen: () => void;
 }) {
-    const now = new Date();
     const ended = isEnded(connection);
     const context = [
         sameName(connection.name, connection.client) ? null : connection.client,
@@ -290,6 +180,9 @@ export function ConnectionRow({
     return (
         <Button
             onClick={onOpen}
+            onPointerEnter={() => preloadConnection(connection.id)}
+            onPointerDown={() => preloadConnection(connection.id)}
+            onFocus={preloadConnectionSheet}
             data-connection={connection.id}
             data-move=""
             style={moveName(`row-${connection.id}`)}
@@ -336,226 +229,18 @@ export function ConnectionRow({
     );
 }
 
-function DetailRow({ label, value, note }: { label: string; value: string; note: string }) {
-    return (
-        <div
-            className={`${insetDivider} flex items-baseline justify-between gap-x-4 px-4 py-[11px] not-first:before:left-4 tight:flex-col`}
-        >
-            <dt className="text-[16px] leading-[22px]">{label}</dt>
-            <dd className={`text-right text-[16px] leading-[22px] tight:text-left ${muted}`}>
-                {value}
-                <span className="block text-[13px] leading-[18px]">{note}</span>
-            </dd>
-        </div>
-    );
+const loadConnectionDetail = preloader(() => import('./connection-detail'));
+
+function preloadConnectionSheet() {
+    void loadConnectionDetail().catch(() => undefined);
 }
 
-function RevokeAlert({
-    connection,
-    open,
-    onOpenChange,
-    onRevoke,
-    onClosed,
-    finalFocus,
-}: {
-    connection: Connection;
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
-    onRevoke: () => void;
-    onClosed: () => void;
-    finalFocus: () => HTMLElement | null;
-}) {
-    return (
-        <ConfirmAlert
-            open={open}
-            onOpenChange={onOpenChange}
-            onClosed={onClosed}
-            finalFocus={finalFocus}
-            title={`Revoke “${connection.name}”?`}
-            description={`${connection.client}’s next request to OS will fail. To use it again, connect again from ${connection.client}.`}
-            confirmLabel="Revoke"
-            onConfirm={onRevoke}
-        />
-    );
+function preloadConnection(connectionId: number) {
+    preloadConnectionSheet();
+    prefetchConnectionAccess(connectionId);
 }
 
-function Detail({
-    connection,
-    refreshFailed,
-    onRevoke,
-    onClose,
-}: {
-    connection: Connection;
-    refreshFailed: boolean;
-    onRevoke: () => void;
-    onClose: () => void;
-}) {
-    const [asking, setAsking] = useState(false);
-    const done = useRef<HTMLButtonElement>(null);
-    const revokeConfirmed = useRef(false);
-    const now = new Date();
-    const ended = isEnded(connection);
-    const connected = new Date(connection.connectedAt);
-    const ends = new Date(connection.endsAt);
-    const checkedAt = (usePage().props as { checkedAt?: string | number }).checkedAt;
-    const spaces = useConnectionSpaces(
-        connection,
-        `${connection.liveness}:${connection.notificationsAllowed}:${checkedAt ?? ''}`,
-    );
-    const latest = spaces.recent;
-    if (spaces.step) return spaces.step;
-    return (
-        <div className="mx-auto max-w-[420px]">
-            <div className="mt-4 flex items-start gap-3">
-                <ClientTile client={connection.clientKey} size={44} quiet={connection.liveness !== 'active'} />
-                <div className="min-w-0 flex-1">
-                    <DialogTitle className="text-[20px] leading-[25px] font-semibold [overflow-wrap:anywhere]">
-                        {connection.name}
-                    </DialogTitle>
-                    <DialogDescription
-                        className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] leading-[19px] ${muted}`}
-                    >
-                        {connection.client}
-                        <StatusPill status={connection.liveness} />
-                    </DialogDescription>
-                </div>
-            </div>
-            {refreshFailed ? (
-                <div className="mt-4">
-                    <RefreshFailed />
-                </div>
-            ) : null}
-            {connection.liveness === 'blocked' ? (
-                <div className="mt-4">
-                    <Notice tone="quiet">
-                        The person who runs this OS doesn’t allow {connection.client} right now, so OS refuses this
-                        connection. It works again if they allow {connection.client} before it ends.
-                    </Notice>
-                </div>
-            ) : null}
-            <p className={`mt-5 mb-1.5 px-1 text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>
-                Permissions
-            </p>
-            <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
-                <NotificationPermissionControl
-                    key={connection.id}
-                    connectionId={connection.id}
-                    connectionName={connection.name}
-                    clientName={connection.client}
-                    liveness={connection.liveness}
-                    allowed={connection.notificationsAllowed}
-                />
-            </div>
-            {spaces.section}
-            {latest.length > 0 ? (
-                <>
-                    <p className={`mt-5 mb-1.5 px-1 text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>
-                        Latest in Inbox
-                    </p>
-                    <div className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
-                        {latest.map((entry) => (
-                            <Button
-                                key={entry.id}
-                                render={
-                                    <ScreenLink
-                                        href={`/inbox/${entry.id}`}
-                                        screen="Inbox"
-                                        change="enter"
-                                        onClick={onClose}
-                                    />
-                                }
-                                className={`${groupRowButton} ${insetDivider} flex items-center gap-3 px-4 py-2.5 not-first:before:left-4`}
-                            >
-                                <span className="min-w-0 flex-1">
-                                    <span className="flex items-baseline justify-between gap-2">
-                                        <span className="truncate text-[15px] leading-[20px] font-medium">
-                                            <EntryHeadline entry={entry} />
-                                        </span>
-                                        <time
-                                            dateTime={entry.startedAt}
-                                            className={`shrink-0 text-[12px] tabular-nums ${muted}`}
-                                        >
-                                            {shortTime(entry.startedAt, now)}
-                                        </time>
-                                    </span>
-                                    <StatusLine
-                                        status={entry.status}
-                                        reason={entry.reason}
-                                        capability={entry.capability}
-                                    />
-                                </span>
-                                <ChevronRightIcon />
-                            </Button>
-                        ))}
-                    </div>
-                </>
-            ) : null}
-            <p className={`mt-5 mb-1.5 px-1 text-[12px] font-medium tracking-[0.02em] uppercase ${muted}`}>
-                Connection
-            </p>
-            <dl className={`overflow-hidden ${card} dark:bg-neutral-950/60`}>
-                <DetailRow label="Connected" value={monthDayYear.format(connected)} note={timeSince(connected, now)} />
-                <Fade on={connection.liveness} tag="div" className={`${insetDivider} before:left-4`}>
-                    {connection.liveness === 'revoked' && connection.revokedAt ? (
-                        <DetailRow
-                            label="Revoked"
-                            value={monthDayYear.format(new Date(connection.revokedAt))}
-                            note={timeSince(new Date(connection.revokedAt), now)}
-                        />
-                    ) : connection.liveness === 'ended' ? (
-                        <DetailRow label="Expired" value={monthDayYear.format(ends)} note={timeSince(ends, now)} />
-                    ) : (
-                        <DetailRow label="Ends" value={monthDayYear.format(ends)} note={timeLeft(ends, now)} />
-                    )}
-                </Fade>
-            </dl>
-            <Fade on={ended ? 'ended' : 'open'} tag="div" className="mt-4 grid min-h-11 items-center">
-                {ended ? (
-                    <p className={`px-1 text-[13px] leading-[18px] text-pretty ${muted}`}>
-                        This connection can’t be used again. To reconnect, start from {connection.client}.
-                    </p>
-                ) : (
-                    <Button
-                        onClick={() => {
-                            revokeConfirmed.current = false;
-                            setAsking(true);
-                        }}
-                        className={`h-11 w-full rounded-[10px] bg-white text-[16px] font-medium text-danger ring-1 ring-black/[0.07] transition-colors duration-150 hover:bg-neutral-50 active:bg-neutral-100 dark:bg-neutral-950/60 dark:text-danger-dark dark:ring-white/[0.07] dark:hover:bg-neutral-950 ${focusRing}`}
-                    >
-                        Revoke connection
-                    </Button>
-                )}
-            </Fade>
-            <DialogClose ref={done} className={`${quietButton} mt-2`}>
-                Done
-            </DialogClose>
-            <RevokeAlert
-                connection={connection}
-                open={asking && !ended}
-                onOpenChange={setAsking}
-                onRevoke={() => {
-                    revokeConfirmed.current = true;
-                    onRevoke();
-                }}
-                finalFocus={() => (revokeConfirmed.current ? done.current : null)}
-                onClosed={() => done.current?.scrollIntoView({ block: 'nearest' })}
-            />
-        </div>
-    );
-}
-
-function discardReadsOlderThanShown() {
-    router.flushAll();
-    router.cancelAll({ sync: false, prefetch: false });
-}
-
-function revoke(id: number) {
-    router.post(
-        `/connections/${id}/revocation`,
-        {},
-        { preserveScroll: true, preserveState: true, onSuccess: discardReadsOlderThanShown },
-    );
-}
+const ConnectionSheet = deferredSheet(loadConnectionDetail, (module) => module.ConnectionSheet);
 
 export function useConnectionSheet(list: Connection[], refreshFailed: boolean, initialOpenId: number | null = null) {
     const [openId, setOpenId] = useState<number | null>(initialOpenId);
@@ -563,21 +248,13 @@ export function useConnectionSheet(list: Connection[], refreshFailed: boolean, i
     const [holding, setHolding] = useState(initialOpenId !== null);
     const shown = list.find((connection) => connection.id === shownId);
     const sheet = (
-        <ResponsiveSheet
+        <ConnectionSheet
             open={openId !== null}
-            onOpenChange={(next) => !next && setOpenId(null)}
+            connection={shown}
+            refreshFailed={refreshFailed}
+            onClose={() => setOpenId(null)}
             onClosed={() => setHolding(false)}
-        >
-            {shown ? (
-                <Detail
-                    key={shown.id}
-                    connection={shown}
-                    refreshFailed={refreshFailed}
-                    onRevoke={() => revoke(shown.id)}
-                    onClose={() => setOpenId(null)}
-                />
-            ) : null}
-        </ResponsiveSheet>
+        />
     );
     function open(id: number) {
         setShownId(id);

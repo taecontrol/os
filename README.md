@@ -25,6 +25,10 @@ Open `http://localhost:8000` in your browser. `laravel dev` starts the Rust web 
 
 No agent can connect until you allow its app. To connect Claude Code or Codex to your local installation, set `ALLOWED_CLIENTS=claude-code,codex` in `.env`, then add `http://localhost:8000/mcp` as an MCP server in the app. Each user finds the steps under Connect an agent in OS.
 
+## See changes live
+
+Open screens refresh when a user comes back to them. To also update them the moment an agent acts, run a local Reverb server: set `BROADCAST_CONNECTION=reverb` and choose your own `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET` in `.env`, then run `laravel reverb:start` next to `laravel dev`. Browsers receive only `REVERB_APP_KEY`, and the updates carry no data: each open screen fetches its own changes.
+
 ## Turn on notifications
 
 Users turn notifications on for each iPhone from Home, in OS opened from the Home Screen on iOS 18.4 or later. The installation needs a push key first. Write one to a new file, put its contents in `VAPID_PRIVATE_KEY`, then delete the file:
@@ -75,7 +79,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 pnpm run types:check
 pnpm run check
-pnpm run build
+pnpm run build:ssr
+pnpm run test:browser
 ```
 
 ## Deploy to Laravel Cloud

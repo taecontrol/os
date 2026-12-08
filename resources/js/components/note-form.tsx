@@ -1,8 +1,20 @@
 import { Button } from '@ui-sdk/react/button';
 import { Input } from '@ui-sdk/react/input';
 import { Textarea } from '@ui-sdk/react/textarea';
-import { Suspense, lazy, useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import {
+    Suspense,
+    lazy,
+    useId,
+    useImperativeHandle,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type ReactNode,
+    type Ref,
+} from 'react';
+import { useHydrated } from './hydration';
 import { SafeMarkdown } from './markdown';
+import { loadNoteEditor } from './notes';
 import { focusRing, muted } from './ui';
 
 export interface NoteBodyHandle {
@@ -14,13 +26,7 @@ export interface TagEditorHandle {
     commit: () => { ok: boolean; tags: string[] };
 }
 
-const loadEditor = () => import('./note-editor');
-
-const NoteBodyEditor = lazy(loadEditor);
-
-export function preloadNoteEditor() {
-    void loadEditor();
-}
+const NoteBodyEditor = lazy(loadNoteEditor);
 
 export const tagsMax = 16;
 const tagPattern = /^[\p{L}\p{Nd}_-]{1,32}$/u;
@@ -36,16 +42,6 @@ export function tagProblem(tag: string, tags: string[]) {
     return null;
 }
 
-export const editHeader = 'flex h-11 items-center justify-between gap-3';
-
-export const stickyEditHeader = `${editHeader} sticky top-0 z-20 -mx-[16px] box-content bg-neutral-50 px-[16px] mt-[calc(var(--safe-top)*-1)] pt-[var(--safe-top)] dark:bg-neutral-950`;
-
-const headerButton = `-mx-2 flex h-11 items-center rounded-lg px-2 text-[17px] disabled:opacity-50 ${focusRing}`;
-
-export const headerText = `${headerButton} text-neutral-700 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white`;
-
-export const headerStrong = `${headerButton} font-semibold text-neutral-900 hover:text-neutral-700 dark:text-neutral-100 dark:hover:text-white`;
-
 export function TitleField({
     value,
     onChange,
@@ -57,9 +53,14 @@ export function TitleField({
     error?: string;
     autoFocus?: boolean;
 }) {
+    const field = useRef<HTMLTextAreaElement | null>(null);
+    useLayoutEffect(() => {
+        if (autoFocus) field.current?.focus({ preventScroll: true });
+    }, []);
     return (
         <>
             <Textarea
+                ref={field}
                 autoResize
                 rows={1}
                 value={value}
@@ -72,7 +73,6 @@ export function TitleField({
                 aria-label="Title"
                 aria-invalid={error ? true : undefined}
                 aria-describedby={error ? 'note-title-error' : undefined}
-                autoFocus={autoFocus}
                 enterKeyHint="next"
                 className="mt-1 block w-full resize-none overflow-hidden bg-transparent p-0 text-[clamp(24px,7.5vw,30px)] leading-[1.2] font-bold tracking-[-0.02em] [overflow-wrap:anywhere] text-neutral-900 outline-none placeholder:text-neutral-300 dark:text-neutral-100 dark:placeholder:text-neutral-600"
             />
@@ -254,19 +254,24 @@ export function NoteBody({
     placeholder: string;
     ref?: Ref<NoteBodyHandle>;
 }) {
+    const hydrated = useHydrated();
     return (
         <>
-            <Suspense fallback={<BodyFallback initial={initial} />}>
-                <NoteBodyEditor
-                    ref={ref}
-                    initial={initial}
-                    label="Note text"
-                    placeholder={placeholder}
-                    invalid={error !== undefined}
-                    describedBy={error ? 'note-body-error' : undefined}
-                    onChange={onChange}
-                />
-            </Suspense>
+            {hydrated ? (
+                <Suspense fallback={<BodyFallback initial={initial} />}>
+                    <NoteBodyEditor
+                        ref={ref}
+                        initial={initial}
+                        label="Note text"
+                        placeholder={placeholder}
+                        invalid={error !== undefined}
+                        describedBy={error ? 'note-body-error' : undefined}
+                        onChange={onChange}
+                    />
+                </Suspense>
+            ) : (
+                <BodyFallback initial={initial} />
+            )}
             {error ? <FieldError id="note-body-error">{error}</FieldError> : null}
         </>
     );
@@ -275,8 +280,8 @@ export function NoteBody({
 function BodyFallback({ initial }: { initial: string }) {
     return (
         <div aria-busy="true" className="mt-3">
-            <div className="h-11 py-1">
-                <div className="h-full rounded-[10px] bg-white ring-1 ring-black/[0.07] dark:bg-neutral-900 dark:ring-white/[0.08]" />
+            <div className="py-1">
+                <div className="h-11 rounded-[10px] bg-white ring-1 ring-black/[0.07] dark:bg-neutral-900 dark:ring-white/[0.08]" />
             </div>
             <div className="mt-3 min-h-[30vh]">
                 {initial.trim() !== '' ? <SafeMarkdown content={initial} /> : <p className={muted}>Loading editor…</p>}

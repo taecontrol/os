@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -38,15 +38,19 @@ export function useSettled<T>(value: T, hold: boolean, arranged: (a: T, b: T) =>
 }
 
 export function useMedia(query: string) {
-    const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
-    useEffect(() => {
-        const media = window.matchMedia(query);
-        const update = () => setMatches(media.matches);
-        update();
-        media.addEventListener('change', update);
-        return () => media.removeEventListener('change', update);
-    }, [query]);
-    return matches;
+    const subscribe = useCallback(
+        (notify: () => void) => {
+            const media = window.matchMedia(query);
+            media.addEventListener('change', notify);
+            return () => media.removeEventListener('change', notify);
+        },
+        [query],
+    );
+    return useSyncExternalStore(
+        subscribe,
+        () => window.matchMedia(query).matches,
+        () => false,
+    );
 }
 
 export function moveName(name: string) {

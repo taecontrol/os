@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::capabilities::{self, Capability, CapabilityKey, Catalog, Owner, Scope, Tool};
 use crate::config::database::reserve_sqlite_writer;
+use crate::events::{self, ConnectionsUpdated, SpacesUpdated};
 use crate::models::{Connection, Grant, GrantMode, Liveness, Space};
 use crate::modules;
 use crate::notifications;
@@ -165,7 +166,7 @@ pub async fn set(
     let key = capability.key().as_str();
     let settable_modes = capability.settable_modes();
 
-    db::transaction_with_attempts(3, async |_| {
+    let change = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
@@ -201,7 +202,9 @@ pub async fn set(
 
         Ok(Change::Applied)
     })
-    .await
+    .await?;
+
+    Ok(announced(owner_id, change).await)
 }
 
 pub async fn remove(
@@ -219,7 +222,7 @@ pub async fn remove(
     }
     let key = capability.key().as_str();
 
-    db::transaction_with_attempts(3, async |_| {
+    let change = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
@@ -237,7 +240,9 @@ pub async fn remove(
 
         Ok(Change::Applied)
     })
-    .await
+    .await?;
+
+    Ok(announced(owner_id, change).await)
 }
 
 pub async fn clear_space(owner_id: i64, connection_id: i64, space: SpaceId) -> laravel::Result<Change> {
@@ -250,7 +255,7 @@ pub async fn clear_space(owner_id: i64, connection_id: i64, space: SpaceId) -> l
         .collect();
     let scope = GrantScope::Space(space);
 
-    db::transaction_with_attempts(3, async |_| {
+    let change = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
         if let Some(refused) = lock_open_target(owner_id, connection_id, scope).await? {
             return Ok(refused);
@@ -271,7 +276,17 @@ pub async fn clear_space(owner_id: i64, connection_id: i64, space: SpaceId) -> l
 
         Ok(Change::Applied)
     })
-    .await
+    .await?;
+
+    Ok(announced(owner_id, change).await)
+}
+
+async fn announced(owner_id: i64, change: Change) -> Change {
+    if change == Change::Applied {
+        events::publish(ConnectionsUpdated { user_id: owner_id }).await;
+        events::publish(SpacesUpdated { user_id: owner_id }).await;
+    }
+    change
 }
 
 pub(crate) async fn standing_locked(

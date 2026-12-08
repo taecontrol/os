@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { type Browser, chromium } from 'playwright';
+import { type Browser, type Page, chromium } from 'playwright';
 import { Installation, password } from './installation.ts';
+
+async function waitForSwitchSettled(page: Page, expected: 'true' | 'false') {
+    await page.waitForFunction((target) => {
+        const toggle = document.querySelector('[role=dialog] [role=switch]');
+        return toggle?.getAttribute('aria-checked') === target && toggle.getAttribute('aria-disabled') === null;
+    }, expected);
+}
 
 let browser: Browser;
 let installation: Installation;
@@ -109,9 +116,7 @@ void test('users can allow notifications from a refused inbox entry and manage p
     assert.equal(installation.grantMode(active, 'notifications.send'), null);
 
     await inlineSwitch.click();
-    await page.waitForFunction(
-        () => document.querySelector('[role=dialog] [role=switch]')?.getAttribute('aria-checked') === 'true',
-    );
+    await waitForSwitchSettled(page, 'true');
     assert.equal(installation.grantMode(active, 'notifications.send'), 'allow');
 
     await page.goto(`/connections/${active}`);
@@ -120,9 +125,7 @@ void test('users can allow notifications from a refused inbox entry and manage p
     const connSwitch = connDialog.getByRole('switch', { name: 'Send you notifications' });
     assert.equal(await connSwitch.getAttribute('aria-checked'), 'true');
     await connSwitch.click();
-    await page.waitForFunction(
-        () => document.querySelector('[role=dialog] [role=switch]')?.getAttribute('aria-checked') === 'false',
-    );
+    await waitForSwitchSettled(page, 'false');
     assert.equal(installation.grantMode(active, 'notifications.send'), null);
 
     await page.goto(`/connections/${ended}`);
@@ -197,17 +200,13 @@ void test('permission switch reconciles lost responses after commit, handles off
 
     await toggle.focus();
     await page.keyboard.press('Space');
-    await page.waitForFunction(
-        () => document.querySelector('[role=dialog] [role=switch]')?.getAttribute('aria-checked') === 'true',
-    );
+    await waitForSwitchSettled(page, 'true');
     assert.equal(installation.grantMode(conn, 'notifications.send'), 'allow');
     assert.equal(await dialog.getByRole('alert').count(), 0);
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'switch');
 
     await page.keyboard.press('Space');
-    await page.waitForFunction(
-        () => document.querySelector('[role=dialog] [role=switch]')?.getAttribute('aria-checked') === 'false',
-    );
+    await waitForSwitchSettled(page, 'false');
     assert.equal(installation.grantMode(conn, 'notifications.send'), null);
 
     await context.setOffline(true);
@@ -254,9 +253,7 @@ void test('permission switch reconciles lost responses after commit, handles off
     const secondSwitch = dialog.getByRole('switch', { name: /Claude Desktop/ });
     assert.equal(await secondSwitch.getAttribute('aria-disabled'), null);
     await secondSwitch.click();
-    await page.waitForFunction(
-        () => document.querySelector('[role=dialog] [role=switch]')?.getAttribute('aria-checked') === 'true',
-    );
+    await waitForSwitchSettled(page, 'true');
     assert.equal(installation.grantMode(secondConn, 'notifications.send'), 'allow');
 
     await context.close();

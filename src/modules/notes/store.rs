@@ -8,6 +8,7 @@ use serde::{Serialize, Serializer};
 use super::recall;
 use super::text::{self, Body, Tags, Terms, Title};
 use crate::config::database::reserve_sqlite_writer;
+use crate::events::{self, NotesUpdated};
 use crate::gate::Admission;
 use crate::models::{Connection, Liveness, Space, User};
 
@@ -564,10 +565,13 @@ pub async fn get(within: &Within, id: NoteId) -> laravel::Result<Option<Note>> {
 }
 
 pub async fn tags(within: &Within) -> laravel::Result<Vec<String>> {
-    let mut tags: Vec<String> = db::table("note_tags")
+    let mut query = db::table("note_tags")
         .use_write_connection()
-        .filter(col("note_tags.user_id").eq(within.user_id))
-        .filter(col("note_tags.note_id").is_in(within.notes().select(["notes.id"])))
+        .filter(col("note_tags.user_id").eq(within.user_id));
+    if within.spaces.is_some() {
+        query = query.filter(col("note_tags.note_id").is_in(within.notes().select(["notes.id"])));
+    }
+    let mut tags: Vec<String> = query
         .select(["note_tags.tag"])
         .distinct()
         .order_by("note_tags.tag")
@@ -720,6 +724,7 @@ pub async fn create_once(place: &InSpace, draft: &Draft, submission_key: Option<
     if rewritten {
         recall::note_changed(place.user_id, receipt.id).await;
     }
+    events::publish(NotesUpdated { user_id: place.user_id }).await;
     Ok(receipt)
 }
 
@@ -781,6 +786,9 @@ pub async fn update(
     if rewritten && matches!(written, Written::Done(_)) {
         recall::note_changed(place.user_id, id).await;
     }
+    if matches!(written, Written::Done(_)) {
+        events::publish(NotesUpdated { user_id: place.user_id }).await;
+    }
     Ok(written)
 }
 
@@ -825,6 +833,9 @@ pub async fn delete(place: &InSpace, id: NoteId, expected_version: i64) -> larav
             .map(|claim_id| crate::storage_claims::object_key(claim_id))
             .collect();
         crate::storage_claims::delete_objects(&keys).await;
+    }
+    if matches!(written, Written::Done(_)) {
+        events::publish(NotesUpdated { user_id: place.user_id }).await;
     }
 
     Ok(written)

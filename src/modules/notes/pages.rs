@@ -14,9 +14,10 @@ use super::attachments::{
 };
 use super::store::{self, Author, Cursor, Draft, Filter, InSpace, NoteId, Patch, SpaceRef, Summary, Within, Written};
 use super::text::{Body, Problem, Tags, Terms, Title};
+use crate::events::Changes;
 use crate::http::handlers::space_grants;
 use crate::models::{Liveness, User};
-use crate::modules::{self, Switch};
+use crate::modules::{self, ModuleKey, Switch};
 use crate::spaces;
 
 const PAGE_SIZE: u64 = 30;
@@ -166,7 +167,8 @@ pub struct HomeSummary {
 }
 
 pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query<NotesQuery>) -> laravel::Result<Page> {
-    let spaces = spaces::listed(user.id).await?;
+    let owned = Within::owner(&user);
+    let (spaces, paused) = tokio::try_join!(spaces::listed(user.id), is_paused())?;
     let missing_space = query
         .space
         .is_some_and(|id| !spaces.iter().any(|listed| listed.id == id));
@@ -186,32 +188,32 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
     let (notes, next_cursor, available_tags) = if missing_space {
         (Vec::new(), None, Vec::new())
     } else {
-        let found = store::search(&within, &filter).await?;
+        let (found, available_tags) = tokio::try_join!(store::search(&within, &filter), store::tags(&within))?;
         let notes: Vec<Listed> = found.notes.into_iter().map(Listed::from).collect();
-        let available_tags = store::tags(&within).await?;
         (notes, found.next, available_tags)
     };
 
+    let changes = Changes::of(user.id);
     let page = inertia::render(
         "Notes/Index",
         props! {
             account => user.id,
             nextCursor => next_cursor,
-            total => store::count(&Within::owner(&user)).await?,
-            spaces => spaces,
-            tags => available_tags,
+            total => inertia::lazy(async move || store::count(&owned).await).live(changes.notes()?),
+            spaces => inertia::live(spaces, changes.spaces()?),
+            tags => inertia::live(available_tags, changes.notes()?),
             filters => Filters {
                 query: raw_query,
                 space: query.space,
                 tag: filter.tags.names().into_iter().next(),
             },
-            paused => is_paused().await?,
-            checkedAt => laravel::now().timestamp(),
+            paused => paused,
+            checkedAt => inertia::live(laravel::now().timestamp(), changes.notes()?).live(changes.spaces()?),
         },
     )
     .with_header("cache-control", "private, no-store");
     let page = if missing_space || query.cursor.is_none() {
-        page.with("notes", notes)
+        page.with("notes", inertia::live(notes, changes.notes()?).live(changes.spaces()?))
     } else {
         page.with("notes", inertia::merge(notes))
     };
@@ -227,14 +229,22 @@ pub async fn show(
     let Some(id) = NoteId::parse(id) else {
         laravel::abort!(404);
     };
-    let Some(note) = store::get(&Within::owner(&user), id).await? else {
+    let upload_key = request.header("x-upload-key").and_then(UploadKey::parse);
+    let within = Within::owner(&user);
+    let (note, confirmed_upload, listed_attachments, paused) = tokio::try_join!(
+        store::get(&within, id),
+        async {
+            match &upload_key {
+                Some(key) => attachments::find_owner_upload(user.id, id, key).await,
+                None => Ok(None),
+            }
+        },
+        attachments::list(&within, id),
+        is_paused()
+    )?;
+    let Some(note) = note else {
         laravel::abort!(404);
     };
-    let confirmed_upload = match request.header("x-upload-key").and_then(UploadKey::parse) {
-        Some(key) => attachments::find_owner_upload(user.id, id, &key).await?,
-        None => None,
-    };
-    let listed_attachments = attachments::list(&Within::owner(&user), id).await?;
     let mut authors = vec![note.created_by, note.edited_by];
     authors.extend(listed_attachments.iter().map(|attachment| attachment.added_by));
     let named = store::connections_named(user.id, &authors).await?;
@@ -279,7 +289,7 @@ pub async fn show(
             attachmentMaxBytes => attachments::max_bytes(),
             confirmedUpload => confirmed_upload,
             tags => inertia::optional(async move || store::tags(&Within::owner(&user)).await),
-            paused => is_paused().await?,
+            paused => paused,
             checkedAt => laravel::now().timestamp(),
         },
     )
@@ -291,10 +301,12 @@ pub async fn create(
     Query(query): Query<NewNoteQuery>,
     request: Request,
 ) -> laravel::Result<Response> {
-    let spaces = spaces::listed(user.id).await?;
     if space_grants::wants_json(&request) {
+        let spaces = spaces::listed(user.id).await?;
         return Ok(private_json(json!({ "spaces": spaces })));
     }
+    let within = Within::owner(&user);
+    let (spaces, tags, paused) = tokio::try_join!(spaces::listed(user.id), store::tags(&within), is_paused())?;
     let space = query
         .space
         .filter(|id| spaces.iter().any(|listed| listed.id == *id))
@@ -306,8 +318,8 @@ pub async fn create(
             account => user.id,
             space => space,
             spaces => spaces,
-            tags => store::tags(&Within::owner(&user)).await?,
-            paused => is_paused().await?,
+            tags => tags,
+            paused => paused,
         },
     )
     .with_header("cache-control", "private, no-store")
@@ -497,8 +509,8 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-pub async fn home(user: &User) -> laravel::Result<Option<HomeSummary>> {
-    let Some(switch) = modules::installed_switch(KEY).await? else {
+pub async fn home(user: &User, on: &[ModuleKey]) -> laravel::Result<Option<HomeSummary>> {
+    let Some(switch) = modules::switch_among(KEY, on).await? else {
         return Ok(None);
     };
 

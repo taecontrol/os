@@ -7,14 +7,20 @@ import {
     NoteBody,
     TagEditor,
     TitleField,
-    editHeader,
-    headerStrong,
-    headerText,
-    stickyEditHeader,
     type NoteBodyHandle,
     type TagEditorHandle,
 } from '../../components/note-form';
-import { draftKey, notesColumn, notesMain, type NoteSpace } from '../../components/notes';
+import {
+    draftKey,
+    editHeader,
+    headerStrong,
+    headerText,
+    notesColumn,
+    notesMain,
+    stickyEditHeader,
+    type NoteSpace,
+} from '../../components/notes';
+import { screenChange } from '../../components/motion';
 import { ConfirmAlert } from '../../components/overlays';
 import {
     BackButton,
@@ -123,7 +129,7 @@ function NewNoteForm({ space, spaces, tags }: { space: number; spaces: NoteSpace
     }
 
     function leave() {
-        router.visit('/notes');
+        router.visit('/notes', { viewTransition: screenChange('leave') });
     }
 
     function cancel() {
