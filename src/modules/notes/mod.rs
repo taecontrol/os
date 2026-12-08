@@ -1,4 +1,5 @@
 pub mod attachments;
+pub mod import_nook;
 pub mod pages;
 pub mod recall;
 pub mod store;
@@ -47,5 +48,6 @@ pub fn module() -> Module {
             mount.agent_transfer_routes(transfers::routes(uploads));
             mount.schedule().job(recall::EmbedStaleNotes).daily();
             mount.commands().add::<recall::EmbedStale>();
+            mount.commands().add::<import_nook::ImportNook>();
         })
 }

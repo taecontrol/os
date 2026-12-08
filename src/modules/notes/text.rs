@@ -377,7 +377,7 @@ static BLOCK_MARKER: LazyLock<Regex> = LazyLock::new(|| {
 static INLINE_MARK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"!?\[([^\]]*)\]\([^)]*\)|\*\*|__|~~|`|\*").expect("inline mark pattern compiles"));
 
-fn plain_text(body: &str) -> String {
+pub(super) fn plain_text(body: &str) -> String {
     let lines: Vec<String> = body
         .lines()
         .filter(|line| !FENCE.is_match(line))

@@ -179,7 +179,7 @@ pub async fn list(owner_id: i64) -> laravel::Result<Vec<Space>> {
         .await
 }
 
-async fn named(owner_id: i64, name: &SpaceName) -> laravel::Result<Option<Space>> {
+pub async fn named(owner_id: i64, name: &SpaceName) -> laravel::Result<Option<Space>> {
     Space::query()
         .use_write_connection()
         .filter(Space::user_id.eq(owner_id) & Space::name_key.eq(name.key()))

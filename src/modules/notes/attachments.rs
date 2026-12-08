@@ -24,8 +24,8 @@ pub const UPLOAD_KEY_MAX_CHARS: usize = 64;
 pub const ATTACHMENTS_PER_NOTE_MAX: u64 = 100;
 pub const INLINE_MAX_BYTES: usize = 1024 * 1024;
 pub const INLINE_TEXT_MAX_BYTES: usize = 256 * 1024;
-const SNIFF_BYTES: usize = 8 * 1024;
-const HASH_CHUNK_BYTES: usize = 64 * 1024;
+pub(super) const SNIFF_BYTES: usize = 8 * 1024;
+pub(super) const HASH_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
@@ -652,7 +652,7 @@ async fn inspect_bytes(bytes: &Bytes, filename: &str) -> laravel::Result<(String
     }
 }
 
-fn sniff_media_type(sample: &[u8], whole_file: bool, filename: &str) -> String {
+pub(super) fn sniff_media_type(sample: &[u8], whole_file: bool, filename: &str) -> String {
     if let Some(kind) = infer::get(sample) {
         return kind.mime_type().to_owned();
     }
@@ -685,11 +685,11 @@ fn hash_part(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
-fn hex_digest(bytes: &[u8]) -> String {
+pub(super) fn hex_digest(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn is_unique_violation(error: &laravel::Error) -> bool {
+pub(super) fn is_unique_violation(error: &laravel::Error) -> bool {
     let text = error.to_string().to_ascii_lowercase();
     text.contains("unique constraint") || text.contains("duplicate key") || text.contains("23505")
 }
