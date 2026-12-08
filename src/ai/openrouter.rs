@@ -85,7 +85,7 @@ impl OpenRouter {
             received.extend_from_slice(&chunk);
         }
 
-        decode(&received, request.inputs.len(), &settings.model).map_err(|error| (error, None))
+        decode(&received, request.inputs.len()).map_err(|error| (error, None))
     }
 }
 
@@ -218,7 +218,7 @@ struct WireUsage {
     total_tokens: Option<u64>,
 }
 
-fn decode(body: &[u8], count: usize, model: &str) -> Result<RawEmbeddings, AiError> {
+fn decode(body: &[u8], count: usize) -> Result<RawEmbeddings, AiError> {
     let wire: Wire = serde_json::from_slice(body).map_err(|_| AiError::Malformed)?;
     if wire.data.len() != count {
         return Err(AiError::Malformed);
@@ -243,9 +243,6 @@ fn decode(body: &[u8], count: usize, model: &str) -> Result<RawEmbeddings, AiErr
         .map(str::trim)
         .filter(|answered| !answered.is_empty())
         .ok_or(AiError::Malformed)?;
-    if answered != model {
-        return Err(AiError::Malformed);
-    }
 
     Ok(RawEmbeddings {
         vectors,
