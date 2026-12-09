@@ -36,7 +36,7 @@
 
 **Gate**: the Core code that checks a connection and its grant before running a tool. It records the attempt before the action starts and the outcome after the action returns. For a quiet tool it records only a refusal or failure.
 
-**Quiet tool**: a tool that only reads inside OS and hands nothing out of it, such as `search_notes`. The gate authorizes every call to it, but a successful call leaves no audit entry and never reaches the Inbox. Tools are audited unless they declare themselves quiet.
+**Quiet tool**: a tool that changes nothing and only answers the agent that called it, such as `search_notes`. The gate authorizes every call to it, but a successful call leaves no audit entry and never reaches the Inbox. Tools are audited unless they declare themselves quiet.
 
 **Audit entry**: the record of one attempt. It includes the verified connection, the capability and tool when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client. Inbox retention deletes it once its user has read it long enough.
 

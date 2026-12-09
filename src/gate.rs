@@ -323,11 +323,12 @@ pub async fn run<A: Attempt>(
         events::publish(InboxUpdated { user_id }).await;
     }
 
-    let fallback = trail.clone();
     let handle = laravel::task::spawn(async move {
-        let finished = match tokio::time::timeout(ACTION_BUDGET, attempt.perform(admission)).await {
-            Ok(finished) => finished,
-            Err(_) => Finished::Failed(Failure::TimedOut),
+        let action = laravel::task::spawn(tokio::time::timeout(ACTION_BUDGET, attempt.perform(admission)));
+        let finished = match action.await {
+            Ok(Ok(finished)) => finished,
+            Ok(Err(_)) => Finished::Failed(Failure::TimedOut),
+            Err(_) => Finished::Failed(Failure::Internal),
         };
 
         let (outcome, reason) = match &finished {
@@ -339,16 +340,11 @@ pub async fn run<A: Attempt>(
         finished
     });
 
-    match handle.await {
-        Ok(finished) => Ok(Gated::Finished(finished)),
-        Err(_) => {
-            fallback.finish(Outcome::Failed, Some(Reason::Internal)).await;
-            Ok(Gated::Finished(Finished::Failed(Failure::Internal)))
-        }
-    }
+    Ok(Gated::Finished(
+        handle.await.unwrap_or(Finished::Failed(Failure::Internal)),
+    ))
 }
 
-#[derive(Clone)]
 struct Opening {
     user_id: i64,
     connection_id: i64,
@@ -404,7 +400,6 @@ impl Opening {
     }
 }
 
-#[derive(Clone)]
 enum Trail {
     Open { entry: EntryId, user_id: i64 },
     Quiet(Box<Opening>),

@@ -11,7 +11,7 @@ use app::ai::{AiError, EmbeddingsGateway};
 use app::capabilities::CapabilityKey;
 use app::clients::Client;
 use app::grants::{self, Change, GrantScope};
-use app::models::{Connection, GrantMode, User};
+use app::models::{AuditEntry, Connection, GrantMode, Outcome, Reason, User};
 use app::modules::notes::recall::{self, EmbedNote, Halt, Indexed};
 use app::modules::notes::store::{self, Draft, InSpace, NoteId, Patch};
 use app::modules::notes::text::{self, Body, Tags, Title};
@@ -1495,5 +1495,62 @@ async fn keyword_pagination_works_when_cache_store_discards(app: Application) ->
 async fn repair_command_fails_when_modules_table_is_unreadable(app: Application) -> laravel::Result<()> {
     db::default_connection()?.schema().drop("modules").await?;
     app.command("notes:embed-stale --limit 1").await.assert_failed();
+    Ok(())
+}
+
+#[laravel::test(app = recall_app)]
+async fn a_quiet_search_that_panics_after_its_agent_disconnects_is_still_recorded(
+    app: Application,
+) -> laravel::Result<()> {
+    turn_on().await?;
+    let fake = install(&app);
+    let owner = support::user("disconnect@example.com").await?;
+    let personal = space(&owner, "Personal").await?;
+    let writer = agent(&owner, "Claude laptop", &[(personal, &[notes::READ, notes::WRITE])]).await?;
+    create(
+        &app,
+        &writer,
+        personal,
+        "Veterinario de Luna",
+        "Vacuna contra la rabia el jueves.",
+        &[],
+    )
+    .await;
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (signal, gate) = (Arc::clone(&started), Arc::clone(&release));
+    fake.before_answer(move || {
+        let (signal, gate) = (Arc::clone(&signal), Arc::clone(&gate));
+        async move {
+            signal.notify_one();
+            gate.notified().await;
+            panic!("the provider call breaks after the agent left");
+        }
+    });
+
+    tokio::select! {
+        response = call(&app, &writer, "search_notes", json!({ "query": VET_QUERY })) => {
+            panic!("the search answered before the agent left: {response}")
+        }
+        () = started.notified() => {}
+    }
+    release.notify_one();
+
+    let failed = AuditEntry::query()
+        .filter(AuditEntry::user_id.eq(owner.id) & AuditEntry::tool.eq("search_notes"))
+        .use_write_connection();
+    let mut recorded = Vec::new();
+    for _ in 0..100 {
+        recorded = failed.clone().get().await?;
+        if !recorded.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].outcome, Some(Outcome::Failed));
+    assert_eq!(recorded[0].reason, Some(Reason::Internal));
+
     Ok(())
 }

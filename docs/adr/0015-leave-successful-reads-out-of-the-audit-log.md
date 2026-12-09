@@ -13,9 +13,9 @@ A successful read inside OS changes nothing, and the agent already sees what it 
 
 A tool can declare itself **quiet**. The gate still authorizes every call to a quiet tool against its grant, in the same transaction and lock order as any other call. It writes an audit entry only when the call is refused, has invalid input, or fails. A successful call leaves no audit entry, no Inbox row, and no live update.
 
-Tools are audited unless they declare otherwise, so a new tool fails closed into the audit log. A tool may be quiet only when it reads inside OS and hands nothing out of OS. Today that is `search_notes`, `get_note`, `list_note_tags`, `read_note_attachment`, and `list_spaces`. `download_note_attachment` stays audited because its link lets bytes leave OS, and every write stays audited.
+Tools are audited unless they declare otherwise, so a new tool fails closed into the audit log. A tool may be quiet only when it changes nothing and its only result is the answer it returns to the calling agent. Today that is `search_notes`, `get_note`, `list_note_tags`, `read_note_attachment`, and `list_spaces`. `download_note_attachment` stays audited because its link lets whoever holds it fetch the bytes outside the call, and every write stays audited. Processing the operator set up for the whole installation doesn't make a tool sensitive: `search_notes` may send its query text to the embedding provider, under the same acceptance ADR-0012 records for sending every note's text there.
 
-Because a quiet call has no side effect, the gate does not open its entry before the action runs. When the action fails or times out, the gate writes the failed entry afterwards, taking the next Inbox position in its own transaction as ADR-0014 requires.
+Because a quiet call has no side effect, the gate does not open its entry before the action runs. When the action fails, times out, or panics, the detached task that ran it writes the failed entry afterwards, even if the agent has already disconnected, taking the next Inbox position in its own transaction as ADR-0014 requires.
 
 ## Consequences
 
@@ -35,4 +35,5 @@ Because a quiet call has no side effect, the gate does not open its entry before
 ## References
 
 - [ADR-0006](0006-core-authorization-and-audit-gate.md)
+- [ADR-0012](0012-semantic-notes-search-with-openrouter-adapter-and-portable-vectors.md)
 - [ADR-0014](0014-read-inbox-entries-and-delete-them-after-a-retention-period.md)
