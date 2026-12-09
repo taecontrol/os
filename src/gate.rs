@@ -324,7 +324,8 @@ pub async fn run<A: Attempt>(
     }
 
     let handle = laravel::task::spawn(async move {
-        let action = laravel::task::spawn(tokio::time::timeout(ACTION_BUDGET, attempt.perform(admission)));
+        let action =
+            laravel::task::spawn(async move { tokio::time::timeout(ACTION_BUDGET, attempt.perform(admission)).await });
         let finished = match action.await {
             Ok(Ok(finished)) => finished,
             Ok(Err(_)) => Finished::Failed(Failure::TimedOut),
