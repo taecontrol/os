@@ -438,15 +438,9 @@ async fn agents_create_read_search_update_and_delete_notes(app: Application) -> 
         tools,
         vec![
             "create_note",
-            "get_note",
-            "get_note",
             "create_note",
-            "search_notes",
-            "list_note_tags",
             "update_note",
-            "get_note",
             "update_note",
-            "get_note",
             "delete_note",
             "get_note"
         ]
@@ -1679,7 +1673,6 @@ async fn people_create_edit_and_permanently_delete_their_notes_in_os(app: Applic
     let read = succeed(&app, &claude, "get_note", json!({ "id": agent_note })).await;
     assert_eq!(read["note"]["edited_by"], "user");
     assert_eq!(read["note"]["created_by"], "this_connection");
-    let audited = audited + 1;
 
     app.delete(format!("/notes/{mine}"))
         .with_cookies_from(&session)

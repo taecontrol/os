@@ -422,6 +422,7 @@ impl ToolCall for SearchNotes {
     const TITLE: &'static str = "Search notes";
     const ACTION: &'static str = READ_ACTION;
     const NOTHING_DONE: &'static str = "Nothing was read.";
+    const QUIET: bool = true;
 
     fn describe() -> Tool {
         described(
@@ -599,6 +600,7 @@ impl ToolCall for GetNote {
     const TITLE: &'static str = "Get a note";
     const ACTION: &'static str = READ_ACTION;
     const NOTHING_DONE: &'static str = "Nothing was read.";
+    const QUIET: bool = true;
 
     fn describe() -> Tool {
         described(
@@ -700,6 +702,7 @@ impl ToolCall for ListNoteTags {
     const TITLE: &'static str = "List note tags";
     const ACTION: &'static str = READ_ACTION;
     const NOTHING_DONE: &'static str = "Nothing was read.";
+    const QUIET: bool = true;
 
     fn describe() -> Tool {
         described(
@@ -1208,6 +1211,7 @@ impl ToolCall for ReadNoteAttachment {
     const TITLE: &'static str = "Read a note attachment";
     const ACTION: &'static str = READ_ACTION;
     const NOTHING_DONE: &'static str = "Nothing was read.";
+    const QUIET: bool = true;
 
     fn describe() -> Tool {
         described(

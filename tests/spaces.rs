@@ -998,11 +998,7 @@ async fn list_spaces_appears_only_for_connections_that_reach_a_space_on_an_enabl
         ])
     );
     assert!(text(&listed).contains("Mamasan (id"), "{}", text(&listed));
-    let entry = latest_entry(&owner).await?;
-    assert_eq!(entry.capability.as_deref(), Some("spaces.list"));
-    assert_eq!(entry.tool.as_deref(), Some("list_spaces"));
-    assert_eq!(entry.outcome, Some(Outcome::Succeeded));
-    assert_eq!(entry.space_id, None);
+    assert_eq!(latest_entry(&owner).await?.reason, Some(Reason::ModuleOff));
 
     let (_, invalid) = support::call_tool(&app, &issued.token, "list_spaces", json!({ "space": 1 })).await;
     assert_eq!(structured(&invalid)["reason"], "invalid_input");

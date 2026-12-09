@@ -18,7 +18,7 @@ OS is public, and anyone should be able to install it. An installation serves se
 ## Obligations on every change
 
 - Secret values never enter a model's context. No agent tool, error, log line, or audit entry returns or records a value.
-- Every agent action is authorized against its user's grant, fails closed outside it, and lands in the audit log.
+- Every agent action is authorized against its user's grant and fails closed outside it. Every refusal, failure, and action that changes data or hands it out of OS lands in the audit log. Only a successful read that just answers the calling agent stays out of it, and only from a tool that declares itself quiet (ADR-0015).
 - Code carries no comments. `pnpm run check` enforces this in TypeScript and `cargo test` enforces it in Rust. Put a decision in an ADR and every other why in a name, a type, or a test.
 - The only documentation is ADRs in `docs/adr/`, the glossary in `docs/glossary.md`, the map in `docs/map.md`, and a short README that says what OS is and how to install it. Update the map when you add, move, or remove an area; it is a light index that says where each area lives, not a copy of the project structure or a list of its files. Update the glossary when you name a domain concept. Leave everything the code already says to the code.
 

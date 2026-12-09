@@ -34,13 +34,15 @@
 
 **Tool**: one concrete MCP action belonging to a capability, such as reading or deleting inside a Space. For a Space-scoped capability, each tool declares whether the `space` argument is required or optional.
 
-**Gate**: the Core code that checks a connection and its grant before running a tool. It records the attempt before the action starts and the outcome after the action returns.
+**Gate**: the Core code that checks a connection and its grant before running a tool. It records the attempt before the action starts and the outcome after the action returns. For a quiet tool it records only a refusal or failure.
+
+**Quiet tool**: a tool that changes nothing and only answers the agent that called it, such as `search_notes`. The gate authorizes every call to it, but a successful call leaves no audit entry and never reaches the Inbox. Tools are audited unless they declare themselves quiet.
 
 **Audit entry**: the record of one attempt. It includes the verified connection, the capability and tool when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client. Inbox retention deletes it once its user has read it long enough.
 
 **Attempt**: an agent call that names a catalog capability, or an authentication check that finds a revoked, expired, or blocked connection.
 
-**Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused. Pending `ask` approvals will also land here once approvals are built (#20).
+**Inbox**: the PWA screen that lists audit entries, newest first, including attempts Core refused. Successful calls to quiet tools leave no entry, so they never appear. Pending `ask` approvals will also land here once approvals are built (#20).
 
 **Read**: an Inbox entry its user has opened in OS or covered with "Mark all as read". Only the user marks entries read; agents can't, and loading or prefetching a page never does. The first read sets the time.
 

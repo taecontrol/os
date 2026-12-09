@@ -35,6 +35,7 @@ pub trait ToolCall: Attempt + Sync + Sized {
     const TITLE: &'static str;
     const ACTION: &'static str;
     const NOTHING_DONE: &'static str;
+    const QUIET: bool = false;
 
     fn describe() -> Tool;
 

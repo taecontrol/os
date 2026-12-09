@@ -79,6 +79,7 @@ pub struct Tool {
     capability: CapabilityKey,
     owner: Owner,
     reach: Reach,
+    quiet: bool,
     describe: fn() -> rmcp::model::Tool,
     invoke: Invoke,
 }
@@ -91,6 +92,7 @@ impl Tool {
             capability,
             owner,
             reach,
+            quiet: T::QUIET,
             describe: T::describe,
             invoke: mcp::invoke::<T>,
         }
@@ -114,6 +116,10 @@ impl Tool {
 
     pub const fn reach(&self) -> Reach {
         self.reach
+    }
+
+    pub const fn is_quiet(&self) -> bool {
+        self.quiet
     }
 
     pub fn describe(&self) -> rmcp::model::Tool {
