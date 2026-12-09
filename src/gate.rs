@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use laravel::db;
 use laravel::model::{create, update};
+use laravel::time::Timestamp;
 use rmcp::model::JsonObject;
 use serde::Serialize;
 
@@ -92,7 +93,7 @@ pub enum AdmittedTarget {
 
 #[derive(Clone, Debug)]
 pub struct Admission {
-    pub entry: EntryId,
+    pub entry: Option<EntryId>,
     pub user_id: i64,
     pub connection_id: i64,
     pub connection_name: String,
@@ -234,7 +235,7 @@ pub async fn run<A: Attempt>(
     enum Stage {
         Refused(Refusal),
         InvalidInput,
-        Admitted(Admission),
+        Admitted(Admission, Trail),
     }
 
     let stage = db::transaction_with_attempts(3, async |_| {
@@ -251,26 +252,21 @@ pub async fn run<A: Attempt>(
 
         let now = laravel::now().timestamp();
         let standing = standing_locked(user_id, connection_id, tool, target).await?;
-        let recorded_id = standing.recorded.as_ref().map(|space| space.id.get());
-        let recorded_name = standing.recorded.as_ref().map(|space| space.name.clone());
+        let opening = Opening {
+            user_id,
+            connection_id,
+            capability: key.as_str(),
+            tool: tool_name,
+            claims: claims.clone(),
+            started_at: now,
+            space_id: standing.recorded.as_ref().map(|space| space.id.get()),
+            space_name: standing.recorded.as_ref().map(|space| space.name.clone()),
+        };
 
         if let Some(refusal) = decide(connection.liveness(now), standing.mode, standing.availability) {
-            let entry = create!(AuditEntry {
-                user_id: user_id,
-                connection_id: connection_id,
-                capability: Some(key.as_str().to_owned()),
-                tool: Some(tool_name.to_owned()),
-                outcome: Some(Outcome::Refused),
-                reason: Some(refusal.reason()),
-                claimed_purpose: claims.purpose.clone(),
-                claimed_session: claims.session.clone(),
-                started_at: now,
-                finished_at: Some(now),
-                space_id: recorded_id,
-                space_name: recorded_name.clone(),
-                inbox_position: position,
-            })
-            .await?;
+            let entry = opening
+                .insert(position, Some(Outcome::Refused), Some(refusal.reason()), Some(now))
+                .await?;
 
             if valid_input {
                 attempt.record(EntryId(entry.id), user_id).await?;
@@ -280,67 +276,54 @@ pub async fn run<A: Attempt>(
         }
 
         if !valid_input {
-            create!(AuditEntry {
-                user_id: user_id,
-                connection_id: connection_id,
-                capability: Some(key.as_str().to_owned()),
-                tool: Some(tool_name.to_owned()),
-                outcome: Some(Outcome::Failed),
-                reason: Some(Reason::InvalidInput),
-                claimed_purpose: claims.purpose.clone(),
-                claimed_session: claims.session.clone(),
-                started_at: now,
-                finished_at: Some(now),
-                space_id: recorded_id,
-                space_name: recorded_name.clone(),
-                inbox_position: position,
-            })
-            .await?;
+            opening
+                .insert(position, Some(Outcome::Failed), Some(Reason::InvalidInput), Some(now))
+                .await?;
 
             return Ok(Stage::InvalidInput);
         }
 
-        let entry = create!(AuditEntry {
-            user_id: user_id,
-            connection_id: connection_id,
-            capability: Some(key.as_str().to_owned()),
-            tool: Some(tool_name.to_owned()),
-            outcome: None,
-            reason: None,
-            claimed_purpose: claims.purpose.clone(),
-            claimed_session: claims.session.clone(),
-            started_at: now,
-            finished_at: None,
-            space_id: recorded_id,
-            space_name: recorded_name.clone(),
-            inbox_position: position,
-        })
-        .await?;
+        let (entry, trail) = if tool.is_quiet() {
+            (None, Trail::Quiet(Box::new(opening)))
+        } else {
+            let entry = EntryId(opening.insert(position, None, None, None).await?.id);
+            attempt.record(entry, user_id).await?;
+            (Some(entry), Trail::Open { entry, user_id })
+        };
 
-        attempt.record(EntryId(entry.id), user_id).await?;
-
-        Ok(Stage::Admitted(Admission {
-            entry: EntryId(entry.id),
-            user_id,
-            connection_id,
-            connection_name: connection.name,
-            target: standing.admitted,
-        }))
+        Ok(Stage::Admitted(
+            Admission {
+                entry,
+                user_id,
+                connection_id,
+                connection_name: connection.name,
+                target: standing.admitted,
+            },
+            trail,
+        ))
     })
     .await
     .map_err(|error| {
         tracing::error!(%error, connection_id, "OS could not check permission or record attempt");
         Unavailable
     })?;
-    events::publish(InboxUpdated { user_id }).await;
 
-    let admission = match stage {
-        Stage::Refused(refusal) => return Ok(Gated::Refused(refusal)),
-        Stage::InvalidInput => return Ok(Gated::InvalidInput),
-        Stage::Admitted(admission) => admission,
+    let (admission, trail) = match stage {
+        Stage::Admitted(admission, trail) => (admission, trail),
+        Stage::Refused(refusal) => {
+            events::publish(InboxUpdated { user_id }).await;
+            return Ok(Gated::Refused(refusal));
+        }
+        Stage::InvalidInput => {
+            events::publish(InboxUpdated { user_id }).await;
+            return Ok(Gated::InvalidInput);
+        }
     };
+    if let Trail::Open { .. } = trail {
+        events::publish(InboxUpdated { user_id }).await;
+    }
 
-    let entry = admission.entry;
+    let fallback = trail.clone();
     let handle = laravel::task::spawn(async move {
         let finished = match tokio::time::timeout(ACTION_BUDGET, attempt.perform(admission)).await {
             Ok(finished) => finished,
@@ -351,7 +334,7 @@ pub async fn run<A: Attempt>(
             Finished::Succeeded(_) => (Outcome::Succeeded, None),
             Finished::Failed(failure) => (Outcome::Failed, Some(failure.reason())),
         };
-        record_outcome(entry, user_id, outcome, reason).await;
+        trail.finish(outcome, reason).await;
 
         finished
     });
@@ -359,8 +342,80 @@ pub async fn run<A: Attempt>(
     match handle.await {
         Ok(finished) => Ok(Gated::Finished(finished)),
         Err(_) => {
-            record_outcome(entry, user_id, Outcome::Failed, Some(Reason::Internal)).await;
+            fallback.finish(Outcome::Failed, Some(Reason::Internal)).await;
             Ok(Gated::Finished(Finished::Failed(Failure::Internal)))
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Opening {
+    user_id: i64,
+    connection_id: i64,
+    capability: &'static str,
+    tool: &'static str,
+    claims: Claims,
+    started_at: Timestamp,
+    space_id: Option<i64>,
+    space_name: Option<String>,
+}
+
+impl Opening {
+    async fn insert(
+        &self,
+        position: i64,
+        outcome: Option<Outcome>,
+        reason: Option<Reason>,
+        finished_at: Option<Timestamp>,
+    ) -> laravel::Result<AuditEntry> {
+        create!(AuditEntry {
+            user_id: self.user_id,
+            connection_id: self.connection_id,
+            capability: Some(self.capability.to_owned()),
+            tool: Some(self.tool.to_owned()),
+            outcome: outcome,
+            reason: reason,
+            claimed_purpose: self.claims.purpose.clone(),
+            claimed_session: self.claims.session.clone(),
+            started_at: self.started_at,
+            finished_at: finished_at,
+            space_id: self.space_id,
+            space_name: self.space_name.clone(),
+            inbox_position: position,
+        })
+        .await
+    }
+
+    async fn record_unsuccessful(self, outcome: Outcome, reason: Option<Reason>) {
+        let user_id = self.user_id;
+        let recorded = db::transaction(async |_| {
+            crate::config::database::reserve_sqlite_writer().await?;
+            let position = inbox::next_position(user_id).await?;
+            self.insert(position, Some(outcome), reason, Some(laravel::now().timestamp()))
+                .await
+        })
+        .await;
+
+        if recorded.is_err() {
+            tracing::error!(tool = self.tool, "OS could not record an unsuccessful quiet attempt");
+            return;
+        }
+        events::publish(InboxUpdated { user_id }).await;
+    }
+}
+
+#[derive(Clone)]
+enum Trail {
+    Open { entry: EntryId, user_id: i64 },
+    Quiet(Box<Opening>),
+}
+
+impl Trail {
+    async fn finish(self, outcome: Outcome, reason: Option<Reason>) {
+        match self {
+            Self::Open { entry, user_id } => record_outcome(entry, user_id, outcome, reason).await,
+            Self::Quiet(_) if outcome == Outcome::Succeeded => {}
+            Self::Quiet(opening) => opening.record_unsuccessful(outcome, reason).await,
         }
     }
 }

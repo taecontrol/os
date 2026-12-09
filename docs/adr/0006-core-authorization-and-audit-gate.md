@@ -38,3 +38,4 @@ Grant storage already supports `allow`, `ask`, and `deny` (with no row meaning d
 
 - [ADR-0004](0004-serve-mcp-with-rmcp-and-authorize-agents-with-own-oauth-server.md)
 - [Issue #34](https://github.com/taecontrol/os/issues/34)
+- [ADR-0015](0015-leave-successful-reads-out-of-the-audit-log.md) leaves successful calls to quiet tools out of the audit log.

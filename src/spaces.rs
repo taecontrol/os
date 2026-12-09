@@ -339,6 +339,7 @@ impl ToolCall for ListSpaces {
     const TITLE: &'static str = "List Spaces";
     const ACTION: &'static str = "see the user's Spaces";
     const NOTHING_DONE: &'static str = "Nothing was listed.";
+    const QUIET: bool = true;
 
     fn describe() -> Tool {
         let input_schema = mcp::json_object(json!({

@@ -174,7 +174,10 @@ impl Attempt for SendNotification {
             return Finished::Failed(Failure::InvalidInput);
         };
 
-        let navigate = format!("{}/inbox/{}", oauth::issuer(), admission.entry.0);
+        let navigate = match admission.entry {
+            Some(entry) => format!("{}/inbox/{}", oauth::issuer(), entry.0),
+            None => format!("{}/inbox", oauth::issuer()),
+        };
         let message = Message {
             title: &admission.connection_name,
             body: &draft.message,
