@@ -410,6 +410,7 @@ function HistoryView({ tasks, query, nextCursor, historyCount }: Props) {
         if (pending.current !== null) window.clearTimeout(pending.current);
         pending.current = null;
         setSearchFailed(false);
+        setLoadMoreFailed(false);
         const data = value.trim() === '' ? { view: 'history' } : { view: 'history', query: value };
         router.get('/tasks', data, {
             preserveState: true,

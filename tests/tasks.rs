@@ -536,3 +536,38 @@ async fn history_finds_accented_names_and_tells_a_retired_agent_from_its_namesak
     );
     Ok(())
 }
+
+fn live_events(page: &laravel::inertia::AssertablePage, prop: &str) -> Vec<String> {
+    let page = serde_json::to_value(page.page()).expect("the page serializes");
+    let mut events: Vec<String> = page["liveProps"][prop]["listeners"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|listener| listener["events"].as_array().cloned().unwrap_or_default())
+        .filter_map(|event| event.as_str().map(str::to_owned))
+        .collect();
+    events.sort();
+    events
+}
+
+#[laravel::test(app = tasks_app)]
+async fn task_screens_follow_task_agent_and_space_changes(app: Application) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let content = space(&owner, "Content").await?;
+    named(&owner, "Maxwell").await?;
+    let issued = reaching(&owner, &[(content, both())]).await?;
+    let (id, _) = create(&app, &issued, content, "Write the checklist", json!("Maxwell")).await;
+    let following = ["AgentsUpdated", "SpacesUpdated", "TasksUpdated"];
+
+    let history = app.get("/tasks?view=history").acting_as(&owner).await;
+    let history = history.assert_ok().assert_inertia();
+    assert_eq!(live_events(&history, "tasks"), following);
+    assert_eq!(live_events(&history, "nextCursor"), following);
+    let cycle = app.get("/tasks").acting_as(&owner).await;
+    assert_eq!(live_events(&cycle.assert_ok().assert_inertia(), "tasks"), following);
+    let detail = app.get(format!("/tasks/{id}")).acting_as(&owner).await;
+    assert_eq!(live_events(&detail.assert_ok().assert_inertia(), "task"), following);
+    Ok(())
+}

@@ -213,7 +213,12 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
             .into_iter()
             .map(|task| Listed::of(task, &calendar, current, &names))
             .collect();
-        let page = page.with("nextCursor", closed.next);
+        let page = page.with(
+            "nextCursor",
+            inertia::live(closed.next, changes.tasks()?)
+                .live(changes.agents()?)
+                .live(changes.spaces()?),
+        );
         return Ok(if after.is_none() {
             page.with(
                 "tasks",

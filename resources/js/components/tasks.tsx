@@ -249,7 +249,7 @@ export function Section({
 }
 
 export const insetFocus =
-    'outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-500)] dark:focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-400)]';
+    'outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-neutral-500 dark:focus-visible:outline-neutral-400';
 export const rowBase = `flex w-full items-center gap-3 px-3 py-3 text-left md:px-[15px] md:py-[14px] ${insetFocus}`;
 export const rowHover =
     'hover:bg-neutral-50 active:bg-neutral-100 dark:hover:bg-neutral-800/60 dark:active:bg-neutral-800';
