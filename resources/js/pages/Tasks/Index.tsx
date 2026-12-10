@@ -460,6 +460,7 @@ function DateRow({ task }: { task: ListedTask }) {
 
 function NextView({ tasks, cycle }: Props) {
     const planned = tasks.filter((task) => task.placement === 'next');
+    const asking = planned.filter((task) => task.status === 'waiting_on_you').length;
     const nextStart = shiftDays(cycle.endsOn, 1);
     const nextEnd = shiftDays(cycle.endsOn, cycle.days + 1);
     return (
@@ -470,9 +471,9 @@ function NextView({ tasks, cycle }: Props) {
                 subtitle={
                     planned.length === 0
                         ? 'Nothing is planned yet.'
-                        : planned.some((task) => task.status === 'waiting_on_you')
-                          ? `${plural(planned.length, 'task')} planned. One waits on you in This cycle.`
-                          : `${plural(planned.length, 'task')} planned. Nothing to do yet.`
+                        : asking === 0
+                          ? `${plural(planned.length, 'task')} planned. Nothing to do yet.`
+                          : `${plural(planned.length, 'task')} planned. ${countWord(asking)} ${asking === 1 ? 'waits' : 'wait'} on you in This cycle.`
                 }
             />
             <TasksTabs active="next" />

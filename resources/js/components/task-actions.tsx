@@ -134,7 +134,7 @@ export function AnswerForm({
     const [answering, setAnswering] = useState(question.id);
     const { busy, send, message, clear } = useTaskAction(task);
     const errorId = useId();
-    const changed = answering !== question.id;
+    const changed = answering !== question.id && body.trim() !== '';
     const shown = changed ? null : message;
 
     return (
@@ -151,7 +151,10 @@ export function AnswerForm({
         >
             <Draft
                 value={body}
-                onChange={setBody}
+                onChange={(next) => {
+                    if (body.trim() === '') setAnswering(question.id);
+                    setBody(next);
+                }}
                 label={`Your answer to ${asker}`}
                 placeholder="Your answer"
                 maxLength={4000}
@@ -319,10 +322,16 @@ export function CloseTask({ task, onDone }: { task: ListedTask; onDone: (receipt
 interface Said {
     kind: string;
     by: { kind: string };
+    body: string | null;
 }
 
-function yours(timeline: Said[]) {
-    return timeline.filter((entry) => entry.kind === 'comment' && entry.by.kind === 'you').length;
+function saved(body: string) {
+    return body.replace(/\r\n?/g, '\n').normalize('NFC').trim();
+}
+
+function yours(timeline: Said[], body: string) {
+    return timeline.filter((entry) => entry.kind === 'comment' && entry.by.kind === 'you' && entry.body === body)
+        .length;
 }
 
 export function CommentForm({
@@ -346,13 +355,14 @@ export function CommentForm({
             className={`space-y-2.5 border-t p-4 ${hairline}`}
             onSubmit={(event) => {
                 event.preventDefault();
-                const before = yours(task.timeline);
+                const sent = saved(body);
+                const before = yours(task.timeline, sent);
                 send('comments', { body }, added, (fail, settle) =>
                     router.reload({
                         only: ['task'],
                         onSuccess: (page) => {
                             const after = (page.props.task as { timeline: Said[] }).timeline;
-                            if (yours(after) > before) added();
+                            if (yours(after, sent) > before) added();
                             else fail('Couldn’t reach OS, so your comment wasn’t added. Try again.');
                         },
                         onError: () => fail('Couldn’t reach OS. Reload this task to see if your comment was added.'),

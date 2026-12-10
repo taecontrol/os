@@ -150,3 +150,28 @@ void test('the comment field holds still while a comment is sending', async () =
     await page.unroute('**/tasks/*/comments');
     assert.equal(await comment.getAttribute('readonly'), null);
 });
+
+void test('a comment that never reached OS is not reported as added when another tab comments meanwhile', async () => {
+    const created = await newTask('Collect the signed forms');
+    await page.goto(`/tasks/${created.id}`);
+    const other = await page.context().newPage();
+    await other.goto(`/tasks/${created.id}`);
+    await page.route('**/tasks/*/comments', async (route) => {
+        await other.getByRole('textbox', { name: 'Add a comment' }).fill('Print the schedules.');
+        await other.getByRole('button', { name: 'Comment' }).click();
+        await other.getByRole('status').getByText('Comment added.').waitFor();
+        await route.abort('failed');
+    });
+    const comment = page.getByRole('textbox', { name: 'Add a comment' });
+    await comment.fill('Bring the signed form.');
+    await page.getByRole('button', { name: 'Comment' }).click();
+
+    await page.getByText('Couldn’t reach OS, so your comment wasn’t added. Try again.').waitFor();
+    await page.unroute('**/tasks/*/comments');
+    await other.close();
+    assert.equal(await comment.inputValue(), 'Bring the signed form.');
+    assert.deepEqual(
+        (await timeline(created.id)).filter((entry) => entry.kind === 'comment').map((entry) => entry.body),
+        ['Print the schedules.'],
+    );
+});
