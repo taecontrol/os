@@ -42,6 +42,8 @@ export interface ListedTask {
     closedIn: { startsOn: string; endsOn: string } | null;
     version: number;
     question: Asked | null;
+    parent: { id: number; title: string } | null;
+    progress: { done: number; total: number } | null;
 }
 
 export interface CycleView {

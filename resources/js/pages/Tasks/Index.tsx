@@ -118,9 +118,12 @@ function CycleScreen({ tasks, cycle, closedThisCycle, historyCount, checkedAt }:
     const now = useNow(checkedAt);
     const groups = useMemo(() => {
         const waiting = tasks.filter((task) => task.status === 'waiting_on_you' && task.placement !== 'last');
-        const leftover = tasks.filter((task) => task.placement === 'last');
-        const current = tasks.filter((task) => task.placement === 'this' && task.status !== 'waiting_on_you');
-        const dated = current
+        const roots = tasks.filter((task) => task.parent === null);
+        const leftover = roots.filter((task) => task.placement === 'last');
+        const thisCycle = tasks.filter((task) => task.placement === 'this' && task.status !== 'waiting_on_you');
+        const current = thisCycle.filter((task) => task.parent === null);
+        const dated = thisCycle
+            .filter((task) => task.parent === null || task.owner.kind === 'you')
             .filter((task) => task.dueOn !== null && inCycle(task.dueOn, cycle))
             .sort((a, b) => (a.dueOn ?? '').localeCompare(b.dueOn ?? ''));
         const mine = current.filter((task) => task.owner.kind === 'you' && !dated.includes(task));
@@ -400,9 +403,15 @@ function LeftRow({ task, today, onDone }: { task: ListedTask; today: string; onD
     );
 }
 
+function progressWord(task: ListedTask) {
+    return task.progress ? `${task.progress.done} of ${task.progress.total} done` : null;
+}
+
 function taskMeta(task: ListedTask, today: string) {
     const parts = [ownerName(task.owner), task.space.name];
     if (task.dueOn && task.placement !== 'last') parts.push(dueWord(task.dueOn, today));
+    const progress = progressWord(task);
+    if (progress) parts.push(progress);
     return parts.join(' · ');
 }
 
@@ -452,15 +461,21 @@ function DateRow({ task }: { task: ListedTask }) {
         <div className={itemDivider}>
             <TaskLink task={task} className={`${rowBase} ${rowHover}`}>
                 <DateBox date={task.dueOn ?? ''} />
-                <RowText title={task.title} meta={`${ownerName(task.owner)} · ${task.space.name}`} />
+                <RowText
+                    title={task.title}
+                    meta={[
+                        ownerName(task.owner),
+                        task.parent ? `Part of “${task.parent.title}”` : task.space.name,
+                    ].join(' · ')}
+                />
             </TaskLink>
         </div>
     );
 }
 
 function NextView({ tasks, cycle }: Props) {
-    const planned = tasks.filter((task) => task.placement === 'next');
-    const asking = planned.filter((task) => task.status === 'waiting_on_you').length;
+    const planned = tasks.filter((task) => task.placement === 'next' && task.parent === null);
+    const asking = tasks.filter((task) => task.placement === 'next' && task.status === 'waiting_on_you').length;
     const nextStart = shiftDays(cycle.endsOn, 1);
     const nextEnd = shiftDays(cycle.endsOn, cycle.days + 1);
     return (

@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::cycles::{Calendar, Cycle, Placement, Which};
 use super::store::{
-    self, Author, Closed, Cursor, Detail, Draft, Entry, EntryKind, NamedConnection, Owner, OwnerClaim, Patch, Place,
-    Receipt, SpaceRef, StoredLink, Task, TaskId, Within, Written,
+    self, Author, Closed, Cursor, Detail, Draft, Entry, EntryKind, NamedConnection, Owner, OwnerClaim, ParentRef,
+    Patch, Place, Progress, Receipt, Rows, SpaceRef, StoredLink, Task, TaskId, Within, Written,
 };
 use super::text::{self, Line, Link, LinkKind, Paragraphs, Problem, Status};
 use super::waiting::{self, Notified};
@@ -200,7 +200,13 @@ fn task_schema() -> Value {
             "closed_at": { "type": ["string", "null"] },
             "version": { "type": "integer" },
             "created_at": { "type": "string" },
-            "updated_at": { "type": "string" }
+            "updated_at": { "type": "string" },
+            "parent_id": { "type": ["integer", "null"], "description": "The task this one is a subtask of, or null." },
+            "subtask_progress": {
+                "type": ["object", "null"],
+                "description": "How many of this task's subtasks are done, out of all of them, dropped ones included. Null when it has none.",
+                "properties": { "done": { "type": "integer" }, "total": { "type": "integer" } }
+            }
         }
     })
 }
@@ -280,11 +286,15 @@ pub struct FoundTask {
     version: i64,
     created_at: Timestamp,
     updated_at: Timestamp,
+    parent_id: Option<TaskId>,
+    subtask_progress: Option<Progress>,
 }
 
 impl FoundTask {
-    fn of(task: Task, current: Cycle, names: &HashMap<i64, Named>) -> Self {
+    fn of(task: Task, current: Cycle, names: &HashMap<i64, Named>, progress: &HashMap<TaskId, Progress>) -> Self {
         Self {
+            subtask_progress: progress.get(&task.id).copied(),
+            parent_id: task.parent,
             cycle: Placement::of(task.status.is_closed(), task.cycle_starts_on, current),
             owner: ShownOwner::of(task.owner, names),
             id: task.id,
@@ -303,8 +313,16 @@ impl FoundTask {
 
     fn line(&self) -> String {
         let due = self.due_on.map(|due| format!(", due {due}")).unwrap_or_default();
+        let parent = self
+            .parent_id
+            .map(|parent| format!(", subtask of {}", parent.get()))
+            .unwrap_or_default();
+        let subtasks = self
+            .subtask_progress
+            .map(|progress| format!(", {} of {} subtasks done", progress.done, progress.total))
+            .unwrap_or_default();
         format!(
-            "- {} (id {}, {}, {}, owner {}{due}, version {})",
+            "- {} (id {}, {}, {}, owner {}{due}{parent}{subtasks}, version {})",
             self.title,
             self.id.get(),
             self.space.name,
@@ -340,6 +358,8 @@ struct ShownEntry {
 pub struct FullTask {
     #[serde(flatten)]
     task: FoundTask,
+    parent: Option<ParentRef>,
+    subtasks: Vec<FoundTask>,
     links: Vec<StoredLink>,
     timeline: Vec<ShownEntry>,
 }
@@ -379,6 +399,12 @@ fn written<O>(written: Written<O>) -> Finished<Result<O, Refused>> {
         Written::NotLeftover => Finished::Succeeded(Err(Refused::NotLeftover)),
         Written::NotWaiting => Finished::Succeeded(Err(Refused::NotWaiting)),
         Written::UnknownOwner(names) => Finished::Succeeded(Err(Refused::UnknownOwner(names))),
+        Written::ParentNotFound => Finished::Succeeded(Err(Refused::ParentNotFound)),
+        Written::ParentClosed => Finished::Succeeded(Err(Refused::ParentClosed)),
+        Written::ParentIsSubtask => Finished::Succeeded(Err(Refused::ParentIsSubtask)),
+        Written::ParentLeftover => Finished::Succeeded(Err(Refused::ParentLeftover)),
+        Written::OpenSubtasks(_) => Finished::Succeeded(Err(Refused::SubtasksOpen)),
+        Written::MoveParent => Finished::Succeeded(Err(Refused::MoveParent)),
     }
 }
 
@@ -389,6 +415,12 @@ pub enum Refused {
     NotLeftover,
     NotWaiting,
     UnknownOwner(Vec<String>),
+    ParentNotFound,
+    ParentClosed,
+    ParentIsSubtask,
+    ParentLeftover,
+    SubtasksOpen,
+    MoveParent,
 }
 
 fn refused_reply(refused: &Refused, nothing_done: &str) -> CallToolResult {
@@ -412,6 +444,40 @@ fn refused_reply(refused: &Refused, nothing_done: &str) -> CallToolResult {
         Refused::NotWaiting => (
             "task_not_waiting",
             format!("That task isn't waiting on the user. {nothing_done}"),
+        ),
+        Refused::ParentNotFound => (
+            "parent_not_found",
+            format!(
+                "OS couldn't find the parent task in this Space. {nothing_done} A subtask goes in its parent's Space; use list_tasks to find the parent's id and Space."
+            ),
+        ),
+        Refused::ParentClosed => (
+            "parent_closed",
+            format!("The parent task is closed, so it can't get new subtasks. {nothing_done}"),
+        ),
+        Refused::ParentIsSubtask => (
+            "parent_is_subtask",
+            format!(
+                "The parent is itself a subtask, and subtasks go one level deep. {nothing_done} Use the top-level task as the parent."
+            ),
+        ),
+        Refused::ParentLeftover => (
+            "parent_from_last_cycle",
+            format!(
+                "The parent task is from last cycle. {nothing_done} Move the parent into this cycle first, then add the subtask."
+            ),
+        ),
+        Refused::SubtasksOpen => (
+            "subtasks_open",
+            format!(
+                "That task still has open subtasks, so it can't be marked done or dropped yet. {nothing_done} Call get_task to see them, and close or drop each one first."
+            ),
+        ),
+        Refused::MoveParent => (
+            "move_its_parent",
+            format!(
+                "A subtask lives in its parent's cycle and can't be moved on its own. {nothing_done} Move the parent task with move_reason; its open subtasks move with it."
+            ),
         ),
         Refused::UnknownOwner(names) if names.is_empty() => (
             "unknown_owner",
@@ -489,8 +555,13 @@ impl Attempt for ListTasks {
             Ok(tasks) => tasks,
             Err(error) => return failed(&error, ListTasks::NAME),
         };
-        let names = match names_for(within.user_id(), &tasks.iter().collect::<Vec<_>>(), &[]).await {
-            Ok(names) => names,
+        let ids: Vec<TaskId> = tasks.iter().map(|task| task.id).collect();
+        let listed: Vec<&Task> = tasks.iter().collect();
+        let (names, progress) = match tokio::try_join!(
+            names_for(within.user_id(), &listed, &[]),
+            store::progress(&within, &ids)
+        ) {
+            Ok(found) => found,
             Err(error) => return failed(&error, ListTasks::NAME),
         };
         let mut board = Board {
@@ -500,7 +571,7 @@ impl Attempt for ListTasks {
             next_cycle: Vec::new(),
         };
         for task in tasks {
-            let found = FoundTask::of(task, current, &names);
+            let found = FoundTask::of(task, current, &names, &progress);
             match found.cycle {
                 Placement::Last => board.from_last_cycle.push(found),
                 Placement::Next => board.next_cycle.push(found),
@@ -629,11 +700,18 @@ impl Attempt for GetTask {
 async fn full(user_id: i64, detail: Detail) -> laravel::Result<FullTask> {
     let current = Calendar::configured().current(laravel::now().timestamp());
     let authors: Vec<Author> = detail.entries.iter().map(|entry| entry.author).collect();
-    let owned = [&detail.task];
+    let owned: Vec<&Task> = std::iter::once(&detail.task).chain(&detail.subtasks).collect();
     let (agents, connections) = tokio::try_join!(
         names_for(user_id, &owned, &detail.entries),
         store::connections_named(user_id, &authors)
     )?;
+    let progress = store::Progress::of_subtasks(detail.task.id, &detail.subtasks);
+    let none = HashMap::new();
+    let subtasks = detail
+        .subtasks
+        .into_iter()
+        .map(|task| FoundTask::of(task, current, &agents, &none))
+        .collect();
     let timeline = detail
         .entries
         .into_iter()
@@ -647,7 +725,9 @@ async fn full(user_id: i64, detail: Detail) -> laravel::Result<FullTask> {
         })
         .collect();
     Ok(FullTask {
-        task: FoundTask::of(detail.task, current, &agents),
+        task: FoundTask::of(detail.task, current, &agents, &progress),
+        parent: detail.parent,
+        subtasks,
         links: detail.links,
         timeline,
     })
@@ -702,6 +782,15 @@ impl ToolCall for GetTask {
                 );
                 if let Some(due) = task.due_on {
                     text.push_str(&format!("\nDue: {due}"));
+                }
+                if let Some(parent) = &full.parent {
+                    text.push_str(&format!("\nSubtask of: {} (id {})", parent.title, parent.id));
+                }
+                if let Some(progress) = task.subtask_progress {
+                    text.push_str(&format!("\nSubtasks: {} of {} done", progress.done, progress.total));
+                    for subtask in &full.subtasks {
+                        text.push_str(&format!("\n{}", subtask.line()));
+                    }
                 }
                 for link in &full.links {
                     text.push_str(&format!("\nLink: {} <{}>", link.title, link.url));
@@ -803,18 +892,24 @@ impl Attempt for SearchTaskHistory {
         };
         let within = Within::admitted(&admission);
         let current = Calendar::configured().current(laravel::now().timestamp());
-        let Closed { tasks, next } = match store::closed(&within, &request.terms, request.cursor, request.limit).await {
-            Ok(closed) => closed,
-            Err(error) => return failed(&error, SearchTaskHistory::NAME),
-        };
-        let names = match names_for(within.user_id(), &tasks.iter().collect::<Vec<_>>(), &[]).await {
-            Ok(names) => names,
+        let Closed { tasks, next } =
+            match store::closed(&within, Rows::All, &request.terms, request.cursor, request.limit).await {
+                Ok(closed) => closed,
+                Err(error) => return failed(&error, SearchTaskHistory::NAME),
+            };
+        let ids: Vec<TaskId> = tasks.iter().map(|task| task.id).collect();
+        let listed: Vec<&Task> = tasks.iter().collect();
+        let (names, progress) = match tokio::try_join!(
+            names_for(within.user_id(), &listed, &[]),
+            store::progress(&within, &ids)
+        ) {
+            Ok(found) => found,
             Err(error) => return failed(&error, SearchTaskHistory::NAME),
         };
         Finished::Succeeded(HistoryPage {
             tasks: tasks
                 .into_iter()
-                .map(|task| FoundTask::of(task, current, &names))
+                .map(|task| FoundTask::of(task, current, &names, &progress))
                 .collect(),
             next_cursor: next,
         })
@@ -941,11 +1036,13 @@ fn due(raw: Option<&str>) -> Result<Option<Date>, Rejected> {
     raw.map(text::due_on).transpose().map_err(Rejected::from)
 }
 
-const CREATE_USAGE: &str = "create_task takes a space, a title (1 to 200 characters on one line), an outcome (one sentence of up to 300 characters), owner_agent (an agent's name, or null for the user), and optional cycle (this or next), due_on (YYYY-MM-DD), links (up to 10, each with a kind, an http or https url, and a title), purpose, and session.";
+const CREATE_USAGE: &str = "create_task takes a space, a title (1 to 200 characters on one line), an outcome (one sentence of up to 300 characters), owner_agent (an agent's name, or null for the user), and optional parent (the id of a top-level task in the same Space, to make this a subtask), cycle (this or next, not with parent), due_on (YYYY-MM-DD), links (up to 10, each with a kind, an http or https url, and a title), purpose, and session.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateArguments {
+    #[serde(default, deserialize_with = "present")]
+    parent: Option<i64>,
     title: String,
     outcome: String,
     #[serde(deserialize_with = "nullable")]
@@ -977,7 +1074,17 @@ fn parse_create(parsed: CreateArguments) -> Result<Draft, Rejected> {
         Some("next") => Which::Next,
         Some(_) => return Err(Rejected::Message("cycle must be this or next.")),
     };
+    let parent = match parsed.parent {
+        None => None,
+        Some(_) if parsed.cycle.is_some() => {
+            return Err(Rejected::Message(
+                "Leave out cycle when you send parent: a subtask lives in its parent's cycle.",
+            ));
+        }
+        Some(raw) => Some(TaskId::parse(raw).ok_or(Rejected::Message("parent must be a positive task id."))?),
+    };
     Ok(Draft {
+        parent,
         title: Line::title(&parsed.title)?,
         outcome: Line::outcome(&parsed.outcome)?,
         owner: owner_claim(parsed.owner_agent.as_deref())?,
@@ -1010,8 +1117,10 @@ impl Attempt for CreateTask {
         let (Ok(draft), Some(place)) = (self.draft, Place::admitted(&admission)) else {
             return Finished::Failed(Failure::Internal);
         };
-        let cycle = Calendar::configured().pick(laravel::now().timestamp(), draft.cycle);
-        match store::create(&place, &draft, cycle).await {
+        let calendar = Calendar::configured();
+        let now = laravel::now().timestamp();
+        let cycle = calendar.pick(now, draft.cycle);
+        match store::create(&place, &draft, cycle, calendar.current(now)).await {
             Ok(saved) => written(saved),
             Err(error) => failed(&error, CreateTask::NAME),
         }
@@ -1028,14 +1137,15 @@ impl ToolCall for CreateTask {
         described(
             Self::NAME,
             Self::TITLE,
-            "Create a task for the user in a Space, as agreed with the user. Every task needs a short title, an outcome (one sentence saying what is true once it's done), and an owner: one of the user's agents by name, or null when the user owns it. A task belongs to this cycle or the next one; there is no backlog. Links to GitHub, Jira, or a coding-agent thread are only references. Calling this twice creates two tasks.",
+            "Create a task for the user in a Space, as agreed with the user. Every task needs a short title, an outcome (one sentence saying what is true once it's done), and an owner: one of the user's agents by name, or null when the user owns it. A task belongs to this cycle or the next one; there is no backlog. Pass parent to split a task into subtasks, each with its own owner and outcome; the parent can't be marked done or dropped while one is open. Links to GitHub, Jira, or a coding-agent thread are only references. Calling this twice creates two tasks.",
             input_schema(
                 &["title", "outcome", "owner_agent"],
                 json!({
                     "title": { "type": "string", "minLength": 1, "maxLength": text::TITLE_MAX_CHARS, "description": "A short title on one line." },
                     "outcome": { "type": "string", "minLength": 1, "maxLength": text::OUTCOME_MAX_CHARS, "description": "One sentence saying what is true once the task is done." },
                     "owner_agent": { "type": ["string", "null"], "description": "The name of the agent who owns the task, from list_agents, or null when the user owns it." },
-                    "cycle": { "type": "string", "enum": ["this", "next"], "description": "Optional. The cycle the task belongs to. Defaults to this." },
+                    "parent": { "type": "integer", "minimum": 1, "description": "Optional. The id of an open top-level task in the same Space; the new task becomes its subtask and lives in its cycle. Subtasks go one level deep. Adding one changes the parent's version." },
+                    "cycle": { "type": "string", "enum": ["this", "next"], "description": "Optional. The cycle the task belongs to. Defaults to this. Leave it out with parent." },
                     "due_on": { "type": "string", "description": "Optional. A date like 2026-12-18, such as a post's publish date." },
                     "links": { "type": "array", "maxItems": text::LINKS_MAX, "items": link_input_schema() }
                 }),

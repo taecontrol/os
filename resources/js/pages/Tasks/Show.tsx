@@ -29,10 +29,12 @@ import {
     weekday,
     authorName,
     type Byline,
+    TaskLink,
+    type IconName,
     type ListedTask,
     type TaskStatus,
 } from '../../components/tasks';
-import { BackButton, Notice, card, muted } from '../../components/ui';
+import { BackButton, Notice, ScreenLink, card, focusRing, muted } from '../../components/ui';
 
 type LinkKind = 'pull_request' | 'issue' | 'ticket' | 'thread' | 'other';
 type EntryKind = 'created' | 'comment' | 'status' | 'moved' | 'edited' | 'linked';
@@ -58,6 +60,7 @@ interface ShownTask extends ListedTask {
     createdAt: string;
     links: TaskLinkRecord[];
     timeline: Entry[];
+    subtasks: ListedTask[];
 }
 
 interface Props {
@@ -125,10 +128,11 @@ export default function TasksShow(props: Props) {
     return <TaskScreen key={`${props.account}:${props.task.id}`} {...props} />;
 }
 
-function backTo(task: ShownTask): [string, string] {
-    if (task.placement === 'closed') return ['History', '/tasks?view=history'];
-    if (task.placement === 'next') return ['Next cycle', '/tasks?view=next'];
-    return ['This cycle', '/tasks'];
+function backTo(task: ShownTask): [string, string, string] {
+    if (task.parent) return [task.parent.title, `/tasks/${task.parent.id}`, 'Tasks/Show'];
+    if (task.placement === 'closed') return ['History', '/tasks?view=history', 'Tasks/Index'];
+    if (task.placement === 'next') return ['Next cycle', '/tasks?view=next', 'Tasks/Index'];
+    return ['This cycle', '/tasks', 'Tasks/Index'];
 }
 
 function TaskScreen({ task, today, paused, checkedAt }: Props) {
@@ -139,7 +143,7 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
     const asker = task.question ? authorName(task.question.by) : ownerName(task.owner);
     const now = useNow(checkedAt);
     const { refreshFailed } = useFreshScreen();
-    const [backLabel, backHref] = backTo(task);
+    const [backLabel, backHref, backScreen] = backTo(task);
     const waiting = task.status === 'waiting_on_you';
     const where =
         task.dueOn !== null
@@ -158,7 +162,7 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
             <main data-screen="task" className={tasksMain}>
                 <div className={tasksColumn}>
                     <div className="flex h-11 items-center">
-                        <BackButton label={backLabel} href={backHref} screen="Tasks/Index" />
+                        <BackButton label={backLabel} href={backHref} screen={backScreen} />
                     </div>
                     <div className="pt-1 pb-[18px] md:pt-2 md:pb-[22px]">
                         <p
@@ -178,6 +182,19 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                             <b className="font-[610]">{ownerName(task.owner)}</b>
                             {where ? <span className={muted}>· {where}</span> : null}
                         </div>
+                        {task.parent ? (
+                            <p className={`mt-2 text-[14px] ${muted}`}>
+                                Part of{' '}
+                                <ScreenLink
+                                    href={`/tasks/${task.parent.id}`}
+                                    screen="Tasks/Show"
+                                    change="enter"
+                                    className={`font-[610] text-neutral-900 underline underline-offset-2 dark:text-neutral-100 ${focusRing}`}
+                                >
+                                    {task.parent.title}
+                                </ScreenLink>
+                            </p>
+                        ) : null}
                     </div>
                     {refreshFailed ? (
                         <div className="mb-[22px]">
@@ -216,10 +233,11 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                                 <Section title="From last cycle" warm>
                                     <div className="p-4">
                                         <p className={`mb-3 text-[14px] leading-[1.45] ${muted}`}>
-                                            Last cycle ended before this task closed. Move it into this cycle or drop
-                                            it.
+                                            {task.parent
+                                                ? 'Last cycle ended before this subtask closed. It moves with its parent task, or you can drop it.'
+                                                : 'Last cycle ended before this task closed. Move it into this cycle or drop it.'}
                                         </p>
-                                        <MoveOrDrop task={task} onDone={setReceipt} />
+                                        <MoveOrDrop task={task} movable={task.parent === null} onDone={setReceipt} />
                                     </div>
                                 </Section>
                             ) : null}
@@ -228,6 +246,7 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                                     {task.outcome}
                                 </p>
                             </Section>
+                            {task.subtasks.length > 0 ? <Subtasks task={task} /> : null}
                             {task.links.length > 0 ? (
                                 <Section title="Links">
                                     {task.links.map((link) => (
@@ -303,7 +322,11 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                             {open && !leftover ? (
                                 <section aria-label="Close this task" className="mb-[22px] md:mb-[26px]">
                                     <Label>Close this task</Label>
-                                    <CloseTask task={task} onDone={setReceipt} />
+                                    <CloseTask
+                                        task={task}
+                                        open={task.subtasks.filter((subtask) => subtask.placement !== 'closed')}
+                                        onDone={setReceipt}
+                                    />
                                 </section>
                             ) : null}
                         </aside>
@@ -311,5 +334,60 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                 </div>
             </main>
         </>
+    );
+}
+
+const segmentTone: Record<TaskStatus, string> = {
+    done: 'bg-neutral-900 dark:bg-neutral-100',
+    in_progress:
+        'bg-[repeating-linear-gradient(135deg,#86521d_0_3px,#f6ebdc_3px_6px)] dark:bg-[repeating-linear-gradient(135deg,#eac18d_0_3px,#3a2e20_3px_6px)]',
+    waiting_on_you: 'bg-[#86521d] dark:bg-[#eac18d]',
+    to_do: 'bg-neutral-200 dark:bg-neutral-700',
+    dropped:
+        'bg-neutral-200/50 outline outline-1 -outline-offset-1 outline-dashed outline-neutral-300 dark:bg-neutral-800 dark:outline-neutral-600',
+};
+
+const subtaskIcon: Record<TaskStatus, IconName> = {
+    done: 'check',
+    in_progress: 'move',
+    waiting_on_you: 'ask',
+    to_do: 'mine',
+    dropped: 'x',
+};
+
+function Subtasks({ task }: { task: ShownTask }) {
+    const progress = task.progress ?? { done: 0, total: task.subtasks.length };
+    return (
+        <section aria-label="Subtasks" className="mb-[22px] md:mb-[26px]">
+            <Label>Subtasks</Label>
+            <div className={`overflow-hidden ${card}`}>
+                <div className="px-4 pt-3.5 pb-3">
+                    <p className="text-[15px] font-[650]">
+                        {progress.done} of {progress.total} done
+                    </p>
+                    <div aria-hidden="true" className="mt-2.5 flex gap-1">
+                        {task.subtasks.map((subtask) => (
+                            <span
+                                key={subtask.id}
+                                className={`h-1.5 flex-1 rounded-full ${segmentTone[subtask.status]}`}
+                            />
+                        ))}
+                    </div>
+                </div>
+                {task.subtasks.map((subtask) => (
+                    <div key={subtask.id} className={`border-t ${hairline}`}>
+                        <TaskLink task={subtask} className={`${rowBase} ${rowHover}`}>
+                            <span className={subtask.status === 'done' ? 'text-[#3f6653] dark:text-[#afcfba]' : muted}>
+                                <TaskIcon name={subtaskIcon[subtask.status]} className="size-[17px]" />
+                            </span>
+                            <RowText
+                                title={subtask.title}
+                                meta={`${statusName[subtask.status]} · ${ownerName(subtask.owner)}`}
+                            />
+                        </TaskLink>
+                    </div>
+                ))}
+            </div>
+        </section>
     );
 }
