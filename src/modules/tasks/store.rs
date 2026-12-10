@@ -7,7 +7,7 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::{Serialize, Serializer};
 
-use super::cycles::{Cycle, Which};
+use super::cycles::{Calendar, Cycle, Which};
 use super::text::{Line, Link, LinkKind, Paragraphs, Status};
 use crate::agents::{self, AgentRef};
 use crate::config::database::reserve_sqlite_writer;
@@ -465,6 +465,7 @@ pub struct ParentRef {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Progress {
     pub done: u64,
+    pub open: u64,
     pub total: u64,
 }
 
@@ -472,6 +473,7 @@ impl Progress {
     fn count(&mut self, status: Status) {
         self.total += 1;
         self.done += u64::from(status == Status::Done);
+        self.open += u64::from(!status.is_closed());
     }
 
     pub fn of_subtasks(parent: TaskId, subtasks: &[Task]) -> HashMap<TaskId, Self> {
@@ -980,11 +982,11 @@ pub async fn get(within: &Within, id: TaskId) -> laravel::Result<Option<Detail>>
     }))
 }
 
-pub async fn create(place: &Place, draft: &Draft, cycle: Cycle, current: Cycle) -> laravel::Result<Written<Receipt>> {
+pub async fn create(place: &Place, draft: &Draft, calendar: &Calendar) -> laravel::Result<Written<Receipt>> {
     let written = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
         let cycle_starts_on = match draft.parent {
-            None => cycle.starts_on,
+            None => calendar.pick(laravel::now().timestamp(), draft.cycle).starts_on,
             Some(parent) => {
                 let locked: Option<LockedParent> = place
                     .task(parent)
@@ -1001,7 +1003,7 @@ pub async fn create(place: &Place, draft: &Draft, cycle: Cycle, current: Cycle) 
                 if Status::of(&locked.status).is_none_or(Status::is_closed) {
                     return Ok(Written::ParentClosed);
                 }
-                if locked.cycle_starts_on < current.starts_on {
+                if locked.cycle_starts_on < calendar.current(laravel::now().timestamp()).starts_on {
                     return Ok(Written::ParentLeftover);
                 }
                 locked.cycle_starts_on

@@ -221,7 +221,7 @@ export function MoveOrDrop({
     const { busy, send, message, blocked } = useTaskAction(task);
     const errorId = useId();
     const dropButton = useRef<HTMLButtonElement | null>(null);
-    const stillOpen = task.progress ? task.progress.total - task.progress.done : 0;
+    const stillOpen = task.progress?.open ?? 0;
 
     return (
         <form

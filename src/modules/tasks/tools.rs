@@ -204,8 +204,8 @@ fn task_schema() -> Value {
             "parent_id": { "type": ["integer", "null"], "description": "The task this one is a subtask of, or null." },
             "subtask_progress": {
                 "type": ["object", "null"],
-                "description": "How many of this task's subtasks are done, out of all of them, dropped ones included. Null when it has none.",
-                "properties": { "done": { "type": "integer" }, "total": { "type": "integer" } }
+                "description": "How many of this task's subtasks are done, how many are still open, and how many there are, dropped ones included. Null when it has none.",
+                "properties": { "done": { "type": "integer" }, "open": { "type": "integer" }, "total": { "type": "integer" } }
             }
         }
     })
@@ -1117,10 +1117,7 @@ impl Attempt for CreateTask {
         let (Ok(draft), Some(place)) = (self.draft, Place::admitted(&admission)) else {
             return Finished::Failed(Failure::Internal);
         };
-        let calendar = Calendar::configured();
-        let now = laravel::now().timestamp();
-        let cycle = calendar.pick(now, draft.cycle);
-        match store::create(&place, &draft, cycle, calendar.current(now)).await {
+        match store::create(&place, &draft, &Calendar::configured()).await {
             Ok(saved) => written(saved),
             Err(error) => failed(&error, CreateTask::NAME),
         }

@@ -988,7 +988,10 @@ async fn a_task_splits_into_subtasks_and_closes_only_after_each_one(app: Applica
 
     let read = succeed(&app, &issued, "get_task", json!({ "id": parent })).await;
     assert_eq!(read["task"]["version"], 3);
-    assert_eq!(read["task"]["subtask_progress"], json!({ "done": 0, "total": 2 }));
+    assert_eq!(
+        read["task"]["subtask_progress"],
+        json!({ "done": 0, "open": 2, "total": 2 })
+    );
     assert_eq!(read["task"]["subtasks"].as_array().map(Vec::len), Some(2));
     let board = succeed(&app, &issued, "list_tasks", json!({})).await;
     let rows = board["this_cycle"].as_array().cloned().unwrap_or_default();
@@ -1053,7 +1056,7 @@ async fn a_task_splits_into_subtasks_and_closes_only_after_each_one(app: Applica
     .await;
     let shown = app.get(format!("/tasks/{parent}")).with_cookies_from(&session).await;
     let task = shown.assert_inertia().prop("task").cloned().expect("task");
-    assert_eq!(task["progress"], json!({ "done": 1, "total": 2 }));
+    assert_eq!(task["progress"], json!({ "done": 1, "open": 0, "total": 2 }));
     assert_eq!(task["subtasks"][0]["status"], "done");
     owner_post(
         &app,
