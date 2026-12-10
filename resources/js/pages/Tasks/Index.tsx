@@ -35,6 +35,8 @@ import {
     type ListedTask,
     type TasksView,
 } from '../../components/tasks';
+import { sessionRefused } from '../../components/csrf';
+import { RefreshFailed, useFreshScreen } from '../../components/freshness';
 import { ChevronRightIcon, Notice, ScreenLink, card, focusRing, muted, quietButton } from '../../components/ui';
 
 interface Props {
@@ -58,12 +60,18 @@ export default function TasksIndex(props: Props) {
 
 function TasksScreen(props: Props) {
     const { view, cycle, paused } = props;
+    const { refreshFailed } = useFreshScreen();
     return (
         <>
             <Head title="Tasks" />
             <main data-screen="tasks" className={tasksMain}>
                 <div className={tasksColumn}>
                     <TasksHeader cycle={cycle} />
+                    {refreshFailed ? (
+                        <div className="mb-3">
+                            <RefreshFailed />
+                        </div>
+                    ) : null}
                     {view === 'history' ? (
                         <HistoryView {...props} />
                     ) : view === 'next' ? (
@@ -387,6 +395,8 @@ function NextView({ tasks, cycle }: Props) {
 function HistoryView({ tasks, query, nextCursor, historyCount }: Props) {
     const [draft, setDraft] = useState(query);
     const [loadingMore, setLoadingMore] = useState(false);
+    const [searchFailed, setSearchFailed] = useState(false);
+    const [loadMoreFailed, setLoadMoreFailed] = useState(false);
     const pending = useRef<number | null>(null);
 
     useEffect(
@@ -396,31 +406,54 @@ function HistoryView({ tasks, query, nextCursor, historyCount }: Props) {
         [],
     );
 
+    function run(value: string) {
+        if (pending.current !== null) window.clearTimeout(pending.current);
+        pending.current = null;
+        setSearchFailed(false);
+        const data = value.trim() === '' ? { view: 'history' } : { view: 'history', query: value };
+        router.get('/tasks', data, {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+            only: ['tasks', 'nextCursor', 'query', 'historyCount', 'paused', 'checkedAt'],
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
+                setSearchFailed(true);
+                return false;
+            },
+            onNetworkError: () => {
+                setSearchFailed(true);
+                return false;
+            },
+        });
+    }
+
     function search(value: string) {
         setDraft(value);
         if (pending.current !== null) window.clearTimeout(pending.current);
-        pending.current = window.setTimeout(() => {
-            pending.current = null;
-            const data = value.trim() === '' ? { view: 'history' } : { view: 'history', query: value };
-            router.get('/tasks', data, {
-                preserveState: true,
-                preserveScroll: true,
-                replace: true,
-                only: ['tasks', 'nextCursor', 'query'],
-            });
-        }, searchDelay);
+        pending.current = window.setTimeout(() => run(value), searchDelay);
     }
 
     function loadMore() {
-        if (!nextCursor) return;
+        if (!nextCursor || loadingMore) return;
         setLoadingMore(true);
+        setLoadMoreFailed(false);
         const data: Record<string, string> = { view: 'history', cursor: nextCursor };
         if (query.trim() !== '') data.query = query;
         router.get('/tasks', data, {
             preserveState: true,
             preserveScroll: true,
-            replace: true,
-            only: ['tasks', 'nextCursor'],
+            preserveUrl: true,
+            only: ['tasks', 'nextCursor', 'paused', 'checkedAt'],
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
+                setLoadMoreFailed(true);
+                return false;
+            },
+            onNetworkError: () => {
+                setLoadMoreFailed(true);
+                return false;
+            },
             onFinish: () => setLoadingMore(false),
         });
     }
@@ -456,6 +489,9 @@ function HistoryView({ tasks, query, nextCursor, historyCount }: Props) {
                                 type="search"
                                 value={draft}
                                 onValueChange={(value) => search(value)}
+                                onKeyDown={(event) => {
+                                    if (event.key === 'Enter') run(draft);
+                                }}
                                 placeholder="Search by title, owner or Space"
                                 aria-label="Search history"
                                 autoComplete="off"
@@ -464,6 +500,11 @@ function HistoryView({ tasks, query, nextCursor, historyCount }: Props) {
                                 className="h-full min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-neutral-500 [&::-webkit-search-cancel-button]:hidden"
                             />
                         </InputGroup>
+                    </div>
+                ) : null}
+                {searchFailed ? (
+                    <div className="mb-[22px]">
+                        <Notice announce>Couldn’t search History. Try again.</Notice>
                     </div>
                 ) : null}
                 {historyCount === 0 ? (
@@ -492,6 +533,11 @@ function HistoryView({ tasks, query, nextCursor, historyCount }: Props) {
                         </Section>
                     ))
                 )}
+                {nextCursor && loadMoreFailed ? (
+                    <div className="mb-2">
+                        <Notice announce>Couldn’t load more tasks. Try again.</Notice>
+                    </div>
+                ) : null}
                 {nextCursor ? (
                     <Button onClick={loadMore} disabled={loadingMore} className={`${quietButton} ${focusRing}`}>
                         {loadingMore ? 'Loading…' : 'Show more'}

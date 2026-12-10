@@ -2,6 +2,7 @@ import { Head } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { useState } from 'react';
 import { useNow } from '../../components/clock';
+import { RefreshFailed, useFreshScreen } from '../../components/freshness';
 import { bylineTime } from '../../components/notes';
 import {
     Label,
@@ -12,6 +13,7 @@ import {
     dayOfMonth,
     dueWord,
     hairline,
+    insetFocus,
     initials,
     itemDivider,
     ownerInitials,
@@ -27,7 +29,7 @@ import {
     type ListedTask,
     type TaskStatus,
 } from '../../components/tasks';
-import { BackButton, Notice, card, focusRing, muted } from '../../components/ui';
+import { BackButton, Notice, card, muted } from '../../components/ui';
 
 type LinkKind = 'pull_request' | 'issue' | 'ticket' | 'thread' | 'other';
 type EntryKind = 'created' | 'comment' | 'status' | 'moved' | 'edited' | 'linked';
@@ -132,6 +134,7 @@ function backTo(task: ShownTask): [string, string] {
 function TaskScreen({ task, today, paused, checkedAt }: Props) {
     const [showAll, setShowAll] = useState(false);
     const now = useNow(checkedAt);
+    const { refreshFailed } = useFreshScreen();
     const [backLabel, backHref] = backTo(task);
     const waiting = task.status === 'waiting_on_you';
     const where =
@@ -172,6 +175,11 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                             {where ? <span className={muted}>· {where}</span> : null}
                         </div>
                     </div>
+                    {refreshFailed ? (
+                        <div className="mb-[22px]">
+                            <RefreshFailed />
+                        </div>
+                    ) : null}
                     {paused ? (
                         <div className="mb-[22px]">
                             <Notice>Tasks are paused on this OS. Your agents can’t reach them.</Notice>
@@ -213,7 +221,7 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                                     {hidden > 0 ? (
                                         <Button
                                             onClick={() => setShowAll(true)}
-                                            className={`flex min-h-11 w-full items-center justify-between border-b px-[15px] text-[13px] font-semibold outline-none ${hairline} ${rowHover} ${focusRing}`}
+                                            className={`flex min-h-11 w-full items-center justify-between border-b px-[15px] text-[13px] font-semibold ${hairline} ${rowHover} ${insetFocus}`}
                                         >
                                             Show {hidden} earlier
                                             <TaskIcon name="up" className="size-[15px]" />

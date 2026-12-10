@@ -248,7 +248,9 @@ export function Section({
     );
 }
 
-export const rowBase = `flex w-full items-center gap-3 px-3 py-3 text-left outline-none md:px-[15px] md:py-[14px] ${focusRing}`;
+export const insetFocus =
+    'outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-500)] dark:focus-visible:shadow-[inset_0_0_0_2px_var(--color-neutral-400)]';
+export const rowBase = `flex w-full items-center gap-3 px-3 py-3 text-left md:px-[15px] md:py-[14px] ${insetFocus}`;
 export const rowHover =
     'hover:bg-neutral-50 active:bg-neutral-100 dark:hover:bg-neutral-800/60 dark:active:bg-neutral-800';
 export const itemDivider = `border-t first:border-t-0 ${hairline}`;
