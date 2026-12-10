@@ -85,6 +85,7 @@ struct Listed {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Asked {
+    id: i64,
     body: String,
     by: Byline,
     asked_at: Timestamp,
@@ -93,6 +94,7 @@ struct Asked {
 impl Asked {
     fn of(entry: &Entry, agents: &HashMap<i64, Named>, connections: &HashMap<i64, NamedConnection>) -> Self {
         Self {
+            id: entry.id,
             body: entry.body.clone().unwrap_or_default(),
             by: byline(entry.author, agents, connections),
             asked_at: entry.created_at,
@@ -352,12 +354,17 @@ pub async fn home(user: &User, on: &[ModuleKey]) -> laravel::Result<Option<HomeS
     };
     let owner = Within::owner(user);
     let current = Calendar::configured().current(laravel::now().timestamp());
-    let (open, waiting) = tokio::try_join!(
+    let next_starts_on = current
+        .ends_on
+        .tomorrow()
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    let (through, waiting, waiting_next) = tokio::try_join!(
         store::open_through(&owner, current.ends_on),
-        store::waiting_from(&owner, current.starts_on)
+        store::waiting_from(&owner, current.starts_on),
+        store::waiting_from(&owner, next_starts_on)
     )?;
     Ok(Some(HomeSummary {
-        open,
+        open: through + waiting_next,
         waiting,
         paused: switch == Switch::Off,
     }))

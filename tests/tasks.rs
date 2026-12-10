@@ -627,18 +627,9 @@ async fn an_agent_waits_on_the_owner_and_the_owner_answers_in_os(app: Applicatio
         ["not_configured", "no_phones"].contains(&asked["notified"].as_str().unwrap_or_default()),
         "{asked}"
     );
-    let alert: Vec<(String, Option<String>)> = db::table("notifications")
-        .filter(col("user_id").eq(owner.id))
-        .select(["message", "details"])
-        .get()
-        .await?;
-    assert_eq!(
-        alert,
-        vec![(
-            "Waiting on you: Decide on the backup provider".to_owned(),
-            Some(question.to_owned())
-        )]
-    );
+    let repeated = succeed(&app, &issued, "update_task", ask("waiting_on_you", Some(question), 2)).await;
+    assert_eq!(repeated["task"]["version"], 2);
+    assert!(repeated.get("notified").is_none_or(Value::is_null), "{repeated}");
 
     let home = app.get("/").acting_as(&owner).await;
     assert_eq!(
@@ -650,19 +641,41 @@ async fn an_agent_waits_on_the_owner_and_the_owner_answers_in_os(app: Applicatio
     let listed = index.assert_inertia().prop("tasks").cloned().expect("tasks");
     assert_eq!(listed[0]["question"]["body"], question);
     assert_eq!(listed[0]["question"]["by"]["agent"], "Sagan");
-    assert_eq!(listed[0]["version"], 2);
+    let first = listed[0]["question"]["id"].as_i64().expect("question id");
+
+    let follow_up = "Time Machine needs the NAS awake at night.\nIs that fine?";
+    succeed(&app, &issued, "update_task", ask("waiting_on_you", Some(follow_up), 2)).await;
+    let alerts: Vec<(String, Option<String>)> = db::table("notifications")
+        .filter(col("user_id").eq(owner.id))
+        .select(["message", "details"])
+        .order_by(col("id").asc())
+        .get()
+        .await?;
+    assert_eq!(
+        alerts,
+        vec![
+            (question.to_owned(), Some(question.to_owned())),
+            (
+                "Time Machine needs the NAS awake at night.".to_owned(),
+                Some(follow_up.to_owned())
+            ),
+        ]
+    );
+    let index = app.get("/tasks").with_cookies_from(&session).await;
+    let listed = index.assert_inertia().prop("tasks").cloned().expect("tasks");
+    let second = listed[0]["question"]["id"].as_i64().expect("question id");
 
     let stale = owner_post(
         &app,
         &session,
         format!("/tasks/{id}/answer"),
-        json!({ "expected_version": 1, "body": "Restic." }),
+        json!({ "question": first, "body": "Restic." }),
     )
     .await;
     stale.assert_unprocessable();
     assert_eq!(
-        field_error(&stale, "task"),
-        "This task changed since you opened it. Check it, then try again."
+        field_error(&stale, "question"),
+        "The question changed. Read the new one, then send your answer again."
     );
     let stranger = support::user("stranger@example.test").await?;
     let theirs = signed_in(&app, &stranger).await;
@@ -670,7 +683,7 @@ async fn an_agent_waits_on_the_owner_and_the_owner_answers_in_os(app: Applicatio
         &app,
         &theirs,
         format!("/tasks/{id}/answer"),
-        json!({ "expected_version": 2, "body": "Mine now." }),
+        json!({ "question": second, "body": "Mine now." }),
     )
     .await
     .assert_not_found();
@@ -678,7 +691,7 @@ async fn an_agent_waits_on_the_owner_and_the_owner_answers_in_os(app: Applicatio
         &app,
         &session,
         format!("/tasks/{id}/answer"),
-        json!({ "expected_version": 2, "body": "Restic to B2. I want a copy outside the house." }),
+        json!({ "question": second, "body": "Restic to B2. I want a copy outside the house." }),
     )
     .await
     .assert_redirect();
@@ -686,7 +699,7 @@ async fn an_agent_waits_on_the_owner_and_the_owner_answers_in_os(app: Applicatio
         &app,
         &session,
         format!("/tasks/{id}/answer"),
-        json!({ "expected_version": 3, "body": "Again." }),
+        json!({ "question": second, "body": "Again." }),
     )
     .await
     .assert_unprocessable();
@@ -705,7 +718,7 @@ async fn an_agent_waits_on_the_owner_and_the_owner_answers_in_os(app: Applicatio
             ]))
             .collect::<Vec<_>>(),
         vec![
-            json!(["status", "agent", question, "waiting_on_you"]),
+            json!(["status", "agent", follow_up, "waiting_on_you"]),
             json!([
                 "comment",
                 "user",
@@ -720,7 +733,7 @@ async fn an_agent_waits_on_the_owner_and_the_owner_answers_in_os(app: Applicatio
         &app,
         &session,
         format!("/tasks/{id}/status"),
-        json!({ "expected_version": 3, "status": "in_progress" }),
+        json!({ "expected_version": 4, "status": "in_progress" }),
     )
     .await
     .assert_unprocessable();
@@ -728,7 +741,7 @@ async fn an_agent_waits_on_the_owner_and_the_owner_answers_in_os(app: Applicatio
         &app,
         &session,
         format!("/tasks/{id}/status"),
-        json!({ "expected_version": 3, "status": "done" }),
+        json!({ "expected_version": 4, "status": "done" }),
     )
     .await
     .assert_redirect();
@@ -792,6 +805,14 @@ async fn the_owner_moves_or_drops_leftovers_and_answers_a_waiting_one_only_after
     .await;
 
     app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>()?);
+    let asked: i64 = db::table("task_entries")
+        .filter(col("task_id").eq(waiting))
+        .filter(col("to_status").eq("waiting_on_you"))
+        .select(["id"])
+        .first::<(i64,)>()
+        .await?
+        .expect("question")
+        .0;
     let session = signed_in(&app, &owner).await;
     let home = app.get("/").with_cookies_from(&session).await;
     assert_eq!(
@@ -848,7 +869,7 @@ async fn the_owner_moves_or_drops_leftovers_and_answers_a_waiting_one_only_after
         &app,
         &session,
         format!("/tasks/{waiting}/answer"),
-        json!({ "expected_version": 2, "body": "Friday." }),
+        json!({ "question": asked, "body": "Friday." }),
     )
     .await
     .assert_unprocessable();
@@ -864,7 +885,7 @@ async fn the_owner_moves_or_drops_leftovers_and_answers_a_waiting_one_only_after
         &app,
         &session,
         format!("/tasks/{waiting}/answer"),
-        json!({ "expected_version": 3, "body": "Friday." }),
+        json!({ "question": asked, "body": "Friday." }),
     )
     .await
     .assert_redirect();

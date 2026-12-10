@@ -1,17 +1,13 @@
 use std::time::{Duration, Instant};
 
-use laravel::model::create;
 use serde::Serialize;
 
 use super::store::Receipt;
-use super::text::Paragraphs;
 use crate::gate::{ACTION_BUDGET, Admission};
-use crate::models::Notification;
 use crate::oauth;
 use crate::push::{self, DELIVERY_BUDGET, Delivery, Message, Undeliverable};
 
 const SAFETY_MARGIN: Duration = Duration::from_secs(2);
-const MESSAGE_PREFIX: &str = "Waiting on you: ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,24 +37,7 @@ impl Notified {
     }
 }
 
-pub async fn alert(admission: &Admission, receipt: &Receipt, question: &Paragraphs, started: Instant) -> Notified {
-    if let Some(entry) = admission.entry {
-        let message: String = format!("{MESSAGE_PREFIX}{}", receipt.title)
-            .chars()
-            .take(crate::notifications::MESSAGE_MAX_CHARS)
-            .collect();
-        let recorded = create!(Notification {
-            user_id: admission.user_id,
-            audit_entry_id: entry.0,
-            message: message,
-            details: Some(question.as_str().to_owned()),
-        })
-        .await;
-        if let Err(error) = recorded {
-            tracing::error!(%error, task_id = receipt.id.get(), "OS could not record a waiting notification");
-        }
-    }
-
+pub async fn alert(admission: &Admission, receipt: &Receipt, started: Instant) -> Notified {
     let left = ACTION_BUDGET
         .saturating_sub(started.elapsed())
         .saturating_sub(SAFETY_MARGIN)

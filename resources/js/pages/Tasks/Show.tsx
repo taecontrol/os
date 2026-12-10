@@ -203,8 +203,9 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                                             {task.question.body}
                                         </p>
                                         <AnswerForm
-                                            key={task.question.askedAt}
+                                            key={task.id}
                                             task={task}
+                                            question={task.question}
                                             asker={asker}
                                             onAnswered={setReceipt}
                                         />

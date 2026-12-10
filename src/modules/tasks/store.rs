@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use laravel::db::{self, Builder, col, values};
+use laravel::model::create;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::{Serialize, Serializer};
@@ -12,7 +13,7 @@ use crate::agents::{self, AgentRef};
 use crate::config::database::reserve_sqlite_writer;
 use crate::events::{self, TasksUpdated};
 use crate::gate::Admission;
-use crate::models::{Connection, Liveness, User};
+use crate::models::{Connection, Liveness, Notification, User};
 use crate::modules::notes::text::{self as search_text, Terms};
 use crate::names::Name;
 
@@ -162,6 +163,7 @@ pub struct Place {
     user_id: i64,
     space: SpaceRef,
     author: Author,
+    audit_entry: Option<i64>,
 }
 
 impl Place {
@@ -177,6 +179,7 @@ impl Place {
                 connection_id: admission.connection_id,
                 agent_id: admission.agent().map(|agent| agent.id),
             },
+            audit_entry: admission.entry.map(|entry| entry.0),
         })
     }
 
@@ -194,6 +197,7 @@ impl Place {
                 name: row.name,
             },
             author: Author::User,
+            audit_entry: None,
         }))
     }
 
@@ -216,6 +220,39 @@ impl Place {
                 created_at: now,
             })
             .await?;
+        Ok(())
+    }
+
+    async fn latest_question(&self, task_id: i64) -> laravel::Result<Option<AskedRow>> {
+        db::table("task_entries")
+            .filter(col("user_id").eq(self.user_id) & col("task_id").eq(task_id))
+            .filter(col("kind").eq(EntryKind::Status.as_str()))
+            .filter(col("to_status").eq(Status::WaitingOnYou.as_str()))
+            .select(["id", "body"])
+            .order_by(col("id").desc())
+            .first()
+            .await
+    }
+
+    async fn alert(&self, question: &Paragraphs) -> laravel::Result<()> {
+        let Some(audit_entry) = self.audit_entry else {
+            return Ok(());
+        };
+        let message: String = question
+            .as_str()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(crate::notifications::MESSAGE_MAX_CHARS)
+            .collect();
+        create!(Notification {
+            user_id: self.user_id,
+            audit_entry_id: audit_entry,
+            message: message,
+            details: Some(question.as_str().to_owned()),
+        })
+        .await?;
         Ok(())
     }
 
@@ -424,6 +461,12 @@ struct Locked {
     version: i64,
 }
 
+#[derive(db::FromRow)]
+struct AskedRow {
+    id: i64,
+    body: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
     closed_at: Timestamp,
@@ -529,6 +572,8 @@ pub struct Receipt {
     pub space: SpaceRef,
     pub status: Status,
     pub version: i64,
+    #[serde(skip)]
+    pub asked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -540,6 +585,7 @@ pub enum Written<T> {
     Leftover,
     NotLeftover,
     NotWaiting,
+    QuestionChanged,
     UnknownOwner(Vec<String>),
 }
 
@@ -600,6 +646,7 @@ pub async fn questions(within: &Within, tasks: &[TaskId]) -> laravel::Result<Has
         return Ok(HashMap::new());
     }
     let rows = db::table("task_entries")
+        .use_write_connection()
         .filter(col("user_id").eq(within.user_id))
         .filter(col("task_id").is_in(tasks.iter().map(|id| id.0).collect::<Vec<_>>()))
         .filter(col("kind").eq(EntryKind::Status.as_str()))
@@ -818,6 +865,7 @@ pub async fn create(place: &Place, draft: &Draft, cycle: Cycle) -> laravel::Resu
             space: place.space.clone(),
             status: Status::ToDo,
             version: 1,
+            asked: false,
         }))
     })
     .await?;
@@ -902,7 +950,15 @@ pub async fn update(
         }
         let added = place.add_links(id.0, &patch.add_links, now).await?;
         let moved = cycle_starts_on != locked.cycle_starts_on;
-        let restatused = next_status != status || patch.question.is_some();
+        let asked = match &patch.question {
+            Some(question) if status == Status::WaitingOnYou => {
+                let latest = place.latest_question(id.0).await?;
+                latest.and_then(|row| row.body).as_deref() != Some(question.as_str())
+            }
+            Some(_) => true,
+            None => false,
+        };
+        let restatused = next_status != status || asked;
         if edited.is_empty() && added.is_empty() && !moved && !restatused {
             return Ok(Written::Done(Receipt {
                 id,
@@ -910,6 +966,7 @@ pub async fn update(
                 space: place.space.clone(),
                 status,
                 version: locked.version,
+                asked: false,
             }));
         }
 
@@ -959,12 +1016,16 @@ pub async fn update(
             };
             place.append(id.0, entry, now).await?;
         }
+        if let (true, Some(question)) = (asked, &patch.question) {
+            place.alert(question).await?;
+        }
         Ok(Written::Done(Receipt {
             id,
             title: title.to_owned(),
             space: place.space.clone(),
             status: next_status,
             version: locked.version + 1,
+            asked,
         }))
     })
     .await?;
@@ -1006,6 +1067,7 @@ pub async fn comment(place: &Place, id: TaskId, body: &Paragraphs) -> laravel::R
             space: place.space.clone(),
             status,
             version: locked.version,
+            asked: false,
         }))
     })
     .await?;
@@ -1018,7 +1080,7 @@ pub async fn comment(place: &Place, id: TaskId, body: &Paragraphs) -> laravel::R
 pub async fn answer(
     place: &Place,
     id: TaskId,
-    expected_version: i64,
+    question: i64,
     body: &Paragraphs,
     current: Cycle,
 ) -> laravel::Result<Written<Receipt>> {
@@ -1047,19 +1109,19 @@ pub async fn answer(
         if locked.cycle_starts_on < current.starts_on {
             return Ok(Written::Leftover);
         }
+        let latest = place.latest_question(id.0).await?;
+        if latest.map(|row| row.id) != Some(question) {
+            return Ok(Written::QuestionChanged);
+        }
         let now = laravel::now().timestamp();
-        let updated = place
+        place
             .task(id)
-            .filter(col("version").eq(expected_version))
             .update(values! {
                 status: Status::InProgress.as_str(),
                 version: col("version") + 1,
                 updated_at: now,
             })
             .await?;
-        if updated != 1 {
-            return Ok(Written::VersionConflict);
-        }
         place
             .append(id.0, NewEntry::plain(EntryKind::Comment, Some(body.as_str())), now)
             .await?;
@@ -1076,6 +1138,7 @@ pub async fn answer(
             space: place.space.clone(),
             status: Status::InProgress,
             version: locked.version + 1,
+            asked: false,
         }))
     })
     .await?;

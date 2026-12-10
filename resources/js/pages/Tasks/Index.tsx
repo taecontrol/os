@@ -332,11 +332,9 @@ function Unfolding({
                     <TaskIcon name={open ? 'up' : 'down'} className="size-[15px]" />
                 </span>
             </Button>
-            {open ? (
-                <div id={panel} className="px-3 pt-3 pb-1 md:px-[15px]">
-                    {children()}
-                </div>
-            ) : null}
+            <div id={panel} hidden={!open} className="px-3 pt-3 pb-1 md:px-[15px]">
+                {children()}
+            </div>
         </div>
     );
 }
@@ -366,11 +364,13 @@ function AskRow({ task, now, onDone }: { task: ListedTask; now: Now; onDone: (re
             {() => (
                 <>
                     {asked ? (
-                        <p className="mb-3 text-[16px] leading-[1.45] whitespace-pre-line [overflow-wrap:anywhere]">
-                            {asked.body}
-                        </p>
+                        <>
+                            <p className="mb-3 text-[16px] leading-[1.45] whitespace-pre-line [overflow-wrap:anywhere]">
+                                {asked.body}
+                            </p>
+                            <AnswerForm task={task} question={asked} asker={asker} onAnswered={onDone} />
+                        </>
                     ) : null}
-                    <AnswerForm task={task} asker={asker} onAnswered={onDone} />
                     <OpenTask task={task} />
                 </>
             )}
@@ -468,9 +468,11 @@ function NextView({ tasks, cycle }: Props) {
                 eyebrow={cycleRange(nextStart, nextEnd)}
                 title="Next cycle"
                 subtitle={
-                    planned.length > 0
-                        ? `${plural(planned.length, 'task')} planned. Nothing to do yet.`
-                        : 'Nothing is planned yet.'
+                    planned.length === 0
+                        ? 'Nothing is planned yet.'
+                        : planned.some((task) => task.status === 'waiting_on_you')
+                          ? `${plural(planned.length, 'task')} planned. One waits on you in This cycle.`
+                          : `${plural(planned.length, 'task')} planned. Nothing to do yet.`
                 }
             />
             <TasksTabs active="next" />

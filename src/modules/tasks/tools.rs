@@ -373,7 +373,7 @@ fn written<O>(written: Written<O>) -> Finished<Result<O, Refused>> {
     match written {
         Written::Done(value) => Finished::Succeeded(Ok(value)),
         Written::NotFound => Finished::Failed(Failure::NotFound),
-        Written::VersionConflict => Finished::Failed(Failure::VersionConflict),
+        Written::VersionConflict | Written::QuestionChanged => Finished::Failed(Failure::VersionConflict),
         Written::Closed => Finished::Succeeded(Err(Refused::Closed)),
         Written::Leftover => Finished::Succeeded(Err(Refused::Leftover)),
         Written::NotLeftover => Finished::Succeeded(Err(Refused::NotLeftover)),
@@ -1198,11 +1198,10 @@ impl Attempt for UpdateTask {
             Finished::Succeeded(Err(refused)) => return Finished::Succeeded(Err(refused)),
             Finished::Failed(failure) => return Finished::Failed(failure),
         };
-        let notified = match &change.patch.question {
-            Some(question) if receipt.status == Status::WaitingOnYou => {
-                Some(waiting::alert(&admission, &receipt, question, started).await)
-            }
-            _ => None,
+        let notified = if receipt.asked {
+            Some(waiting::alert(&admission, &receipt, started).await)
+        } else {
+            None
         };
         Finished::Succeeded(Ok(Updated {
             task: receipt,
@@ -1241,7 +1240,7 @@ impl ToolCall for UpdateTask {
                 "task": receipt_schema(),
                 "notified": { "type": "string", "enum": ["sent", "no_phones", "not_configured", "unconfirmed", "unreachable"] }
             })),
-            writing(false),
+            writing(false).open_world(true),
         )
     }
 

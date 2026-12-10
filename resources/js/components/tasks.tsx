@@ -11,6 +11,7 @@ export type Byline =
     | { kind: 'agent'; agent: string | null; agentDeleted: boolean; connection: string | null };
 
 export interface Asked {
+    id: number;
     body: string;
     by: Byline;
     askedAt: string;

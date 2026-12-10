@@ -18,7 +18,7 @@ pub fn routes(route: &mut Router) {
 #[validate(authenticated)]
 pub struct Answer {
     #[validate(required, min_value(1))]
-    expected_version: Option<i64>,
+    question: Option<i64>,
     body: Option<String>,
 }
 
@@ -54,7 +54,7 @@ pub async fn answer(
         invalid!(body => format!("Write your answer first, in up to {COMMENT_MAX_CHARS} characters."));
     };
     let current = Calendar::configured().current(laravel::now().timestamp());
-    let written = store::answer(&place, id, input.expected_version.unwrap_or_default(), &body, current).await?;
+    let written = store::answer(&place, id, input.question.unwrap_or_default(), &body, current).await?;
     settle(written)
 }
 
@@ -129,6 +129,9 @@ fn settle<T>(written: Written<T>) -> laravel::Result<Redirect> {
         Written::NotFound => laravel::abort!(404),
         Written::VersionConflict | Written::NotWaiting | Written::NotLeftover => {
             invalid!(task => "This task changed since you opened it. Check it, then try again.");
+        }
+        Written::QuestionChanged => {
+            invalid!(question => "The question changed. Read the new one, then send your answer again.");
         }
         Written::Closed => invalid!(task => "This task is closed now."),
         Written::Leftover => {

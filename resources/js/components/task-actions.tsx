@@ -1,16 +1,16 @@
 import { router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Textarea } from '@ui-sdk/react/textarea';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { sessionRefused } from './csrf';
 import { FieldError } from './note-form';
 import { ConfirmAlert } from './overlays';
-import { hairline, type ListedTask } from './tasks';
+import { hairline, type Asked, type ListedTask } from './tasks';
 import { focusRing, pressable } from './ui';
 
-type Field = 'body' | 'reason' | 'status' | 'task' | 'expected_version';
+type Field = 'body' | 'reason' | 'status' | 'task' | 'question' | 'expected_version';
 
-const firstOf: Field[] = ['task', 'expected_version', 'body', 'reason', 'status'];
+const firstOf: Field[] = ['task', 'question', 'expected_version', 'body', 'reason', 'status'];
 
 export const solidAction = `inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 text-[14px] font-semibold text-white select-none hover:bg-neutral-800 active:bg-neutral-700 disabled:opacity-60 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-white dark:active:bg-neutral-300 ${pressable} ${focusRing}`;
 export const plainAction = `inline-flex h-10 items-center justify-center rounded-lg bg-white px-3.5 text-[14px] font-semibold text-neutral-900 ring-1 ring-black/[0.12] select-none hover:bg-neutral-50 active:bg-neutral-100 disabled:opacity-60 dark:bg-neutral-900 dark:text-neutral-100 dark:ring-white/[0.14] dark:hover:bg-neutral-800 ${pressable} ${focusRing}`;
@@ -32,8 +32,14 @@ function useTaskAction(task: { id: number }) {
     const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
     const [problem, setProblem] = useState<string | null>(null);
 
-    function send(path: string, data: Record<string, string | number>, onDone: () => void) {
+    function send(
+        path: string,
+        data: Record<string, string | number>,
+        onDone: () => void,
+        recover?: (fail: (text: string) => void, settle: () => void) => void,
+    ) {
         if (busy) return;
+        let recovering = false;
         setBusy(true);
         setErrors({});
         setProblem(null);
@@ -54,15 +60,27 @@ function useTaskAction(task: { id: number }) {
                 return false;
             },
             onNetworkError: () => {
-                setProblem('Couldn’t reach OS. Check your connection and try again.');
+                if (recover) {
+                    recovering = true;
+                    recover(setProblem, () => setBusy(false));
+                } else {
+                    setProblem('Couldn’t reach OS. Check your connection and try again.');
+                }
                 return false;
             },
-            onFinish: () => setBusy(false),
+            onFinish: () => {
+                if (!recovering) setBusy(false);
+            },
         });
     }
 
+    function clear() {
+        setErrors({});
+        setProblem(null);
+    }
+
     const message = problem ?? firstOf.map((field) => errors[field]).find((text) => text !== undefined) ?? null;
-    return { busy, send, message, errors };
+    return { busy, send, message, clear };
 }
 
 function Draft({
@@ -73,6 +91,7 @@ function Draft({
     maxLength,
     invalid,
     describedBy,
+    busy,
 }: {
     value: string;
     onChange: (value: string) => void;
@@ -81,11 +100,13 @@ function Draft({
     maxLength: number;
     invalid: boolean;
     describedBy?: string;
+    busy: boolean;
 }) {
     return (
         <Textarea
             autoResize
             rows={3}
+            readOnly={busy}
             value={value}
             onValueChange={onChange}
             maxLength={maxLength}
@@ -100,31 +121,31 @@ function Draft({
 
 export function AnswerForm({
     task,
+    question,
     asker,
     onAnswered,
 }: {
     task: ListedTask;
+    question: Asked;
     asker: string;
     onAnswered: (receipt: string) => void;
 }) {
     const [body, setBody] = useState('');
-    const [base, setBase] = useState(task.version);
-    const { busy, send, message, errors } = useTaskAction(task);
+    const [answering, setAnswering] = useState(question.id);
+    const { busy, send, message, clear } = useTaskAction(task);
     const errorId = useId();
-    const conflict = errors.task !== undefined || errors.expected_version !== undefined;
-
-    useEffect(() => {
-        if (conflict) setBase(task.version);
-    }, [conflict, task.version]);
+    const changed = answering !== question.id;
+    const shown = changed ? null : message;
 
     return (
         <form
             className="space-y-2.5"
             onSubmit={(event) => {
                 event.preventDefault();
-                send('answer', { expected_version: base, body }, () => {
+                if (changed) return;
+                send('answer', { question: answering, body }, () => {
                     setBody('');
-                    onAnswered(`Answer sent. Back to In progress for ${asker}.`);
+                    onAnswered('Answer sent. The task is back in progress.');
                 });
             }}
         >
@@ -134,15 +155,37 @@ export function AnswerForm({
                 label={`Your answer to ${asker}`}
                 placeholder="Your answer"
                 maxLength={4000}
-                invalid={message !== null}
-                describedBy={message ? errorId : undefined}
+                invalid={shown !== null}
+                describedBy={shown ? errorId : undefined}
+                busy={busy}
             />
-            {message ? <FieldError id={errorId}>{message}</FieldError> : null}
-            <div className="flex justify-end">
-                <Button type="submit" disabled={busy || body.trim() === ''} className={solidAction}>
-                    {busy ? 'Sending…' : 'Send answer'}
-                </Button>
-            </div>
+            {shown ? <FieldError id={errorId}>{shown}</FieldError> : null}
+            {changed ? (
+                <div role="alert" className="space-y-2.5">
+                    <p className="text-[14px] leading-[19px] text-neutral-700 dark:text-neutral-300">
+                        {asker} changed the question while you were writing. Your answer is still here. Read the new
+                        question before you send it.
+                    </p>
+                    <div className="flex justify-end">
+                        <Button
+                            type="button"
+                            onClick={() => {
+                                clear();
+                                setAnswering(question.id);
+                            }}
+                            className={plainAction}
+                        >
+                            Answer the new question
+                        </Button>
+                    </div>
+                </div>
+            ) : (
+                <div className="flex justify-end">
+                    <Button type="submit" disabled={busy || body.trim() === ''} className={solidAction}>
+                        {busy ? 'Sending…' : 'Send answer'}
+                    </Button>
+                </div>
+            )}
         </form>
     );
 }
@@ -173,6 +216,7 @@ export function MoveOrDrop({ task, onDone }: { task: ListedTask; onDone: (receip
                 maxLength={500}
                 invalid={message !== null}
                 describedBy={message ? errorId : undefined}
+                busy={busy}
             />
             {message ? <FieldError id={errorId}>{message}</FieldError> : null}
             <div className="flex flex-wrap gap-2">
@@ -272,20 +316,53 @@ export function CloseTask({ task, onDone }: { task: ListedTask; onDone: (receipt
     );
 }
 
-export function CommentForm({ task, onDone }: { task: ListedTask; onDone: (receipt: string) => void }) {
+interface Said {
+    kind: string;
+    by: { kind: string };
+}
+
+function yours(timeline: Said[]) {
+    return timeline.filter((entry) => entry.kind === 'comment' && entry.by.kind === 'you').length;
+}
+
+export function CommentForm({
+    task,
+    onDone,
+}: {
+    task: ListedTask & { timeline: Said[] };
+    onDone: (receipt: string) => void;
+}) {
     const [body, setBody] = useState('');
     const { busy, send, message } = useTaskAction(task);
     const errorId = useId();
+
+    function added() {
+        setBody('');
+        onDone('Comment added.');
+    }
 
     return (
         <form
             className={`space-y-2.5 border-t p-4 ${hairline}`}
             onSubmit={(event) => {
                 event.preventDefault();
-                send('comments', { body }, () => {
-                    setBody('');
-                    onDone('Comment added.');
-                });
+                const before = yours(task.timeline);
+                send('comments', { body }, added, (fail, settle) =>
+                    router.reload({
+                        only: ['task'],
+                        onSuccess: (page) => {
+                            const after = (page.props.task as { timeline: Said[] }).timeline;
+                            if (yours(after) > before) added();
+                            else fail('Couldn’t reach OS, so your comment wasn’t added. Try again.');
+                        },
+                        onError: () => fail('Couldn’t reach OS. Reload this task to see if your comment was added.'),
+                        onNetworkError: () => {
+                            fail('Couldn’t reach OS. Reload this task to see if your comment was added.');
+                            return false;
+                        },
+                        onFinish: settle,
+                    }),
+                );
             }}
         >
             <Draft
@@ -296,6 +373,7 @@ export function CommentForm({ task, onDone }: { task: ListedTask; onDone: (recei
                 maxLength={4000}
                 invalid={message !== null}
                 describedBy={message ? errorId : undefined}
+                busy={busy}
             />
             {message ? <FieldError id={errorId}>{message}</FieldError> : null}
             <div className="flex justify-end">
