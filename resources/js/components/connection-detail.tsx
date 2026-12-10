@@ -163,17 +163,19 @@ function Detail({
                     liveness={connection.liveness}
                     allowed={connection.notificationsAllowed}
                 />
-                <div className="border-t border-neutral-200 dark:border-neutral-800">
-                    <PermissionControl
-                        key={connection.id}
-                        permission={agentCreationPermission}
-                        connectionId={connection.id}
-                        connectionName={connection.name}
-                        clientName={connection.client}
-                        liveness={connection.liveness}
-                        allowed={connection.agentCreationAllowed}
-                    />
-                </div>
+                {ended ? null : (
+                    <div className="border-t border-neutral-200 dark:border-neutral-800">
+                        <PermissionControl
+                            key={connection.id}
+                            permission={agentCreationPermission}
+                            connectionId={connection.id}
+                            connectionName={connection.name}
+                            clientName={connection.client}
+                            liveness={connection.liveness}
+                            allowed={connection.agentCreationAllowed}
+                        />
+                    </div>
+                )}
             </div>
             {spaces.section}
             {latest.length > 0 ? (

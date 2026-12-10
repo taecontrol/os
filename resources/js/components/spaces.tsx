@@ -15,6 +15,7 @@ import {
     couldNotSave,
     isMissing,
     messageOf,
+    reloadPageProps,
     visit,
 } from './sheet-steps';
 import {
@@ -111,34 +112,6 @@ async function sendJson<T = unknown>(
     } catch {
         return { kind: 'ambiguous' };
     }
-}
-
-function reloadPageProps(only?: string[]) {
-    return new Promise<boolean>((resolve) => {
-        let settled = false;
-        const done = (ok: boolean) => {
-            if (settled) return;
-            settled = true;
-            resolve(ok);
-        };
-        router.reload({
-            ...(only ? { only } : {}),
-            onSuccess: () => {
-                router.flushAll();
-                done(true);
-            },
-            onCancel: () => done(false),
-            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
-                if (sessionRefused(response)) return true;
-                done(false);
-                return false;
-            },
-            onNetworkError: () => {
-                done(false);
-                return false;
-            },
-        });
-    });
 }
 
 function ActionRow({ onClick, children }: { onClick: () => void; children: ReactNode }) {

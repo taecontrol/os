@@ -260,8 +260,14 @@ export function agentLabel(agent: EntryAgent) {
     return agent.name;
 }
 
-export function bylineOf(entry: InboxEntrySummary | InboxEntryDetail) {
-    return entry.agent ? `${agentLabel(entry.agent)} · via ${entry.connection.name}` : entry.connection.name;
+export function Byline({ entry }: { entry: InboxEntrySummary | InboxEntryDetail }) {
+    if (!entry.agent) return <>{entry.connection.name}</>;
+    return (
+        <>
+            {agentLabel(entry.agent)}
+            <span className="sr-only"> (unverified)</span> · via {entry.connection.name}
+        </>
+    );
 }
 
 export function shownSpace(entry: InboxEntrySummary | InboxEntryDetail) {
@@ -424,7 +430,9 @@ export function InboxRow({
             <ClientTile client={entry.connection.clientKey} quiet={entry.connection.liveness !== 'active'} />
             <span className="min-w-0 flex-1">
                 <span className="flex items-baseline justify-between gap-2">
-                    <span className={`truncate text-[13px] leading-[18px] ${muted}`}>{bylineOf(entry)}</span>
+                    <span className={`truncate text-[13px] leading-[18px] ${muted}`}>
+                        <Byline entry={entry} />
+                    </span>
                     <time
                         dateTime={entry.startedAt}
                         className={`shrink-0 text-[12px] leading-[18px] tabular-nums ${muted}`}

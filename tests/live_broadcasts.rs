@@ -253,7 +253,7 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
 
     let home = app.get("/").with_cookies_from(&session).await.assert_inertia();
     home.component("Home");
-    expect_live(&home, &owner, "recentEntries", &[inbox]);
+    expect_live(&home, &owner, "recentEntries", &[inbox, "AgentsUpdated"]);
     expect_live(&home, &owner, "connections", &[connections]);
     expect_live(&home, &owner, "spaces", &[spaces]);
     expect_live(&home, &owner, "notes", &[notes]);
@@ -269,12 +269,21 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
 
     let listing = app.get("/inbox").with_cookies_from(&session).await.assert_inertia();
     listing.component("Inbox");
-    expect_live(&listing, &owner, "entries", &[inbox]);
+    expect_live(&listing, &owner, "entries", &[inbox, "AgentsUpdated"]);
     expect_live(&listing, &owner, "connections", &[connections]);
     expect_live(&listing, &owner, "checkedAt", &[inbox, connections]);
     let reloaded = listing.reload_only(&["entries", "checkedAt"]).await;
     reloaded.has("entries").missing("connections");
     assert_eq!(live_props(&reloaded), ["checkedAt", "entries"]);
+
+    support::call_tool(&app, &issued.token, "list_agents", json!({})).await;
+    let refused = support::latest_entry(&owner).await?;
+    let opened = app
+        .get(format!("/inbox/{}", refused.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia();
+    expect_live(&opened, &owner, "selectedEntry", &["AgentsUpdated"]);
 
     let screen = app
         .get("/connections")

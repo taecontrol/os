@@ -33,7 +33,7 @@ pub async fn index(
         "Inbox",
         props! {
             account => user.id,
-            entries => inertia::live(entries, changes.inbox()?),
+            entries => inertia::live(entries, changes.inbox()?).live(changes.agents()?),
             connections => inertia::live(connections, changes.connections()?),
             selectedEntry => Option::<inbox::EntryDetail>::None,
             deepLink => false,
@@ -63,9 +63,10 @@ pub async fn show(
         props! {
             account => user.id,
             entries => inertia::lazy(async move || inbox::page(owner_id, filter.before, limit, now, &listed).await)
-                .live(changes.inbox()?),
+                .live(changes.inbox()?)
+                .live(changes.agents()?),
             connections => inertia::live(connections, changes.connections()?),
-            selectedEntry => Some(selected),
+            selectedEntry => inertia::live(Some(selected), changes.agents()?),
             deepLink => true,
             checkedAt => inertia::live(now, changes.inbox()?).live(changes.connections()?),
         },

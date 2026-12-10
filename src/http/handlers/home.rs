@@ -31,7 +31,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, push_key: Inject<Pus
             account => user.id,
             name => &user.name,
             email => &user.email,
-            recentEntries => inertia::live(recent_entries, changes.inbox()?),
+            recentEntries => inertia::live(recent_entries, changes.inbox()?).live(changes.agents()?),
             connections => inertia::live(connections, changes.connections()?),
             spaces => inertia::live(spaces, changes.spaces()?),
             agents => inertia::live(agents, changes.agents()?),

@@ -10,6 +10,8 @@ import { ChevronLeftIcon, Notice, Spinner, focusRing, muted, primaryButton, quie
 const nameLimit = 64;
 const counterFrom = 48;
 export const couldNotSave = 'Couldn’t save this change. Try again.';
+const reloadedAfterDoubt = 'Couldn’t confirm this change, so OS reloaded what it has. Check it before trying again.';
+const unconfirmed = 'Couldn’t confirm whether this changed. Check again when OS is reachable.';
 
 class MissingRecordError extends Error {
     constructor() {
@@ -19,6 +21,34 @@ class MissingRecordError extends Error {
 
 export function isMissing(error: unknown) {
     return error instanceof MissingRecordError;
+}
+
+export function reloadPageProps(only?: string[]) {
+    return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const done = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            resolve(ok);
+        };
+        router.reload({
+            ...(only ? { only } : {}),
+            onSuccess: () => {
+                router.flushAll();
+                done(true);
+            },
+            onCancel: () => done(false),
+            onHttpException: (response: { status: number; headers: Record<string, string> }) => {
+                if (sessionRefused(response)) return true;
+                done(false);
+                return false;
+            },
+            onNetworkError: () => {
+                done(false);
+                return false;
+            },
+        });
+    });
 }
 
 export function visit(
@@ -39,6 +69,9 @@ export function visit(
             settled = true;
             reject(error);
         };
+        const doubt = () => {
+            void reloadPageProps().then((reloaded) => fail(new Error(reloaded ? reloadedAfterDoubt : unconfirmed)));
+        };
         const options = {
             preserveScroll: true,
             preserveState: true,
@@ -54,11 +87,11 @@ export function visit(
                     fail(new MissingRecordError());
                     return false;
                 }
-                fail(new Error(couldNotSave));
+                doubt();
                 return false;
             },
             onNetworkError: () => {
-                fail(new Error(couldNotSave));
+                doubt();
                 return false;
             },
             onCancel: () => fail(new Error(couldNotSave)),

@@ -1,4 +1,4 @@
-import { Head } from '@inertiajs/react';
+import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { DialogClose } from '@ui-sdk/react/dialog';
 import { useState } from 'react';
@@ -61,6 +61,7 @@ function AgentsScreen({ agents, limit }: Props) {
     function handleMissing() {
         setSelectedId(null);
         setNotice(deletedNotice);
+        router.reload({ only: ['agents'] });
     }
 
     return (
