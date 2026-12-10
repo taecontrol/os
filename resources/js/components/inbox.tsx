@@ -196,7 +196,7 @@ export function shortReason(reason: EntryReason | null, isNotification = true) {
         case 'approval_unavailable':
             return 'Needs your approval';
         case 'unknown_agent':
-            return 'Signed with an unknown agent';
+            return 'Unknown agent';
         case 'connection_revoked':
             return 'Connection revoked';
         case 'connection_expired':
