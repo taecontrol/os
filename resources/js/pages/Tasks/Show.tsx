@@ -31,7 +31,9 @@ import { BackButton, Notice, card, focusRing, muted } from '../../components/ui'
 
 type LinkKind = 'pull_request' | 'issue' | 'ticket' | 'thread' | 'other';
 type EntryKind = 'created' | 'comment' | 'status' | 'moved' | 'edited' | 'linked';
-type Byline = { kind: 'you' } | { kind: 'agent'; agent: string | null; connection: string | null };
+type Byline =
+    | { kind: 'you' }
+    | { kind: 'agent'; agent: string | null; agentDeleted: boolean; connection: string | null };
 
 interface TaskLinkRecord {
     kind: LinkKind;
@@ -84,7 +86,8 @@ const statusSentences: Record<TaskStatus, string> = {
 
 function authorName(by: Byline) {
     if (by.kind === 'you') return 'You';
-    return by.agent ?? by.connection ?? 'A removed connection';
+    if (by.agent !== null) return by.agentDeleted ? `${by.agent} (deleted)` : by.agent;
+    return by.connection ?? 'A removed connection';
 }
 
 function via(by: Byline) {

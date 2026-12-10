@@ -2,8 +2,8 @@ import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Input, InputGroup } from '@ui-sdk/react/input';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNow, type Now } from '../../components/clock';
 import {
+    shortDay,
     DateBox,
     Hero,
     Mono,
@@ -384,28 +384,10 @@ function NextView({ tasks, cycle }: Props) {
     );
 }
 
-function cycleOf(iso: string, cycle: CycleView, now: Now) {
-    const day = new Intl.DateTimeFormat('en-CA', { timeZone: now.zone }).format(new Date(iso));
-    const length = cycle.days + 1;
-    const offset = Math.floor(daysFrom(cycle.startsOn, day) / length) * length;
-    const start = shiftDays(cycle.startsOn, offset);
-    return cycleRange(start, shiftDays(start, cycle.days));
-}
-
-function closedWhen(iso: string, now: Now) {
-    return new Intl.DateTimeFormat('en-GB', {
-        weekday: 'short',
-        day: 'numeric',
-        month: 'short',
-        timeZone: now.zone,
-    }).format(new Date(iso));
-}
-
-function HistoryView({ tasks, query, nextCursor, historyCount, cycle, checkedAt }: Props) {
+function HistoryView({ tasks, query, nextCursor, historyCount }: Props) {
     const [draft, setDraft] = useState(query);
     const [loadingMore, setLoadingMore] = useState(false);
     const pending = useRef<number | null>(null);
-    const now = useNow(checkedAt);
 
     useEffect(
         () => () => {
@@ -445,7 +427,7 @@ function HistoryView({ tasks, query, nextCursor, historyCount, cycle, checkedAt 
 
     const groups: [string, ListedTask[]][] = [];
     for (const task of tasks) {
-        const label = task.closedAt ? cycleOf(task.closedAt, cycle, now) : '';
+        const label = task.closedIn ? cycleRange(task.closedIn.startsOn, task.closedIn.endsOn) : '';
         const last = groups.at(-1);
         if (last && last[0] === label) last[1].push(task);
         else groups.push([label, [task]]);
@@ -502,7 +484,7 @@ function HistoryView({ tasks, query, nextCursor, historyCount, cycle, checkedAt 
                                         />
                                         <RowText
                                             title={task.title}
-                                            meta={`${statusName[task.status]} · ${ownerName(task.owner)}${task.closedAt ? ` · ${closedWhen(task.closedAt, now)}` : ''}`}
+                                            meta={`${statusName[task.status]} · ${ownerName(task.owner)}${task.closedOn ? ` · ${shortDay(task.closedOn)}` : ''}`}
                                         />
                                     </TaskLink>
                                 </div>

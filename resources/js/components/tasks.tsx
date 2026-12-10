@@ -21,6 +21,8 @@ export interface ListedTask {
     placement: Placement;
     dueOn: string | null;
     closedAt: string | null;
+    closedOn: string | null;
+    closedIn: { startsOn: string; endsOn: string } | null;
 }
 
 export interface CycleView {
@@ -75,6 +77,12 @@ const longDayFormat = new Intl.DateTimeFormat('en-GB', {
     month: 'long',
     timeZone: 'UTC',
 });
+const shortDayFormat = new Intl.DateTimeFormat('en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+});
 const rangeFormat = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const dayMs = 86_400_000;
 
@@ -92,6 +100,10 @@ export function dayOfMonth(date: string) {
 
 export function longDay(date: string) {
     return longDayFormat.format(civil(date));
+}
+
+export function shortDay(date: string) {
+    return shortDayFormat.format(civil(date));
 }
 
 export function cycleRange(startsOn: string, endsOn: string) {

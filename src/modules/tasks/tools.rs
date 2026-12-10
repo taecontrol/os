@@ -318,6 +318,7 @@ enum ShownAuthor {
     User,
     Agent {
         agent: Option<String>,
+        agent_deleted: bool,
         connection: Option<String>,
     },
 }
@@ -354,10 +355,14 @@ fn shown_author(
         Author::Connection {
             connection_id,
             agent_id,
-        } => ShownAuthor::Agent {
-            agent: agent_id.and_then(|id| agents.get(&id)).map(|named| named.name.clone()),
-            connection: connections.get(&connection_id).map(|named| named.name.clone()),
-        },
+        } => {
+            let agent = agent_id.and_then(|id| agents.get(&id));
+            ShownAuthor::Agent {
+                agent: agent.map(|named| named.name.clone()),
+                agent_deleted: agent.is_some_and(|named| named.deleted),
+                connection: connections.get(&connection_id).map(|named| named.name.clone()),
+            }
+        }
     }
 }
 
@@ -710,14 +715,21 @@ impl ToolCall for GetTask {
 fn entry_label(entry: &ShownEntry) -> String {
     let who = match &entry.author {
         ShownAuthor::User => "The user".to_owned(),
+        ShownAuthor::Agent {
+            agent: Some(agent),
+            agent_deleted: true,
+            ..
+        } => format!("{agent} (deleted)"),
         ShownAuthor::Agent { agent: Some(agent), .. } => agent.clone(),
         ShownAuthor::Agent {
             agent: None,
             connection: Some(connection),
+            ..
         } => connection.clone(),
         ShownAuthor::Agent {
             agent: None,
             connection: None,
+            ..
         } => "An agent".to_owned(),
     };
     let what = match (entry.kind, entry.to_status) {
@@ -973,6 +985,10 @@ pub struct CreateTask {
 impl Attempt for CreateTask {
     type Output = Result<Receipt, Refused>;
 
+    fn declined(output: &Self::Output) -> Option<Failure> {
+        output.as_ref().err().map(|_| Failure::InvalidInput)
+    }
+
     fn is_valid(&self) -> bool {
         self.draft.is_ok()
     }
@@ -1129,6 +1145,10 @@ pub struct UpdateTask {
 
 impl Attempt for UpdateTask {
     type Output = Result<Receipt, Refused>;
+
+    fn declined(output: &Self::Output) -> Option<Failure> {
+        output.as_ref().err().map(|_| Failure::InvalidInput)
+    }
 
     fn is_valid(&self) -> bool {
         self.change.is_ok()

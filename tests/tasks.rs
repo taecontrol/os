@@ -151,7 +151,7 @@ async fn an_agent_creates_a_task_with_an_owner_and_an_outcome_and_reads_it_back(
     assert_eq!(task["timeline"][0]["kind"], "created");
     assert_eq!(
         task["timeline"][0]["author"],
-        json!({ "kind": "agent", "agent": "Maxwell", "connection": "Synthetic agent" })
+        json!({ "kind": "agent", "agent": "Maxwell", "agent_deleted": false, "connection": "Synthetic agent" })
     );
     assert_eq!(latest_entry(&owner).await?.tool.as_deref(), Some("create_task"));
 
@@ -198,6 +198,9 @@ async fn os_refuses_a_task_without_an_outcome_or_with_an_owner_it_does_not_know(
     .await;
     assert_eq!(unknown["reason"], "unknown_owner");
     assert_eq!(unknown["valid_names"], json!(["Maxwell"]));
+    let refusal = latest_entry(&owner).await?;
+    assert_eq!(refusal.outcome, Some(Outcome::Failed));
+    assert_eq!(refusal.reason, Some(Reason::InvalidInput));
     assert_eq!(db::table("tasks").count().await?, 0);
     Ok(())
 }
@@ -285,6 +288,7 @@ async fn status_changes_land_in_the_timeline_and_closing_moves_a_task_to_history
     )
     .await;
     assert_eq!(after_close["reason"], "task_closed");
+    assert_eq!(latest_entry(&owner).await?.outcome, Some(Outcome::Failed));
     succeed(
         &app,
         &issued,
@@ -341,6 +345,7 @@ async fn open_tasks_from_last_cycle_stay_until_moved_with_a_reason_or_dropped(ap
     )
     .await;
     assert_eq!(skipped["reason"], "task_from_last_cycle");
+    assert_eq!(latest_entry(&owner).await?.outcome, Some(Outcome::Failed));
     succeed(
         &app,
         &issued,
@@ -453,5 +458,81 @@ async fn deleting_a_space_deletes_its_tasks_and_their_timelines(app: Application
         let left = db::table(table).filter(col("user_id").eq(owner.id)).count().await?;
         assert_eq!(left, 0, "{table} kept rows of a deleted Space");
     }
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn history_finds_accented_names_and_tells_a_retired_agent_from_its_namesake(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to("2026-12-06T23:00:00Z".parse::<Timestamp>()?);
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let design = space(&owner, "Diseño").await?;
+    named(&owner, "José").await?;
+    let issued = reaching(&owner, &[(design, both())]).await?;
+    let created = succeed(
+        &app,
+        &issued,
+        "create_task",
+        json!({
+            "space": design.get(),
+            "title": "Publish the checklist",
+            "outcome": "The checklist is live.",
+            "owner_agent": "José",
+            "agent": "José"
+        }),
+    )
+    .await;
+    let id = created["task"]["id"].as_i64().expect("an id");
+    app.travel_to("2026-12-06T23:30:00Z".parse::<Timestamp>()?);
+    succeed(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": design.get(), "id": id, "expected_version": 1, "status": "done", "agent": "José" }),
+    )
+    .await;
+
+    let retired: i64 = db::table("agents")
+        .filter(col("user_id").eq(owner.id))
+        .value("id")
+        .await?
+        .expect("José exists");
+    assert!(agents::delete(owner.id, retired).await?);
+    named(&owner, "José").await?;
+    succeed(
+        &app,
+        &issued,
+        "comment_on_task",
+        json!({ "space": design.get(), "id": id, "body": "Shared it with the team.", "agent": "José" }),
+    )
+    .await;
+
+    app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
+    for query in ["José", "Diseño", "diseno"] {
+        let found = succeed(&app, &issued, "search_task_history", json!({ "query": query })).await;
+        assert_eq!(found["tasks"][0]["id"], id, "searching {query}");
+    }
+
+    let full = succeed(&app, &issued, "get_task", json!({ "id": id })).await;
+    let timeline = full["task"]["timeline"].as_array().expect("a timeline");
+    assert_eq!(timeline[0]["author"]["agent"], "José");
+    assert_eq!(timeline[0]["author"]["agent_deleted"], true);
+    assert_eq!(timeline[2]["author"]["agent"], "José");
+    assert_eq!(timeline[2]["author"]["agent_deleted"], false);
+
+    let history = app.get("/tasks?view=history").acting_as(&owner).await;
+    let listed = history
+        .assert_ok()
+        .assert_inertia()
+        .prop("tasks")
+        .cloned()
+        .expect("tasks");
+    assert_eq!(listed[0]["closedOn"], "2026-12-07");
+    assert_eq!(
+        listed[0]["closedIn"],
+        json!({ "startsOn": "2026-12-07", "endsOn": "2026-12-13" })
+    );
     Ok(())
 }

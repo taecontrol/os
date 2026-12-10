@@ -527,18 +527,49 @@ pub async fn closed_count(within: &Within) -> laravel::Result<u64> {
         .await
 }
 
+#[derive(db::FromRow)]
+struct NameRow {
+    id: i64,
+    name: String,
+}
+
+impl NameRow {
+    fn matching(rows: &[Self], term: &str) -> Vec<i64> {
+        rows.iter()
+            .filter(|row| search_text::search_key(&row.name, "").contains(term))
+            .map(|row| row.id)
+            .collect()
+    }
+}
+
 pub async fn closed(within: &Within, terms: &Terms, after: Option<Cursor>, limit: u64) -> laravel::Result<Closed> {
     let mut query = within.tasks().filter(col("tasks.closed_at").is_not_null());
-    for pattern in terms.patterns() {
-        let owners = db::table("agents")
-            .filter(col("agents.user_id").eq(within.user_id))
-            .filter(db::raw!("agents.name_key LIKE {pattern} ESCAPE '!'"))
-            .select(["agents.id"]);
-        query = query.filter(
-            db::raw!("tasks.search_key LIKE {pattern} ESCAPE '!'")
-                | db::raw!("lower(spaces.name) LIKE {pattern} ESCAPE '!'")
-                | col("tasks.owner_agent_id").is_in(owners),
-        );
+    if !terms.is_empty() {
+        let (agents, spaces) = tokio::try_join!(
+            db::table("agents")
+                .use_write_connection()
+                .filter(col("user_id").eq(within.user_id))
+                .select(["id", "name"])
+                .get::<NameRow>(),
+            db::table("spaces")
+                .use_write_connection()
+                .filter(col("user_id").eq(within.user_id))
+                .select(["id", "name"])
+                .get::<NameRow>()
+        )?;
+        for (pattern, term) in terms.patterns().into_iter().zip(terms.folded()) {
+            let text = db::raw!("tasks.search_key LIKE {pattern} ESCAPE '!'");
+            let owners = NameRow::matching(&agents, term);
+            let rooms = NameRow::matching(&spaces, term);
+            query = match (owners.is_empty(), rooms.is_empty()) {
+                (true, true) => query.filter(text),
+                (false, true) => query.filter(text | col("tasks.owner_agent_id").is_in(owners)),
+                (true, false) => query.filter(text | col("tasks.space_id").is_in(rooms)),
+                (false, false) => {
+                    query.filter(text | col("tasks.owner_agent_id").is_in(owners) | col("tasks.space_id").is_in(rooms))
+                }
+            };
+        }
     }
     if let Some(after) = after {
         query = query.filter(
@@ -572,24 +603,25 @@ pub async fn closed(within: &Within, terms: &Terms, after: Option<Cursor>, limit
 }
 
 pub async fn get(within: &Within, id: TaskId) -> laravel::Result<Option<Detail>> {
-    let row: Option<TaskRow> = within
-        .tasks()
-        .filter(col("tasks.id").eq(id.0))
-        .select(TASK_COLUMNS)
-        .first()
-        .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let task = row.task()?;
-    let (links, entries) = tokio::try_join!(
-        db::table("task_links")
+    let read = db::transaction(async |_| {
+        let row: Option<TaskRow> = within
+            .tasks()
+            .filter(col("tasks.id").eq(id.0))
+            .select(TASK_COLUMNS)
+            .shared_lock()
+            .first()
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let links = db::table("task_links")
             .use_write_connection()
             .filter(col("user_id").eq(within.user_id) & col("task_id").eq(id.0))
             .select(["kind", "url", "title"])
             .order_by(col("id").asc())
-            .get::<LinkRow>(),
-        db::table("task_entries")
+            .get::<LinkRow>()
+            .await?;
+        let entries = db::table("task_entries")
             .use_write_connection()
             .filter(col("user_id").eq(within.user_id) & col("task_id").eq(id.0))
             .select([
@@ -604,7 +636,14 @@ pub async fn get(within: &Within, id: TaskId) -> laravel::Result<Option<Detail>>
             ])
             .order_by(col("id").asc())
             .get::<EntryRow>()
-    )?;
+            .await?;
+        Ok(Some((row, links, entries)))
+    })
+    .await?;
+    let Some((row, links, entries)) = read else {
+        return Ok(None);
+    };
+    let task = row.task()?;
     let links = links
         .into_iter()
         .filter_map(|row| {

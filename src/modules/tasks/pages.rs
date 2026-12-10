@@ -74,11 +74,29 @@ struct Listed {
     placement: Placement,
     due_on: Option<Date>,
     closed_at: Option<Timestamp>,
+    closed_on: Option<Date>,
+    closed_in: Option<ClosedIn>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedIn {
+    starts_on: Date,
+    ends_on: Date,
 }
 
 impl Listed {
-    fn of(task: Task, current: Cycle, names: &HashMap<i64, Named>) -> Self {
+    fn of(task: Task, calendar: &Calendar, current: Cycle, names: &HashMap<i64, Named>) -> Self {
+        let closed_on = task.closed_at.map(|at| calendar.today(at));
         Self {
+            closed_on,
+            closed_in: closed_on.map(|day| {
+                let cycle = calendar.containing(day);
+                ClosedIn {
+                    starts_on: cycle.starts_on,
+                    ends_on: cycle.ends_on,
+                }
+            }),
             placement: Placement::of(task.status.is_closed(), task.cycle_starts_on, current),
             owner: ShownOwner::of(task.owner, names),
             id: task.id,
@@ -108,6 +126,8 @@ enum Byline {
     You,
     Agent {
         agent: Option<String>,
+        #[serde(rename = "agentDeleted")]
+        agent_deleted: bool,
         connection: Option<String>,
         status: Option<Liveness>,
     },
@@ -191,11 +211,16 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
         let tasks: Vec<Listed> = closed
             .tasks
             .into_iter()
-            .map(|task| Listed::of(task, current, &names))
+            .map(|task| Listed::of(task, &calendar, current, &names))
             .collect();
         let page = page.with("nextCursor", closed.next);
         return Ok(if after.is_none() {
-            page.with("tasks", inertia::live(tasks, changes.tasks()?).live(changes.agents()?))
+            page.with(
+                "tasks",
+                inertia::live(tasks, changes.tasks()?)
+                    .live(changes.agents()?)
+                    .live(changes.spaces()?),
+            )
         } else {
             page.with("tasks", inertia::merge(tasks))
         });
@@ -203,10 +228,16 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
 
     let open = store::open(&owner).await?;
     let names = store::owner_names(user.id, &open.iter().collect::<Vec<_>>(), &[]).await?;
-    let tasks: Vec<Listed> = open.into_iter().map(|task| Listed::of(task, current, &names)).collect();
-    Ok(page
-        .with("nextCursor", Option::<Cursor>::None)
-        .with("tasks", inertia::live(tasks, changes.tasks()?).live(changes.agents()?)))
+    let tasks: Vec<Listed> = open
+        .into_iter()
+        .map(|task| Listed::of(task, &calendar, current, &names))
+        .collect();
+    Ok(page.with("nextCursor", Option::<Cursor>::None).with(
+        "tasks",
+        inertia::live(tasks, changes.tasks()?)
+            .live(changes.agents()?)
+            .live(changes.spaces()?),
+    ))
 }
 
 pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Page> {
@@ -243,7 +274,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
     let shown = Shown {
         cycle_starts_on: detail.task.cycle_starts_on,
         created_at: detail.task.created_at,
-        task: Listed::of(detail.task, current, &agents),
+        task: Listed::of(detail.task, &calendar, current, &agents),
         links: detail.links,
         timeline,
     };
@@ -253,7 +284,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
         "Tasks/Show",
         props! {
             account => user.id,
-            task => inertia::live(shown, changes.tasks()?).live(changes.agents()?),
+            task => inertia::live(shown, changes.tasks()?).live(changes.agents()?).live(changes.spaces()?),
             today => calendar.today(now),
             paused => paused,
             checkedAt => inertia::live(now, changes.tasks()?),
@@ -284,8 +315,10 @@ fn byline(author: Author, agents: &HashMap<i64, Named>, connections: &HashMap<i6
             agent_id,
         } => {
             let connection = connections.get(&connection_id);
+            let agent = agent_id.and_then(|id| agents.get(&id));
             Byline::Agent {
-                agent: agent_id.and_then(|id| agents.get(&id)).map(|named| named.name.clone()),
+                agent: agent.map(|named| named.name.clone()),
+                agent_deleted: agent.is_some_and(|named| named.deleted),
                 connection: connection.map(|named| named.name.clone()),
                 status: connection.map(|named| named.liveness),
             }

@@ -37,7 +37,7 @@ impl Problem {
             }
             Self::BadUrl => format!("Each link needs an http or https url of up to {URL_MAX_CHARS} characters."),
             Self::BadDate => "Give due_on as a date like 2026-12-18.".to_owned(),
-            Self::TooManyLinks => format!("A task holds at most {LINKS_MAX} links."),
+            Self::TooManyLinks => format!("Add at most {LINKS_MAX} links in one call."),
         }
     }
 }
