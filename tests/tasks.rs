@@ -584,6 +584,17 @@ fn field_error(response: &TestResponse, field: &str) -> String {
         .unwrap_or_default()
 }
 
+async fn question_of(task: i64) -> laravel::Result<i64> {
+    let row: Option<(i64,)> = db::table("task_entries")
+        .filter(col("task_id").eq(task))
+        .filter(col("to_status").eq("waiting_on_you"))
+        .select(["id"])
+        .order_by(col("id").desc())
+        .first()
+        .await?;
+    Ok(row.expect("a question").0)
+}
+
 async fn owner_post(app: &Application, session: &TestResponse, path: String, body: Value) -> TestResponse {
     app.post(path).with_cookies_from(session).json(body).await
 }
@@ -805,14 +816,7 @@ async fn the_owner_moves_or_drops_leftovers_and_answers_a_waiting_one_only_after
     .await;
 
     app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>()?);
-    let asked: i64 = db::table("task_entries")
-        .filter(col("task_id").eq(waiting))
-        .filter(col("to_status").eq("waiting_on_you"))
-        .select(["id"])
-        .first::<(i64,)>()
-        .await?
-        .expect("question")
-        .0;
+    let asked = question_of(waiting).await?;
     let session = signed_in(&app, &owner).await;
     let home = app.get("/").with_cookies_from(&session).await;
     assert_eq!(
@@ -1114,7 +1118,7 @@ async fn subtasks_move_with_their_parent_and_wait_until_it_moves(app: Applicatio
         &app,
         &session,
         format!("/tasks/{child}/answer"),
-        json!({ "expected_version": 2, "body": "B2." }),
+        json!({ "question": question_of(child).await?, "body": "B2." }),
     )
     .await
     .assert_unprocessable();
@@ -1146,15 +1150,7 @@ async fn subtasks_move_with_their_parent_and_wait_until_it_moves(app: Applicatio
         &app,
         &session,
         format!("/tasks/{child}/answer"),
-        json!({ "expected_version": 2, "body": "B2." }),
-    )
-    .await
-    .assert_unprocessable();
-    owner_post(
-        &app,
-        &session,
-        format!("/tasks/{child}/answer"),
-        json!({ "expected_version": 3, "body": "B2." }),
+        json!({ "question": question_of(child).await?, "body": "B2." }),
     )
     .await
     .assert_redirect();
