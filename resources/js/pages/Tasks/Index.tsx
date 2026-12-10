@@ -135,7 +135,8 @@ function CycleScreen({ tasks, cycle, closedThisCycle, historyCount, checkedAt }:
             mine,
             doing: agents.filter((task) => task.status === 'in_progress'),
             todo: agents.filter((task) => task.status === 'to_do'),
-            open: current.length + waiting.length,
+            open: new Set([...current.map((task) => task.id), ...waiting.map((task) => task.parent?.id ?? task.id)])
+                .size,
         };
     }, [tasks, cycle]);
 

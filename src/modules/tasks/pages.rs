@@ -401,7 +401,7 @@ pub async fn home(user: &User, on: &[ModuleKey]) -> laravel::Result<Option<HomeS
     let (through, waiting, waiting_next) = tokio::try_join!(
         store::open_through(&owner, current.ends_on),
         store::waiting_from(&owner, current.starts_on),
-        store::waiting_from(&owner, next_starts_on)
+        store::roots_waiting_from(&owner, next_starts_on)
     )?;
     Ok(Some(HomeSummary {
         open: through + waiting_next,

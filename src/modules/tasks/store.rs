@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use laravel::db::{self, Builder, col, values};
@@ -717,6 +717,24 @@ pub async fn waiting_from(within: &Within, first_day: Date) -> laravel::Result<u
         .await
 }
 
+#[derive(db::FromRow)]
+struct WaitingRow {
+    id: i64,
+    parent_id: Option<i64>,
+}
+
+pub async fn roots_waiting_from(within: &Within, first_day: Date) -> laravel::Result<u64> {
+    let rows: Vec<WaitingRow> = within
+        .tasks()
+        .filter(col("tasks.closed_at").is_null())
+        .filter(col("tasks.status").eq(Status::WaitingOnYou.as_str()))
+        .filter(col("tasks.cycle_starts_on").ge(first_day))
+        .select(["tasks.id", "tasks.parent_id"])
+        .get()
+        .await?;
+    let roots: HashSet<i64> = rows.iter().map(|row| row.parent_id.unwrap_or(row.id)).collect();
+    Ok(u64::try_from(roots.len()).unwrap_or(u64::MAX))
+}
 #[derive(db::FromRow)]
 struct QuestionRow {
     task_id: i64,

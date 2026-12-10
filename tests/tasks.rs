@@ -1079,6 +1079,40 @@ async fn a_task_splits_into_subtasks_and_closes_only_after_each_one(app: Applica
 }
 
 #[laravel::test(app = tasks_app)]
+async fn home_counts_a_planned_task_once_when_its_subtasks_wait_on_the_owner(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let personal = space(&owner, "Personal").await?;
+    named(&owner, "Maxwell").await?;
+    let issued = reaching(&owner, &[(personal, both())]).await?;
+    let planned = succeed(
+        &app,
+        &issued,
+        "create_task",
+        json!({ "space": personal.get(), "title": "Plan the January issue", "outcome": "It has an outline.", "owner_agent": "Maxwell", "cycle": "next", "agent": "Maxwell" }),
+    )
+    .await;
+    let parent = planned["task"]["id"].as_i64().expect("a task id");
+    for title in ["Pick the lead story", "Pick the cover photo"] {
+        let child = structured(&subtask(&app, &issued, personal, parent, title, json!("Maxwell")).await).clone();
+        succeed(
+            &app,
+            &issued,
+            "update_task",
+            json!({ "space": personal.get(), "id": child["task"]["id"], "expected_version": 1, "status": "waiting_on_you", "question": format!("{title}: which one?"), "agent": "Maxwell" }),
+        )
+        .await;
+    }
+    let home = app.get("/").acting_as(&owner).await;
+    assert_eq!(
+        home.assert_ok().assert_inertia().prop("tasks").cloned(),
+        Some(json!({ "open": 1, "waiting": 2, "paused": false }))
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
 async fn subtasks_move_with_their_parent_and_wait_until_it_moves(app: Application) -> laravel::Result<()> {
     app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
     turn_on().await?;
