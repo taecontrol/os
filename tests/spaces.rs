@@ -508,6 +508,7 @@ async fn core_owns_the_space_argument_of_every_space_tool(app: Application) -> l
         names,
         vec![
             "list_spaces",
+            "list_agents",
             probe::READ_TOOL,
             probe::COUNT_TOOL,
             probe::TOOL,
@@ -972,6 +973,7 @@ async fn list_spaces_appears_only_for_connections_that_reach_a_space_on_an_enabl
         support::tool_names(&app, &issued.token).await,
         vec![
             "list_spaces",
+            "list_agents",
             probe::READ_TOOL,
             probe::COUNT_TOOL,
             probe::TOOL,
@@ -1014,7 +1016,7 @@ async fn list_spaces_appears_only_for_connections_that_reach_a_space_on_an_enabl
     modules::turn(probe::KEY, Switch::Off).await?;
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["send_notification"]
+        vec!["send_notification", "list_agents"]
     );
 
     Ok(())
@@ -1112,9 +1114,11 @@ async fn every_grant_reader_ignores_rows_of_the_wrong_scope(app: Application) ->
     let permissions = grants::permissions(owner.id, issued.connection_id)
         .await?
         .unwrap_or_default();
-    assert_eq!(permissions.len(), 1);
+    assert_eq!(permissions.len(), 2);
     assert_eq!(permissions[0].capability, "notifications.send");
     assert_eq!(permissions[0].mode, None);
+    assert_eq!(permissions[1].capability, "agents.create");
+    assert_eq!(permissions[1].mode, None);
     assert!(grants::notifications_allowed_by_connection(owner.id).await?.is_empty());
     assert_eq!(
         grants::space_permissions(owner.id, issued.connection_id).await?,

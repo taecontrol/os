@@ -25,6 +25,7 @@ export type EntryReason =
     | 'denied_by_grant'
     | 'module_off'
     | 'approval_unavailable'
+    | 'unknown_agent'
     | 'invalid_input'
     | 'not_configured'
     | 'no_recipients'
@@ -32,6 +33,8 @@ export type EntryReason =
     | 'timed_out'
     | 'not_found'
     | 'version_conflict'
+    | 'already_exists'
+    | 'limit_reached'
     | 'internal';
 
 export interface EntryConnection {
@@ -46,6 +49,11 @@ export interface EntryConnection {
 export interface EntryClaims {
     purpose: string | null;
     session: string | null;
+}
+
+export interface EntryAgent {
+    name: string;
+    standing: 'known' | 'deleted' | 'unknown';
 }
 
 export interface EntrySpace {
@@ -76,6 +84,7 @@ export interface InboxEntrySummary {
     startedAt: string;
     finishedAt: string | null;
     claims: EntryClaims;
+    agent: EntryAgent | null;
     notification: NotificationSummary | null;
     space: EntrySpace | null;
     position: number;
@@ -94,6 +103,7 @@ export interface InboxEntryDetail {
     startedAt: string;
     finishedAt: string | null;
     claims: EntryClaims;
+    agent: EntryAgent | null;
     notification: NotificationDetail | null;
     space: EntrySpace | null;
     position: number;
@@ -185,6 +195,8 @@ export function shortReason(reason: EntryReason | null, isNotification = true) {
             return 'Turned off on this OS';
         case 'approval_unavailable':
             return 'Needs your approval';
+        case 'unknown_agent':
+            return 'Signed with an unknown agent';
         case 'connection_revoked':
             return 'Connection revoked';
         case 'connection_expired':
@@ -205,6 +217,10 @@ export function shortReason(reason: EntryReason | null, isNotification = true) {
             return 'Item not found';
         case 'version_conflict':
             return 'Version did not match';
+        case 'already_exists':
+            return 'Already exists';
+        case 'limit_reached':
+            return 'Limit reached';
         case 'internal':
             return 'Something went wrong';
         default:
@@ -236,6 +252,16 @@ export function rowHeadline(entry: InboxEntrySummary | InboxEntryDetail) {
         return { text: 'A notification OS couldn’t accept', authoredByOs: true };
     }
     return { text: 'Notification attempt', authoredByOs: true };
+}
+
+export function agentLabel(agent: EntryAgent) {
+    if (agent.standing === 'deleted') return `${agent.name} (deleted)`;
+    if (agent.standing === 'unknown') return `${agent.name} (unknown)`;
+    return agent.name;
+}
+
+export function bylineOf(entry: InboxEntrySummary | InboxEntryDetail) {
+    return entry.agent ? `${agentLabel(entry.agent)} · via ${entry.connection.name}` : entry.connection.name;
 }
 
 export function shownSpace(entry: InboxEntrySummary | InboxEntryDetail) {
@@ -398,7 +424,7 @@ export function InboxRow({
             <ClientTile client={entry.connection.clientKey} quiet={entry.connection.liveness !== 'active'} />
             <span className="min-w-0 flex-1">
                 <span className="flex items-baseline justify-between gap-2">
-                    <span className={`truncate text-[13px] leading-[18px] ${muted}`}>{entry.connection.name}</span>
+                    <span className={`truncate text-[13px] leading-[18px] ${muted}`}>{bylineOf(entry)}</span>
                     <time
                         dateTime={entry.startedAt}
                         className={`shrink-0 text-[12px] leading-[18px] tabular-nums ${muted}`}

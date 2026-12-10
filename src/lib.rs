@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod ai;
 mod app;
 pub mod capabilities;
@@ -13,6 +14,7 @@ pub mod inbox;
 pub mod mcp;
 pub mod models;
 pub mod modules;
+pub mod names;
 pub mod notifications;
 pub mod oauth;
 pub mod push;

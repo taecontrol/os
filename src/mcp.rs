@@ -17,9 +17,10 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tower_service::Service;
 
-use crate::capabilities::{self, Reach, Tool as CatalogTool};
+use crate::agents;
+use crate::capabilities::{self, AGENT_ARGUMENT, Reach, Tool as CatalogTool};
 use crate::connections::AuthenticatedConnection;
-use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Target, Unavailable};
+use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Signature, Target, Unavailable};
 use crate::oauth;
 
 type ScopedJob = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -207,11 +208,34 @@ pub(crate) fn invoke<T: ToolCall>(
     Box::pin(async move {
         let mut arguments = arguments.unwrap_or_default();
         let target = Target::of(tool.reach(), &mut arguments);
+        let signature = Signature::of(&mut arguments);
         let (claims, attempt) = T::parse(arguments);
-        let invalid = (!attempt.is_valid()).then(|| attempt.invalid());
-        let gated = gate::run(&caller, &tool, target, claims, attempt).await?;
+        let invalid = if signature == Signature::Malformed {
+            Some(format!(
+                "OS couldn't accept this request: `agent` must be the name of one of the user's agents, as text. {} Call list_agents to see the names.",
+                T::NOTHING_DONE
+            ))
+        } else {
+            (!attempt.is_valid()).then(|| attempt.invalid())
+        };
+        let gated = gate::run(&caller, &tool, target, signature, claims, attempt).await?;
 
         Ok(match gated {
+            Gated::Refused(Refusal::UnknownAgent) => {
+                let valid_names = agents::live_names(caller.user_id()).await.map_err(|error| {
+                    tracing::error!(%error, "OS could not read agent names for a refusal");
+                    Unavailable
+                })?;
+                reply_error(
+                    unknown_agent_text::<T>(&valid_names),
+                    json!({
+                        "outcome": "refused",
+                        "reason": Refusal::UnknownAgent.reason(),
+                        "field": AGENT_ARGUMENT,
+                        "valid_names": valid_names,
+                    }),
+                )
+            }
             Gated::Refused(refusal) => reply_error(
                 refusal_text::<T>(refusal, tool.reach()),
                 json!({
@@ -254,6 +278,19 @@ pub fn reply_error(text: impl Into<String>, structured: Value) -> CallToolResult
     result
 }
 
+fn unknown_agent_text<T: ToolCall>(valid_names: &[String]) -> String {
+    let nothing_done = T::NOTHING_DONE;
+    if valid_names.is_empty() {
+        return format!(
+            "OS refused this request: `agent` names none of the user's agents, and the user has no agents yet. {nothing_done} Create one with create_agent, or leave `agent` out."
+        );
+    }
+    format!(
+        "OS refused this request: `agent` names none of the user's agents. {nothing_done} Use one of these names: {}. If none is you, create one with create_agent.",
+        valid_names.join(", ")
+    )
+}
+
 fn refusal_text<T: ToolCall>(refusal: Refusal, reach: Reach) -> String {
     let nothing_done = T::NOTHING_DONE;
     match (refusal, reach) {
@@ -283,6 +320,7 @@ fn refusal_text<T: ToolCall>(refusal: Refusal, reach: Reach) -> String {
             "OS refused this request: this connection isn't allowed to {}. {nothing_done} The user can allow it in OS.",
             T::ACTION
         ),
+        Refusal::UnknownAgent => unknown_agent_text::<T>(&[]),
         Refusal::ModuleOff => format!(
             "OS refused this request: the person who runs this OS has turned this off for now. {nothing_done} The user's permissions and data are kept, and it works again once it's turned back on."
         ),

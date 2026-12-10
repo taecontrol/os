@@ -6,6 +6,7 @@ import { useState, type ReactNode } from 'react';
 import {
     BellIcon,
     StatusIcon,
+    agentLabel,
     detailTime,
     notificationCapability,
     rowHeadline,
@@ -82,6 +83,11 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
                 title: 'Turned off on this OS',
                 body: 'The person who runs this OS turned this off for now, so OS refused the request and nothing happened. Your permissions and data are kept, and it works again once it’s turned back on.',
             };
+        case 'unknown_agent':
+            return {
+                title: 'OS refused this',
+                body: `${entry.connection.name} said this came from an agent named “${entry.agent?.name ?? ''}”, and you have no agent by that name, so nothing happened.`,
+            };
         case 'approval_unavailable':
             return {
                 title: isNotification ? 'OS didn’t send this' : 'OS refused this',
@@ -138,6 +144,16 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
             return {
                 title: 'Version did not match',
                 body: 'The item didn’t match the version this connection expected, so OS stopped without changing it.',
+            };
+        case 'already_exists':
+            return {
+                title: 'Already exists',
+                body: 'You already have one with that name, so OS didn’t create another.',
+            };
+        case 'limit_reached':
+            return {
+                title: 'Limit reached',
+                body: 'You already have as many as OS keeps, so nothing was created. Delete one to make room.',
             };
         case 'internal':
             return {
@@ -481,7 +497,7 @@ export function EntryDetailContent({
 }) {
     const headline = rowHeadline(entry).text;
     const explanation = explanationFor(entry);
-    const hasClaims = entry.claims.purpose !== null || entry.claims.session !== null;
+    const hasClaims = entry.agent !== null || entry.claims.purpose !== null || entry.claims.session !== null;
     const isEnded = entry.connection.liveness === 'revoked' || entry.connection.liveness === 'ended';
     const isNotification = entry.capability === notificationCapability;
     const showInlineGrant = isNotification && entry.status === 'refused' && entry.reason === 'not_granted' && !isEnded;
@@ -615,6 +631,18 @@ export function EntryDetailContent({
                         </span>
                     </div>
                     <dl className="divide-y divide-dashed divide-neutral-300 rounded-[10px] border border-dashed border-neutral-300 bg-neutral-100/50 dark:divide-neutral-700 dark:border-neutral-700 dark:bg-neutral-950/40">
+                        {entry.agent ? (
+                            <div className="px-4 py-3">
+                                <dt className={`text-[12px] leading-[16px] ${muted}`}>Agent</dt>
+                                <dd
+                                    className={`mt-0.5 text-[15px] leading-[21px] font-medium [overflow-wrap:anywhere] ${
+                                        entry.agent.standing === 'known' ? '' : muted
+                                    }`}
+                                >
+                                    {agentLabel(entry.agent)}
+                                </dd>
+                            </div>
+                        ) : null}
                         {entry.claims.purpose ? (
                             <div className="px-4 py-3">
                                 <dt className={`text-[12px] leading-[16px] ${muted}`}>Purpose</dt>

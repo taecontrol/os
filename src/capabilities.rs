@@ -4,13 +4,16 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::agents::{self, CreateAgent, ListAgents};
 use crate::mcp::{self, Invoke, ToolCall};
 use crate::models::GrantMode;
 use crate::modules::ModuleKey;
+use crate::names;
 use crate::notifications::{self, SendNotification};
 use crate::spaces::{self, ListSpaces};
 
 pub const SPACE_ARGUMENT: &str = "space";
+pub const AGENT_ARGUMENT: &str = "agent";
 
 pub const KEY_MAX_CHARS: usize = 64;
 pub const TOOL_MAX_CHARS: usize = 64;
@@ -127,11 +130,12 @@ impl Tool {
         if let Reach::Space(naming) = self.reach {
             tool.input_schema = mcp::json_object(with_space_argument(&tool.input_schema, naming));
         }
+        tool.input_schema = mcp::json_object(with_agent_argument(&tool.input_schema));
         tool
     }
 
-    fn declares_space_argument(&self) -> bool {
-        schema_declares_space(&Value::Object((*((self.describe)().input_schema)).clone()))
+    fn declares_argument(&self, name: &str) -> bool {
+        schema_declares(&Value::Object((*((self.describe)().input_schema)).clone()), name)
     }
 
     pub(crate) const fn invoke(&self) -> Invoke {
@@ -151,6 +155,7 @@ pub struct Capability {
     settable_modes: &'static [GrantMode],
     owner: Owner,
     scope: Scope,
+    discovered_through: &'static [Scope],
     tools: Vec<Tool>,
 }
 
@@ -172,6 +177,7 @@ impl Capability {
             settable_modes,
             owner: Owner::Core,
             scope: Scope::Installation,
+            discovered_through: &[],
             tools: Vec::new(),
         })
     }
@@ -183,17 +189,23 @@ impl Capability {
             settable_modes,
             owner: Owner::Core,
             scope: Scope::Space,
+            discovered_through: &[],
             tools: Vec::new(),
         })
     }
 
-    pub(crate) fn discovery(key: &'static str, title: &'static str) -> DiscoveryCapability {
+    pub(crate) fn discovery(
+        key: &'static str,
+        title: &'static str,
+        discovered_through: &'static [Scope],
+    ) -> DiscoveryCapability {
         DiscoveryCapability(Self {
             key: CapabilityKey::new(key),
             title,
             settable_modes: &[],
             owner: Owner::Core,
             scope: Scope::Discovery,
+            discovered_through,
             tools: Vec::new(),
         })
     }
@@ -204,6 +216,10 @@ impl Capability {
 
     pub const fn scope(&self) -> Scope {
         self.scope
+    }
+
+    pub const fn discovered_through(&self) -> &'static [Scope] {
+        self.discovered_through
     }
 
     pub const fn title(&self) -> &'static str {
@@ -302,6 +318,23 @@ fn with_space_argument(schema: &rmcp::model::JsonObject, naming: Naming) -> Valu
     Value::Object(schema)
 }
 
+fn with_agent_argument(schema: &rmcp::model::JsonObject) -> Value {
+    let mut schema = schema.clone();
+    let properties = schema.entry("properties").or_insert_with(|| json!({}));
+    if let Value::Object(properties) = properties {
+        properties.insert(
+            AGENT_ARGUMENT.to_owned(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "maxLength": names::NAME_MAX_CHARS,
+                "description": "Optional. The name of the user's agent that is acting, from list_agents. Shown to the user as unverified."
+            }),
+        );
+    }
+    Value::Object(schema)
+}
+
 pub struct Catalog {
     capabilities: Vec<Capability>,
 }
@@ -316,9 +349,19 @@ impl Catalog {
             )
             .tool::<SendNotification>()
             .into(),
-            Capability::discovery(spaces::LIST.as_str(), "See your Spaces")
+            Capability::installation(agents::CREATE.as_str(), "Create agents", &[GrantMode::Allow])
+                .tool::<CreateAgent>()
+                .into(),
+            Capability::discovery(spaces::LIST.as_str(), "See your Spaces", &[Scope::Space])
                 .tool::<ListSpaces>()
                 .into(),
+            Capability::discovery(
+                agents::LIST.as_str(),
+                "See your agents",
+                &[Scope::Installation, Scope::Space],
+            )
+            .tool::<ListAgents>()
+            .into(),
         ]
     }
 
@@ -362,10 +405,12 @@ impl Catalog {
                         "tool `{name}` of capability `{key}` must be 1 to {TOOL_MAX_CHARS} ASCII letters, digits, underscores, hyphens, or dots"
                     ));
                 }
-                if tool.declares_space_argument() {
-                    return Err(format!(
-                        "tool `{name}` of capability `{key}` declares its own `{SPACE_ARGUMENT}` argument, which belongs to OS"
-                    ));
+                for reserved in [SPACE_ARGUMENT, AGENT_ARGUMENT] {
+                    if tool.declares_argument(reserved) {
+                        return Err(format!(
+                            "tool `{name}` of capability `{key}` declares its own `{reserved}` argument, which belongs to OS"
+                        ));
+                    }
                 }
                 if !tools.insert(name) {
                     return Err(format!("tool `{name}` is declared more than once"));
@@ -418,33 +463,33 @@ fn is_well_formed_tool_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
-fn schema_declares_space(root: &Value) -> bool {
+fn schema_declares(root: &Value, name: &str) -> bool {
     let mut visited = HashSet::new();
-    node_declares_space(root, root, &mut visited)
+    node_declares(root, root, name, &mut visited)
 }
 
-fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>) -> bool {
+fn node_declares(root: &Value, node: &Value, name: &str, visited: &mut HashSet<String>) -> bool {
     let Some(object) = node.as_object() else {
         return false;
     };
     if object
         .get("properties")
         .and_then(Value::as_object)
-        .is_some_and(|properties| properties.contains_key(SPACE_ARGUMENT))
+        .is_some_and(|properties| properties.contains_key(name))
     {
         return true;
     }
     if object
         .get("patternProperties")
         .and_then(Value::as_object)
-        .is_some_and(|patterns| patterns.keys().any(|pattern| pattern_matches_space(pattern)))
+        .is_some_and(|patterns| patterns.keys().any(|pattern| pattern_matches(pattern, name)))
     {
         return true;
     }
     if object
         .get("required")
         .and_then(Value::as_array)
-        .is_some_and(|required| required.iter().any(|item| item.as_str() == Some(SPACE_ARGUMENT)))
+        .is_some_and(|required| required.iter().any(|item| item.as_str() == Some(name)))
     {
         return true;
     }
@@ -452,10 +497,10 @@ fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>
         .get("dependentRequired")
         .and_then(Value::as_object)
         .is_some_and(|deps| {
-            deps.contains_key(SPACE_ARGUMENT)
+            deps.contains_key(name)
                 || deps.values().any(|list| {
                     list.as_array()
-                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(SPACE_ARGUMENT)))
+                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(name)))
                 })
         })
     {
@@ -465,7 +510,7 @@ fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>
         .get("dependentSchemas")
         .and_then(Value::as_object)
         .is_some_and(|deps| {
-            deps.contains_key(SPACE_ARGUMENT) || deps.values().any(|branch| node_declares_space(root, branch, visited))
+            deps.contains_key(name) || deps.values().any(|branch| node_declares(root, branch, name, visited))
         })
     {
         return true;
@@ -474,10 +519,10 @@ fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>
         .get("dependencies")
         .and_then(Value::as_object)
         .is_some_and(|deps| {
-            deps.contains_key(SPACE_ARGUMENT)
+            deps.contains_key(name)
                 || deps.values().any(|value| match value {
-                    Value::Array(items) => items.iter().any(|item| item.as_str() == Some(SPACE_ARGUMENT)),
-                    Value::Object(_) => node_declares_space(root, value, visited),
+                    Value::Array(items) => items.iter().any(|item| item.as_str() == Some(name)),
+                    Value::Object(_) => node_declares(root, value, name, visited),
                     _ => false,
                 })
         })
@@ -488,7 +533,7 @@ fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>
         if object
             .get(key)
             .and_then(Value::as_array)
-            .is_some_and(|branches| branches.iter().any(|branch| node_declares_space(root, branch, visited)))
+            .is_some_and(|branches| branches.iter().any(|branch| node_declares(root, branch, name, visited)))
         {
             return true;
         }
@@ -496,7 +541,7 @@ fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>
     for key in ["not", "if", "then", "else"] {
         if object
             .get(key)
-            .is_some_and(|branch| node_declares_space(root, branch, visited))
+            .is_some_and(|branch| node_declares(root, branch, name, visited))
         {
             return true;
         }
@@ -510,16 +555,16 @@ fn node_declares_space(root: &Value, node: &Value, visited: &mut HashSet<String>
         let Some(target) = resolve_local_pointer(root, reference) else {
             return true;
         };
-        if node_declares_space(root, target, visited) {
+        if node_declares(root, target, name, visited) {
             return true;
         }
     }
     false
 }
 
-fn pattern_matches_space(pattern: &str) -> bool {
+fn pattern_matches(pattern: &str, name: &str) -> bool {
     match Regex::new(pattern) {
-        Ok(regex) => regex.is_match(SPACE_ARGUMENT),
+        Ok(regex) => regex.is_match(name),
         Err(_) => true,
     }
 }

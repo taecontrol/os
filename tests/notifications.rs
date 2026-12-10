@@ -102,13 +102,13 @@ async fn mcp_tools_list_reflects_grants_and_fails_closed_when_grants_unavailable
     .await?;
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["send_notification"]
+        vec!["send_notification", "list_agents"]
     );
 
     db::query!("UPDATE grants SET mode = 'ask'").update().await?;
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["send_notification"]
+        vec!["send_notification", "list_agents"]
     );
 
     db::query!("UPDATE grants SET mode = 'deny'").update().await?;

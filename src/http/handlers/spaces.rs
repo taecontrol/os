@@ -100,7 +100,7 @@ fn named(raw: Option<&str>) -> laravel::Result<SpaceName> {
     match SpaceName::parse(raw.unwrap_or_default()) {
         Ok(name) => Ok(name),
         Err(problem) => {
-            invalid!(name => problem.explanation());
+            invalid!(name => problem.explanation("Space"));
         }
     }
 }

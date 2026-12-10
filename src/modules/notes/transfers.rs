@@ -11,7 +11,7 @@ use super::store::{InSpace, NoteId, Within};
 use super::tools::{AttachmentReceipt, DownloadNoteAttachment, UploadToNote};
 use crate::capabilities;
 use crate::connections::AuthenticatedConnection;
-use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, Gated, Target};
+use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, Gated, Signature, Target};
 use crate::mcp::ToolCall;
 use crate::spaces::SpaceId;
 use crate::transfers::{self, AuditedTransfer, RedeemedTicket};
@@ -238,6 +238,7 @@ async fn download(request: Request) -> Response {
         &caller,
         &tool,
         Target::Space(space_id),
+        Signature::Absent,
         Claims::default(),
         OpenAttachment {
             id: attachment_id,
@@ -390,6 +391,7 @@ async fn upload(request: &mut Request) -> Response {
         &caller,
         &tool,
         Target::Space(space_id),
+        Signature::Absent,
         Claims::default(),
         ReceiveUpload {
             note_id,

@@ -2,7 +2,7 @@ mod support;
 
 use app::clients::Client;
 use app::connections;
-use app::events::{ConnectionsUpdated, InboxUpdated, NotesUpdated, SpacesUpdated};
+use app::events::{AgentsUpdated, ConnectionsUpdated, InboxUpdated, NotesUpdated, SpacesUpdated};
 use app::grants::{self, GrantScope};
 use app::models::{GrantMode, User};
 use app::modules::{self, Switch, notes};
@@ -189,6 +189,13 @@ async fn writes_announce_themselves_only_to_their_owner_with_empty_payloads(app:
         .assert_redirect();
     only_on_channel_of(&broadcasts.broadcasted::<NotesUpdated>(), &owner);
 
+    app.post("/agents")
+        .with_cookies_from(&session)
+        .form([("name", "Scout")])
+        .await
+        .assert_redirect();
+    only_on_channel_of(&broadcasts.broadcasted::<AgentsUpdated>(), &owner);
+
     let before = broadcasts.broadcasted::<ConnectionsUpdated>().len();
     assert!(connections::revoke(owner.id, issued.connection_id).await?);
     assert_eq!(broadcasts.broadcasted::<ConnectionsUpdated>().len(), before + 1);
@@ -198,6 +205,7 @@ async fn writes_announce_themselves_only_to_their_owner_with_empty_payloads(app:
         broadcasts.broadcasted::<ConnectionsUpdated>(),
         broadcasts.broadcasted::<SpacesUpdated>(),
         broadcasts.broadcasted::<NotesUpdated>(),
+        broadcasts.broadcasted::<AgentsUpdated>(),
     ]
     .concat();
     only_on_channel_of(&everything, &owner);
@@ -249,6 +257,7 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
     expect_live(&home, &owner, "connections", &[connections]);
     expect_live(&home, &owner, "spaces", &[spaces]);
     expect_live(&home, &owner, "notes", &[notes]);
+    expect_live(&home, &owner, "agents", &["AgentsUpdated"]);
     expect_live(&home, &owner, "checkedAt", &[inbox, connections, spaces, notes]);
     let reloaded = home.reload_only(&["recentEntries", "checkedAt"]).await;
     reloaded
@@ -316,6 +325,11 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
         .has("notes")
         .equals("total", 0)
         .missing("spaces");
+
+    let agents_page = app.get("/agents").with_cookies_from(&session).await.assert_inertia();
+    agents_page.component("Agents");
+    expect_live(&agents_page, &owner, "agents", &["AgentsUpdated"]);
+    assert_eq!(live_props(&agents_page), ["agents"]);
 
     Ok(())
 }

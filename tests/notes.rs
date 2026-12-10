@@ -276,7 +276,7 @@ async fn notes_starts_off_and_its_six_tools_appear_only_while_it_is_on(app: Appl
     assert_eq!(entry.reason, Some(Reason::NotGranted));
 
     turn_on().await?;
-    let mut expected = vec!["list_spaces"];
+    let mut expected = vec!["list_spaces", "list_agents"];
     expected.extend(NOTES_TOOLS);
     assert_eq!(support::tool_names(&app, &writer.token).await, expected);
     assert!(support::tool_names(&app, &stranger.token).await.is_empty());

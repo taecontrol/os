@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod authorizations;
 pub mod connection_revocations;
 pub mod connection_spaces;

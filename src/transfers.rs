@@ -9,7 +9,9 @@ use serde_json::json;
 
 use crate::capabilities;
 use crate::connections::{self, AuthenticatedConnection, Refusal};
-use crate::gate::{self, Admission, Attempt, Claims, EntryId, Finished, Gated, Refusal as GateRefusal, Target};
+use crate::gate::{
+    self, Admission, Attempt, Claims, EntryId, Finished, Gated, Refusal as GateRefusal, Signature, Target,
+};
 use crate::modules::ModuleKey;
 use crate::oauth;
 use crate::spaces::SpaceId;
@@ -164,6 +166,7 @@ pub(crate) async fn audit_rejected_payloads(request: Request, next: Next) -> Res
         &caller,
         &tool,
         Target::Space(SpaceId::new(ticket.space_id)),
+        Signature::Absent,
         Claims::default(),
         RejectedPayload,
     )
@@ -310,6 +313,7 @@ pub fn refusal_response(refusal: GateRefusal) -> Response {
             "approval_unavailable",
             "OS refused this transfer.",
         ),
+        GateRefusal::UnknownAgent => json_error(StatusCode::FORBIDDEN, "unknown_agent", "OS refused this transfer."),
     }
 }
 

@@ -114,3 +114,5 @@ CACHE_STORE=database
 `APP_URL` makes set-password links point at your installation, and agents connect to `<APP_URL>/mcp`, so it must be the exact public URL they reach. `ALLOWED_CLIENTS` lists the agent clients this installation accepts, from `claude-ai`, `claude-code`, `codex`, and `cursor`; left empty, no agent can connect. Database sessions make signing out end the session on the server, and the database cache shares the login throttle across instances and restarts.
 
 Turn on the scheduler for the application so OS runs its daily maintenance. Among other work, it permanently deletes Inbox entries read more than `INBOX_RETENTION_DAYS` days ago (30 if unset).
+
+Each user can keep up to `AGENTS_MAX_PER_USER` named agents (50 if unset).
