@@ -4,6 +4,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::agents;
 use crate::clients::Client;
 use crate::events::{self, ConnectionsUpdated};
 use crate::gate;
@@ -51,6 +52,7 @@ pub struct ConnectionRow {
     revoked_at: Option<Timestamp>,
     liveness: Liveness,
     notifications_allowed: bool,
+    agent_creation_allowed: bool,
 }
 
 impl ConnectionRow {
@@ -225,20 +227,22 @@ pub async fn active_names(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<
 }
 
 pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<ConnectionRow>> {
-    let (connections, allowed) = tokio::try_join!(
+    let (connections, allowed, creators) = tokio::try_join!(
         Connection::query()
             .use_write_connection()
             .filter(Connection::user_id.eq(owner_id))
             .order_by(Connection::created_at.desc())
             .order_by(Connection::id.desc())
             .get(),
-        grants::notifications_allowed_by_connection(owner_id)
+        grants::notifications_allowed_by_connection(owner_id),
+        grants::allowed_by_connection(owner_id, agents::CREATE)
     )?;
 
     Ok(connections
         .into_iter()
         .map(|connection| {
             let notifications_allowed = allowed.get(&connection.id).copied().unwrap_or(false);
+            let agent_creation_allowed = creators.get(&connection.id).copied().unwrap_or(false);
             ConnectionRow {
                 id: connection.id,
                 client: connection.client.name(),
@@ -249,23 +253,26 @@ pub async fn connections(owner_id: i64, now: Timestamp) -> laravel::Result<Vec<C
                 liveness: connection.liveness(now),
                 name: connection.name,
                 notifications_allowed,
+                agent_creation_allowed,
             }
         })
         .collect())
 }
 
 pub async fn connection(owner_id: i64, connection_id: i64, now: Timestamp) -> laravel::Result<Option<ConnectionRow>> {
-    let (connection, allowed) = tokio::try_join!(
+    let (connection, allowed, creators) = tokio::try_join!(
         Connection::query()
             .use_write_connection()
             .filter(Connection::id.eq(connection_id) & Connection::user_id.eq(owner_id))
             .first(),
-        grants::notifications_allowed_by_connection(owner_id)
+        grants::notifications_allowed_by_connection(owner_id),
+        grants::allowed_by_connection(owner_id, agents::CREATE)
     )?;
     let Some(connection) = connection else {
         return Ok(None);
     };
     let notifications_allowed = allowed.get(&connection.id).copied().unwrap_or(false);
+    let agent_creation_allowed = creators.get(&connection.id).copied().unwrap_or(false);
 
     Ok(Some(ConnectionRow {
         id: connection.id,
@@ -277,6 +284,7 @@ pub async fn connection(owner_id: i64, connection_id: i64, now: Timestamp) -> la
         liveness: connection.liveness(now),
         name: connection.name,
         notifications_allowed,
+        agent_creation_allowed,
     }))
 }
 

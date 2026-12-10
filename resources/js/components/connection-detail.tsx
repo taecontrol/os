@@ -6,7 +6,7 @@ import { fullDate, useNow } from './clock';
 import { isEnded, timeLeft, timeSince, type Connection } from './connections';
 import { RefreshFailed } from './freshness';
 import { EntryHeadline, StatusLine, shortTime } from './inbox';
-import { NotificationPermissionControl } from './inbox-detail';
+import { NotificationPermissionControl, PermissionControl, type Permission } from './inbox-detail';
 import { ConfirmAlert, ResponsiveSheet } from './overlays';
 import { useConnectionSpaces } from './spaces';
 import {
@@ -23,6 +23,36 @@ import {
     muted,
     quietButton,
 } from './ui';
+
+function AgentPlusIcon() {
+    return (
+        <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            className="size-[18px] shrink-0"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.6}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        >
+            <circle cx="8" cy="6.5" r="3" />
+            <path d="M2.8 16.5c.6-3 2.7-4.7 5.2-4.7 1.3 0 2.5.4 3.4 1.2" />
+            <path d="M15 11v5.5M12.25 13.75h5.5" />
+        </svg>
+    );
+}
+
+const agentCreationPermission: Permission = {
+    capability: 'agents.create',
+    field: 'agentCreationAllowed',
+    title: 'Create agents',
+    switchLabel: (name) => `Allow ${name} to create agents`,
+    icon: () => <AgentPlusIcon />,
+    allowedNote: (name) => `${name} can add agents to your list. You rename and delete them on the Agents screen.`,
+    offNote: (name) =>
+        `New connections start with this off. If you allow it, ${name} can add agents to your list the next time it refreshes its tool list.`,
+};
 
 function DetailRow({ label, value, note }: { label: string; value: string; note: string }) {
     return (
@@ -88,7 +118,7 @@ function Detail({
     const ends = new Date(connection.endsAt);
     const spaces = useConnectionSpaces(
         connection,
-        `${connection.liveness}:${connection.notificationsAllowed}:${checkedAt}`,
+        `${connection.liveness}:${connection.notificationsAllowed}:${connection.agentCreationAllowed}:${checkedAt}`,
     );
     const latest = spaces.recent;
     if (spaces.step) return spaces.step;
@@ -133,6 +163,17 @@ function Detail({
                     liveness={connection.liveness}
                     allowed={connection.notificationsAllowed}
                 />
+                <div className="border-t border-neutral-200 dark:border-neutral-800">
+                    <PermissionControl
+                        key={connection.id}
+                        permission={agentCreationPermission}
+                        connectionId={connection.id}
+                        connectionName={connection.name}
+                        clientName={connection.client}
+                        liveness={connection.liveness}
+                        allowed={connection.agentCreationAllowed}
+                    />
+                </div>
             </div>
             {spaces.section}
             {latest.length > 0 ? (

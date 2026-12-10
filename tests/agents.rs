@@ -616,3 +616,52 @@ async fn os_refuses_to_boot_with_an_unusable_agent_limit() {
         );
     }
 }
+
+#[laravel::test(app = support::with_agents)]
+async fn the_user_allows_a_connection_to_create_agents_from_its_permissions(app: Application) -> laravel::Result<()> {
+    let owner = support::user("permits-creation@example.com").await?;
+    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
+    let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
+    let url = format!("/connections/{}/grants/agents.create", issued.connection_id);
+
+    let rows = support::listed(&app, &signed_in).await;
+    assert_eq!(rows[0]["agentCreationAllowed"], false);
+    assert!(
+        !support::tool_names(&app, &issued.token)
+            .await
+            .contains(&"create_agent".to_owned())
+    );
+
+    app.put(&url)
+        .with_cookies_from(&signed_in)
+        .json(json!({ "mode": "allow" }))
+        .await
+        .assert_redirect();
+    let rows = support::listed(&app, &signed_in).await;
+    assert_eq!(rows[0]["agentCreationAllowed"], true);
+    assert_eq!(rows[0]["notificationsAllowed"], false);
+    assert!(
+        support::tool_names(&app, &issued.token)
+            .await
+            .contains(&"create_agent".to_owned())
+    );
+
+    let ask = app
+        .put(&url)
+        .with_cookies_from(&signed_in)
+        .json(json!({ "mode": "ask" }))
+        .await;
+    ask.assert_unprocessable();
+    assert_eq!(
+        ask.json()["errors"]["mode"],
+        json!(["This permission can only be allowed or turned off."])
+    );
+
+    app.delete(&url).with_cookies_from(&signed_in).await.assert_redirect();
+    let rows = support::listed(&app, &signed_in).await;
+    assert_eq!(rows[0]["agentCreationAllowed"], false);
+    let refused = call(&app, &issued, "create_agent", json!({ "name": "Scout" })).await;
+    assert_eq!(structured(&refused)["reason"], "not_granted");
+
+    Ok(())
+}

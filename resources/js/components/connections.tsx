@@ -35,6 +35,7 @@ export interface Connection {
     revokedAt: string | null;
     liveness: Status;
     notificationsAllowed: boolean;
+    agentCreationAllowed: boolean;
 }
 
 export interface ClientListing {

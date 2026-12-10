@@ -32,7 +32,7 @@ pub async fn update(
             if !connections::exists(user.id, connection_id).await? {
                 laravel::abort!(404);
             }
-            invalid!(mode => "Notifications can only be allowed or turned off.");
+            invalid!(mode => "This permission can only be allowed or turned off.");
         }
     };
 
@@ -45,7 +45,7 @@ pub async fn update(
             invalid!(mode => "This connection has ended and can't be given permissions.");
         }
         Change::ModeNotSettable => {
-            invalid!(mode => "Notifications can only be allowed or turned off.");
+            invalid!(mode => "This permission can only be allowed or turned off.");
         }
     }
 }

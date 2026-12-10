@@ -135,11 +135,15 @@ pub async fn space_grants(owner_id: i64, connection_id: Option<i64>) -> laravel:
 }
 
 pub async fn notifications_allowed_by_connection(owner_id: i64) -> laravel::Result<HashMap<i64, bool>> {
+    allowed_by_connection(owner_id, notifications::SEND).await
+}
+
+pub async fn allowed_by_connection(owner_id: i64, capability: CapabilityKey) -> laravel::Result<HashMap<i64, bool>> {
     let rows = Grant::query()
         .use_write_connection()
         .filter(
             Grant::user_id.eq(owner_id)
-                & Grant::capability.eq(notifications::SEND.as_str())
+                & Grant::capability.eq(capability.as_str())
                 & Grant::space_id.is_null()
                 & Grant::mode.eq(GrantMode::Allow),
         )
