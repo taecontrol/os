@@ -6,3 +6,4 @@ pub mod inbox;
 pub mod modules;
 pub mod notes;
 pub mod push;
+pub mod tasks;

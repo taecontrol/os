@@ -1,0 +1,438 @@
+mod support;
+
+use app::agents;
+use app::capabilities::CapabilityKey;
+use app::clients::Client;
+use app::connections::Issued;
+use app::grants::{self, Change, GrantScope};
+use app::models::{GrantMode, Outcome, Reason, User};
+use app::modules::tasks;
+use app::modules::{self, Switch};
+use app::names::Name;
+use app::spaces::{self, Saved, SpaceId, SpaceName};
+use laravel::db::{self, col};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use serde_json::{Value, json};
+use support::{call_tool, latest_entry, structured};
+
+fn tasks_app() -> Application {
+    app::testing::configure()
+        .with_env("MODULES", "tasks")
+        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
+        .with_env("TASKS_CYCLE_TIMEZONE", "Europe/Madrid")
+        .create()
+}
+
+async fn space(owner: &User, name: &str) -> laravel::Result<SpaceId> {
+    let parsed = SpaceName::parse(name).expect("a valid Space name");
+    match spaces::create(owner.id, &parsed).await? {
+        Saved::Saved(space) => Ok(SpaceId::new(space.id)),
+        Saved::Duplicate(_) | Saved::Missing => panic!("the Space {name} is new"),
+    }
+}
+
+async fn reaching(owner: &User, reach: &[(SpaceId, &[CapabilityKey])]) -> laravel::Result<Issued> {
+    let issued = support::connection(owner, Client::ClaudeAi, 30).await?;
+    for (space, keys) in reach {
+        for key in *keys {
+            assert_eq!(
+                grants::set(
+                    owner.id,
+                    issued.connection_id,
+                    *key,
+                    GrantScope::Space(*space),
+                    GrantMode::Allow
+                )
+                .await?,
+                Change::Applied
+            );
+        }
+    }
+    Ok(issued)
+}
+
+async fn named(owner: &User, name: &str) -> laravel::Result<()> {
+    agents::create(owner.id, &Name::parse(name).expect("a valid name"), None).await?;
+    Ok(())
+}
+
+async fn turn_on() -> laravel::Result<()> {
+    modules::turn(tasks::KEY, Switch::On).await?;
+    Ok(())
+}
+
+async fn call(app: &Application, issued: &Issued, tool: &str, arguments: Value) -> Value {
+    let (status, response) = call_tool(app, &issued.token, tool, arguments).await;
+    assert_eq!(status, StatusCode::OK, "{tool} answered {response}");
+    response
+}
+
+async fn succeed(app: &Application, issued: &Issued, tool: &str, arguments: Value) -> Value {
+    let response = call(app, issued, tool, arguments).await;
+    assert_eq!(response["result"]["isError"], false, "{tool} failed: {response}");
+    structured(&response).clone()
+}
+
+async fn refused(app: &Application, issued: &Issued, tool: &str, arguments: Value) -> Value {
+    let response = call(app, issued, tool, arguments).await;
+    assert_eq!(response["result"]["isError"], true, "{tool} should fail: {response}");
+    structured(&response).clone()
+}
+
+fn both() -> &'static [CapabilityKey] {
+    &[tasks::READ, tasks::WRITE]
+}
+
+async fn create(app: &Application, issued: &Issued, space: SpaceId, title: &str, owner: Value) -> (i64, i64) {
+    let created = succeed(
+        app,
+        issued,
+        "create_task",
+        json!({
+            "space": space.get(),
+            "title": title,
+            "outcome": format!("{title} is finished."),
+            "owner_agent": owner,
+            "agent": "Maxwell"
+        }),
+    )
+    .await;
+    (
+        created["task"]["id"].as_i64().expect("an id"),
+        created["task"]["version"].as_i64().expect("a version"),
+    )
+}
+
+#[laravel::test(app = tasks_app)]
+async fn an_agent_creates_a_task_with_an_owner_and_an_outcome_and_reads_it_back(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let content = space(&owner, "Content").await?;
+    named(&owner, "Maxwell").await?;
+    named(&owner, "Bass").await?;
+    let issued = reaching(&owner, &[(content, both())]).await?;
+
+    let created = succeed(
+        &app,
+        &issued,
+        "create_task",
+        json!({
+            "space": content.get(),
+            "title": "Publish the LinkedIn article",
+            "outcome": "The article is live on LinkedIn and linked from the newsletter.",
+            "owner_agent": "bass",
+            "due_on": "2026-12-11",
+            "links": [{ "kind": "pull_request", "url": "https://github.com/example/site/pull/212", "title": "PR #212 · Article" }],
+            "agent": "Maxwell"
+        }),
+    )
+    .await;
+    let id = created["task"]["id"].as_i64().expect("an id");
+    let entry = latest_entry(&owner).await?;
+    assert_eq!(entry.tool.as_deref(), Some("create_task"));
+    assert_eq!(entry.outcome, Some(Outcome::Succeeded));
+    assert_eq!(entry.claimed_agent_name.as_deref(), Some("Maxwell"));
+
+    let found = succeed(&app, &issued, "get_task", json!({ "id": id })).await;
+    let task = &found["task"];
+    assert_eq!(
+        task["owner"],
+        json!({ "kind": "agent", "name": "Bass", "deleted": false })
+    );
+    assert_eq!(task["status"], "to_do");
+    assert_eq!(task["cycle"], "this");
+    assert_eq!(task["cycle_starts_on"], "2026-12-07");
+    assert_eq!(task["due_on"], "2026-12-11");
+    assert_eq!(task["links"][0]["url"], "https://github.com/example/site/pull/212");
+    assert_eq!(task["timeline"][0]["kind"], "created");
+    assert_eq!(
+        task["timeline"][0]["author"],
+        json!({ "kind": "agent", "agent": "Maxwell", "connection": "Synthetic agent" })
+    );
+    assert_eq!(latest_entry(&owner).await?.tool.as_deref(), Some("create_task"));
+
+    let board = succeed(&app, &issued, "list_tasks", json!({})).await;
+    assert_eq!(board["this_cycle"][0]["id"], id);
+    assert_eq!(board["cycle"]["startsOn"], "2026-12-07");
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn os_refuses_a_task_without_an_outcome_or_with_an_owner_it_does_not_know(
+    app: Application,
+) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let content = space(&owner, "Content").await?;
+    named(&owner, "Maxwell").await?;
+    let issued = reaching(&owner, &[(content, both())]).await?;
+
+    for outcome in [json!(null), json!("   ")] {
+        let mut arguments = json!({ "space": content.get(), "title": "Untitled", "owner_agent": null });
+        if !outcome.is_null() {
+            arguments["outcome"] = outcome;
+        }
+        let refusal = refused(&app, &issued, "create_task", arguments).await;
+        assert_eq!(refusal["outcome"], "invalid");
+        assert_eq!(latest_entry(&owner).await?.reason, Some(Reason::InvalidInput));
+    }
+    let missing_owner = refused(
+        &app,
+        &issued,
+        "create_task",
+        json!({ "space": content.get(), "title": "Untitled", "outcome": "It is done." }),
+    )
+    .await;
+    assert_eq!(missing_owner["outcome"], "invalid");
+
+    let unknown = refused(
+        &app,
+        &issued,
+        "create_task",
+        json!({ "space": content.get(), "title": "Untitled", "outcome": "It is done.", "owner_agent": "Ghost" }),
+    )
+    .await;
+    assert_eq!(unknown["reason"], "unknown_owner");
+    assert_eq!(unknown["valid_names"], json!(["Maxwell"]));
+    assert_eq!(db::table("tasks").count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn a_connection_reaches_only_tasks_in_spaces_it_is_granted(app: Application) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let content = space(&owner, "Content").await?;
+    let finance = space(&owner, "Finance").await?;
+    named(&owner, "Maxwell").await?;
+    let writer = reaching(&owner, &[(content, both()), (finance, both())]).await?;
+    let reader = reaching(&owner, &[(content, &[tasks::READ])]).await?;
+    let (hidden, version) = create(&app, &writer, finance, "Review the invoice", json!(null)).await;
+
+    let board = succeed(&app, &reader, "list_tasks", json!({})).await;
+    assert_eq!(board["this_cycle"], json!([]));
+    let missing = refused(&app, &reader, "get_task", json!({ "id": hidden })).await;
+    assert_eq!(missing["reason"], "not_found");
+    let denied = refused(
+        &app,
+        &reader,
+        "update_task",
+        json!({ "space": content.get(), "id": hidden, "expected_version": version, "status": "done" }),
+    )
+    .await;
+    assert_eq!(denied["outcome"], "refused");
+    let elsewhere = refused(
+        &app,
+        &writer,
+        "update_task",
+        json!({ "space": content.get(), "id": hidden, "expected_version": version, "status": "done" }),
+    )
+    .await;
+    assert_eq!(elsewhere["reason"], "not_found");
+
+    let stranger = support::user("stranger@example.test").await?;
+    let theirs = space(&stranger, "Content").await?;
+    let stranger_agent = reaching(&stranger, &[(theirs, both())]).await?;
+    let crossed = refused(&app, &stranger_agent, "get_task", json!({ "id": hidden })).await;
+    assert_eq!(crossed["reason"], "not_found");
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn status_changes_land_in_the_timeline_and_closing_moves_a_task_to_history(
+    app: Application,
+) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let content = space(&owner, "Content").await?;
+    named(&owner, "Maxwell").await?;
+    let issued = reaching(&owner, &[(content, both())]).await?;
+    let (id, version) = create(&app, &issued, content, "Compare newsletter tools", json!("Maxwell")).await;
+
+    let started = succeed(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": content.get(), "id": id, "expected_version": version, "status": "in_progress" }),
+    )
+    .await;
+    assert_eq!(started["task"]["version"], version + 1);
+    let stale = refused(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": content.get(), "id": id, "expected_version": version, "status": "done" }),
+    )
+    .await;
+    assert_eq!(stale["reason"], "version_conflict");
+
+    succeed(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": content.get(), "id": id, "expected_version": version + 1, "status": "done" }),
+    )
+    .await;
+    let after_close = refused(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": content.get(), "id": id, "expected_version": version + 2, "title": "Renamed" }),
+    )
+    .await;
+    assert_eq!(after_close["reason"], "task_closed");
+    succeed(
+        &app,
+        &issued,
+        "comment_on_task",
+        json!({ "space": content.get(), "id": id, "body": "Picked the second one." }),
+    )
+    .await;
+
+    let board = succeed(&app, &issued, "list_tasks", json!({})).await;
+    assert_eq!(board["this_cycle"], json!([]));
+    let history = succeed(&app, &issued, "search_task_history", json!({ "query": "newsletter" })).await;
+    assert_eq!(history["tasks"][0]["id"], id);
+    assert_eq!(history["tasks"][0]["status"], "done");
+    let by_owner = succeed(&app, &issued, "search_task_history", json!({ "query": "maxwell" })).await;
+    assert_eq!(by_owner["tasks"][0]["id"], id);
+    let by_space = succeed(&app, &issued, "search_task_history", json!({ "query": "content" })).await;
+    assert_eq!(by_space["tasks"][0]["id"], id);
+    let nothing = succeed(&app, &issued, "search_task_history", json!({ "query": "invoice" })).await;
+    assert_eq!(nothing["tasks"], json!([]));
+
+    let full = succeed(&app, &issued, "get_task", json!({ "id": id })).await;
+    let kinds: Vec<&str> = full["task"]["timeline"]
+        .as_array()
+        .expect("a timeline")
+        .iter()
+        .map(|entry| entry["kind"].as_str().expect("a kind"))
+        .collect();
+    assert_eq!(kinds, ["created", "status", "status", "comment"]);
+    assert_eq!(full["task"]["timeline"][2]["to_status"], "done");
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn open_tasks_from_last_cycle_stay_until_moved_with_a_reason_or_dropped(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let content = space(&owner, "Content").await?;
+    named(&owner, "Maxwell").await?;
+    let issued = reaching(&owner, &[(content, both())]).await?;
+    let (kept, kept_version) = create(&app, &issued, content, "Outline the idea", json!("Maxwell")).await;
+    let (dropped, dropped_version) = create(&app, &issued, content, "Try a podcast", json!(null)).await;
+
+    app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>()?);
+    let board = succeed(&app, &issued, "list_tasks", json!({})).await;
+    assert_eq!(board["from_last_cycle"].as_array().map(Vec::len), Some(2));
+    assert_eq!(board["cycle"]["startsOn"], "2026-12-14");
+
+    let skipped = refused(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": content.get(), "id": kept, "expected_version": kept_version, "status": "done" }),
+    )
+    .await;
+    assert_eq!(skipped["reason"], "task_from_last_cycle");
+    succeed(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": content.get(), "id": kept, "expected_version": kept_version, "move_reason": "Waiting on the editor's notes." }),
+    )
+    .await;
+    succeed(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": content.get(), "id": dropped, "expected_version": dropped_version, "status": "dropped" }),
+    )
+    .await;
+
+    let board = succeed(&app, &issued, "list_tasks", json!({})).await;
+    assert_eq!(board["from_last_cycle"], json!([]));
+    assert_eq!(board["this_cycle"][0]["id"], kept);
+    let full = succeed(&app, &issued, "get_task", json!({ "id": kept })).await;
+    let moved = &full["task"]["timeline"][1];
+    assert_eq!(moved["kind"], "moved");
+    assert_eq!(moved["body"], "Waiting on the editor's notes.");
+    let again = refused(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": content.get(), "id": kept, "expected_version": kept_version + 1, "move_reason": "Again." }),
+    )
+    .await;
+    assert_eq!(again["reason"], "task_not_from_last_cycle");
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn the_owner_reads_tasks_in_os_even_while_the_module_is_off(app: Application) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let content = space(&owner, "Content").await?;
+    named(&owner, "Maxwell").await?;
+    let issued = reaching(&owner, &[(content, both())]).await?;
+    let (id, _) = create(&app, &issued, content, "Write the checklist", json!("Maxwell")).await;
+
+    let index = app.get("/tasks").acting_as(&owner).await;
+    let page = index.assert_ok().assert_inertia();
+    page.component("Tasks/Index");
+    assert_eq!(
+        page.prop("tasks").cloned().expect("tasks")[0]["title"],
+        "Write the checklist"
+    );
+    assert_eq!(
+        page.prop("tasks").cloned().expect("tasks")[0]["owner"]["name"],
+        "Maxwell"
+    );
+    assert_eq!(page.prop("paused").cloned(), Some(json!(false)));
+    let shown = app.get(format!("/tasks/{id}")).acting_as(&owner).await;
+    let page = shown.assert_ok().assert_inertia();
+    page.component("Tasks/Show");
+    assert_eq!(
+        page.prop("task").cloned().expect("task")["timeline"][0]["by"]["agent"],
+        "Maxwell"
+    );
+
+    modules::turn(tasks::KEY, Switch::Off).await?;
+    let paused = app.get(format!("/tasks/{id}")).acting_as(&owner).await;
+    assert_eq!(
+        paused.assert_ok().assert_inertia().prop("paused").cloned(),
+        Some(json!(true))
+    );
+    let refusal = refused(&app, &issued, "list_tasks", json!({})).await;
+    assert_eq!(refusal["reason"], "module_off");
+
+    let stranger = support::user("stranger@example.test").await?;
+    app.get(format!("/tasks/{id}"))
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn deleting_a_space_deletes_its_tasks_and_their_timelines(app: Application) -> laravel::Result<()> {
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let content = space(&owner, "Content").await?;
+    named(&owner, "Maxwell").await?;
+    let issued = reaching(&owner, &[(content, both())]).await?;
+    create(&app, &issued, content, "Write the checklist", json!("Maxwell")).await;
+
+    assert!(spaces::delete(owner.id, content.get()).await?);
+    for table in ["tasks", "task_entries", "task_links"] {
+        let left = db::table(table).filter(col("user_id").eq(owner.id)).count().await?;
+        assert_eq!(left, 0, "{table} kept rows of a deleted Space");
+    }
+    Ok(())
+}

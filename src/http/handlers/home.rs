@@ -8,7 +8,7 @@ use crate::connections;
 use crate::events::Changes;
 use crate::inbox;
 use crate::models::User;
-use crate::modules::{self, notes};
+use crate::modules::{self, notes, tasks};
 use crate::oauth;
 use crate::push::PushKey;
 use crate::spaces;
@@ -17,11 +17,12 @@ use crate::spaces;
 pub async fn show(Authenticated(user): Authenticated<User>, push_key: Inject<PushKey>) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
     let (connections, on) = tokio::try_join!(connections::connections(user.id, now), modules::on_keys())?;
-    let (recent_entries, spaces, agents, notes) = tokio::try_join!(
+    let (recent_entries, spaces, agents, notes, tasks) = tokio::try_join!(
         inbox::recent_for_home(user.id, now, &connections),
         spaces::summary(user.id, &connections, &on),
         agents::count(user.id),
-        notes::pages::home(&user, &on)
+        notes::pages::home(&user, &on),
+        tasks::pages::home(&user, &on)
     )?;
     let changes = Changes::of(user.id);
 
@@ -43,6 +44,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, push_key: Inject<Pus
             clients => Client::catalog(),
             pushKey => push_key.public(),
             notes => inertia::live(notes, changes.notes()?),
+            tasks => inertia::live(tasks, changes.tasks()?),
         },
     )
     .with_header("cache-control", "private, no-store"))

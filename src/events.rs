@@ -41,6 +41,13 @@ pub struct NotesUpdated {
     pub user_id: i64,
 }
 
+#[derive(Event)]
+#[event(broadcast(private = "users.{user_id}"))]
+pub struct TasksUpdated {
+    #[event(skip)]
+    pub user_id: i64,
+}
+
 pub async fn publish<E: Broadcast + Send + Sync + 'static>(event: E) {
     let name = std::any::type_name::<E>();
     match tokio::time::timeout(PUBLISH_BUDGET, broadcast::event(event).to_others()).await {
@@ -78,5 +85,9 @@ impl Changes {
 
     pub fn notes(self) -> laravel::Result<Vec<LiveListener>> {
         inertia::on(&NotesUpdated { user_id: self.user_id })
+    }
+
+    pub fn tasks(self) -> laravel::Result<Vec<LiveListener>> {
+        inertia::on(&TasksUpdated { user_id: self.user_id })
     }
 }

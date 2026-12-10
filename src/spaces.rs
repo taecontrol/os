@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::capabilities::{self, CapabilityKey, Catalog, Owner, Scope};
 use crate::connections::ConnectionRow;
-use crate::events::{self, NotesUpdated, SpacesUpdated};
+use crate::events::{self, NotesUpdated, SpacesUpdated, TasksUpdated};
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, GrantedSpace};
 use crate::grants;
 use crate::mcp::{self, ToolCall};
@@ -105,6 +105,7 @@ pub async fn delete(owner_id: i64, id: i64) -> laravel::Result<bool> {
     if deleted > 0 {
         events::publish(SpacesUpdated { user_id: owner_id }).await;
         events::publish(NotesUpdated { user_id: owner_id }).await;
+        events::publish(TasksUpdated { user_id: owner_id }).await;
     }
 
     Ok(deleted > 0)

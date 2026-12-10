@@ -1,0 +1,911 @@
+use std::collections::HashMap;
+use std::fmt;
+
+use laravel::db::{self, Builder, col, values};
+use laravel::time::Timestamp;
+use laravel::time::civil::Date;
+use serde::{Serialize, Serializer};
+
+use super::cycles::{Cycle, Which};
+use super::text::{Line, Link, LinkKind, Paragraphs, Status};
+use crate::agents::{self, AgentRef};
+use crate::config::database::reserve_sqlite_writer;
+use crate::events::{self, TasksUpdated};
+use crate::gate::Admission;
+use crate::models::{Connection, Liveness, User};
+use crate::modules::notes::text::{self as search_text, Terms};
+use crate::names::Name;
+
+const TASK_COLUMNS: [&str; 14] = [
+    "tasks.id",
+    "tasks.space_id",
+    "tasks.title",
+    "tasks.outcome",
+    "tasks.owner_agent_id",
+    "tasks.status",
+    "tasks.cycle_starts_on",
+    "tasks.due_on",
+    "tasks.closed_at",
+    "tasks.version",
+    "tasks.created_by_connection_id",
+    "tasks.created_at",
+    "tasks.updated_at",
+    "spaces.name as space_name",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct TaskId(i64);
+
+impl TaskId {
+    pub fn parse(id: i64) -> Option<Self> {
+        (id > 0).then_some(Self(id))
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SpaceRef {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    User,
+    Agent(i64),
+}
+
+impl Owner {
+    const fn of(agent_id: Option<i64>) -> Self {
+        match agent_id {
+            Some(id) => Self::Agent(id),
+            None => Self::User,
+        }
+    }
+
+    const fn agent_id(self) -> Option<i64> {
+        match self {
+            Self::User => None,
+            Self::Agent(id) => Some(id),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnerClaim {
+    User,
+    Agent(Name),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Author {
+    User,
+    Connection { connection_id: i64, agent_id: Option<i64> },
+}
+
+impl Author {
+    const fn of(connection_id: Option<i64>, agent_id: Option<i64>) -> Self {
+        match connection_id {
+            Some(connection_id) => Self::Connection {
+                connection_id,
+                agent_id,
+            },
+            None => Self::User,
+        }
+    }
+
+    pub const fn connection_id(self) -> Option<i64> {
+        match self {
+            Self::User => None,
+            Self::Connection { connection_id, .. } => Some(connection_id),
+        }
+    }
+
+    pub const fn agent_id(self) -> Option<i64> {
+        match self {
+            Self::User => None,
+            Self::Connection { agent_id, .. } => agent_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Within {
+    user_id: i64,
+    spaces: Option<Vec<i64>>,
+}
+
+impl Within {
+    pub const fn owner(user: &User) -> Self {
+        Self {
+            user_id: user.id,
+            spaces: None,
+        }
+    }
+
+    pub fn admitted(admission: &Admission) -> Self {
+        Self {
+            user_id: admission.user_id,
+            spaces: Some(admission.space_ids()),
+        }
+    }
+
+    pub const fn user_id(&self) -> i64 {
+        self.user_id
+    }
+
+    fn tasks(&self) -> Builder {
+        db::table("tasks")
+            .use_write_connection()
+            .join(
+                "spaces",
+                col("spaces.user_id").eq(col("tasks.user_id")) & col("spaces.id").eq(col("tasks.space_id")),
+            )
+            .filter(col("tasks.user_id").eq(self.user_id))
+            .when_some(self.spaces.clone(), |query, spaces| {
+                query.filter(col("tasks.space_id").is_in(spaces))
+            })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Place {
+    user_id: i64,
+    space: SpaceRef,
+    author: Author,
+}
+
+impl Place {
+    pub fn admitted(admission: &Admission) -> Option<Self> {
+        let space = admission.space()?;
+        Some(Self {
+            user_id: admission.user_id,
+            space: SpaceRef {
+                id: space.id.get(),
+                name: space.name.clone(),
+            },
+            author: Author::Connection {
+                connection_id: admission.connection_id,
+                agent_id: admission.agent().map(|agent| agent.id),
+            },
+        })
+    }
+
+    fn task(&self, id: TaskId) -> Builder {
+        db::table("tasks")
+            .filter(col("user_id").eq(self.user_id) & col("space_id").eq(self.space.id) & col("id").eq(id.0))
+    }
+
+    async fn append(&self, task_id: i64, entry: NewEntry<'_>, now: Timestamp) -> laravel::Result<()> {
+        db::table("task_entries")
+            .insert(values! {
+                user_id: self.user_id,
+                task_id: task_id,
+                kind: entry.kind.as_str(),
+                body: entry.body,
+                from_status: entry.from.map(Status::as_str),
+                to_status: entry.to.map(Status::as_str),
+                author_agent_id: self.author.agent_id(),
+                author_connection_id: self.author.connection_id(),
+                created_at: now,
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn add_links(&self, task_id: i64, links: &[Link], now: Timestamp) -> laravel::Result<Vec<String>> {
+        let mut added = Vec::new();
+        for link in links {
+            let inserted = db::table("task_links")
+                .insert_or_ignore(values! {
+                    user_id: self.user_id,
+                    task_id: task_id,
+                    kind: link.kind.as_str(),
+                    url: link.url.as_str(),
+                    title: link.title.as_str(),
+                    created_at: now,
+                })
+                .await?;
+            if inserted == 1 {
+                added.push(link.title.as_str().to_owned());
+            }
+        }
+        Ok(added)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Created,
+    Comment,
+    Status,
+    Moved,
+    Edited,
+    Linked,
+}
+
+impl EntryKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Comment => "comment",
+            Self::Status => "status",
+            Self::Moved => "moved",
+            Self::Edited => "edited",
+            Self::Linked => "linked",
+        }
+    }
+
+    fn of(stored: &str) -> Option<Self> {
+        [
+            Self::Created,
+            Self::Comment,
+            Self::Status,
+            Self::Moved,
+            Self::Edited,
+            Self::Linked,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == stored)
+    }
+}
+
+struct NewEntry<'a> {
+    kind: EntryKind,
+    body: Option<&'a str>,
+    from: Option<Status>,
+    to: Option<Status>,
+}
+
+impl<'a> NewEntry<'a> {
+    const fn plain(kind: EntryKind, body: Option<&'a str>) -> Self {
+        Self {
+            kind,
+            body,
+            from: None,
+            to: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Task {
+    pub id: TaskId,
+    pub space: SpaceRef,
+    pub title: String,
+    pub outcome: String,
+    pub owner: Owner,
+    pub status: Status,
+    pub cycle_starts_on: Date,
+    pub due_on: Option<Date>,
+    pub closed_at: Option<Timestamp>,
+    pub version: i64,
+    pub created_by: Author,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StoredLink {
+    pub kind: LinkKind,
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub id: i64,
+    pub kind: EntryKind,
+    pub body: Option<String>,
+    pub from: Option<Status>,
+    pub to: Option<Status>,
+    pub author: Author,
+    pub created_at: Timestamp,
+}
+
+#[derive(Clone, Debug)]
+pub struct Detail {
+    pub task: Task,
+    pub links: Vec<StoredLink>,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(db::FromRow)]
+struct TaskRow {
+    id: i64,
+    space_id: i64,
+    space_name: String,
+    title: String,
+    outcome: String,
+    owner_agent_id: Option<i64>,
+    status: String,
+    cycle_starts_on: Date,
+    due_on: Option<Date>,
+    closed_at: Option<Timestamp>,
+    version: i64,
+    created_by_connection_id: Option<i64>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+}
+
+impl TaskRow {
+    fn task(self) -> laravel::Result<Task> {
+        let status = Status::of(&self.status)
+            .ok_or_else(|| laravel::Error::msg(format!("A task has an unknown status: {}", self.status)))?;
+        Ok(Task {
+            id: TaskId(self.id),
+            space: SpaceRef {
+                id: self.space_id,
+                name: self.space_name,
+            },
+            title: self.title,
+            outcome: self.outcome,
+            owner: Owner::of(self.owner_agent_id),
+            status,
+            cycle_starts_on: self.cycle_starts_on,
+            due_on: self.due_on,
+            closed_at: self.closed_at,
+            version: self.version,
+            created_by: Author::of(self.created_by_connection_id, None),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+#[derive(db::FromRow)]
+struct LinkRow {
+    kind: String,
+    url: String,
+    title: String,
+}
+
+#[derive(db::FromRow)]
+struct EntryRow {
+    id: i64,
+    kind: String,
+    body: Option<String>,
+    from_status: Option<String>,
+    to_status: Option<String>,
+    author_agent_id: Option<i64>,
+    author_connection_id: Option<i64>,
+    created_at: Timestamp,
+}
+
+#[derive(db::FromRow)]
+struct Locked {
+    title: String,
+    outcome: String,
+    owner_agent_id: Option<i64>,
+    status: String,
+    cycle_starts_on: Date,
+    due_on: Option<Date>,
+    version: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    closed_at: Timestamp,
+    id: i64,
+}
+
+impl Cursor {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (micros, id) = raw.split_once('.')?;
+        let is_number =
+            |part: &str| !part.is_empty() && part.len() <= 19 && part.bytes().all(|byte| byte.is_ascii_digit());
+        if !is_number(micros) || !is_number(id) {
+            return None;
+        }
+        let id: i64 = id.parse().ok().filter(|id| *id > 0)?;
+        let closed_at = Timestamp::from_microsecond(micros.parse().ok()?).ok()?;
+        Some(Self { closed_at, id })
+    }
+}
+
+impl fmt::Display for Cursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.closed_at.as_microsecond(), self.id)
+    }
+}
+
+impl Serialize for Cursor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Closed {
+    pub tasks: Vec<Task>,
+    pub next: Option<Cursor>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Draft {
+    pub title: Line,
+    pub outcome: Line,
+    pub owner: OwnerClaim,
+    pub cycle: Which,
+    pub due_on: Option<Date>,
+    pub links: Vec<Link>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Patch {
+    pub status: Option<Status>,
+    pub title: Option<Line>,
+    pub outcome: Option<Line>,
+    pub owner: Option<OwnerClaim>,
+    pub due_on: Option<Option<Date>>,
+    pub add_links: Vec<Link>,
+    pub move_reason: Option<Paragraphs>,
+}
+
+impl Patch {
+    pub fn is_empty(&self) -> bool {
+        self.status.is_none()
+            && self.title.is_none()
+            && self.outcome.is_none()
+            && self.owner.is_none()
+            && self.due_on.is_none()
+            && self.add_links.is_empty()
+            && self.move_reason.is_none()
+    }
+
+    fn handles_leftover(&self) -> bool {
+        let only_drop = self.status == Some(Status::Dropped) && self.move_reason.is_none();
+        let only_move = self.move_reason.is_some() && self.status.is_none();
+        let nothing_else =
+            self.title.is_none() && self.outcome.is_none() && self.owner.is_none() && self.due_on.is_none();
+        nothing_else && self.add_links.is_empty() && (only_drop || only_move)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Receipt {
+    pub id: TaskId,
+    pub space: SpaceRef,
+    pub status: Status,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Written<T> {
+    Done(T),
+    NotFound,
+    VersionConflict,
+    Closed,
+    Leftover,
+    NotLeftover,
+    UnknownOwner(Vec<String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct NamedConnection {
+    pub name: String,
+    pub liveness: Liveness,
+}
+
+pub async fn open(within: &Within) -> laravel::Result<Vec<Task>> {
+    within
+        .tasks()
+        .filter(col("tasks.closed_at").is_null())
+        .select(TASK_COLUMNS)
+        .order_by(col("tasks.created_at").asc())
+        .order_by(col("tasks.id").asc())
+        .get::<TaskRow>()
+        .await?
+        .into_iter()
+        .map(TaskRow::task)
+        .collect()
+}
+
+pub async fn open_count(within: &Within) -> laravel::Result<u64> {
+    within.tasks().filter(col("tasks.closed_at").is_null()).count().await
+}
+
+pub async fn closed_since_count(within: &Within, since: Timestamp) -> laravel::Result<u64> {
+    within.tasks().filter(col("tasks.closed_at").ge(since)).count().await
+}
+
+pub async fn closed_count(within: &Within) -> laravel::Result<u64> {
+    within
+        .tasks()
+        .filter(col("tasks.closed_at").is_not_null())
+        .count()
+        .await
+}
+
+pub async fn closed(within: &Within, terms: &Terms, after: Option<Cursor>, limit: u64) -> laravel::Result<Closed> {
+    let mut query = within.tasks().filter(col("tasks.closed_at").is_not_null());
+    for pattern in terms.patterns() {
+        let owners = db::table("agents")
+            .filter(col("agents.user_id").eq(within.user_id))
+            .filter(db::raw!("agents.name_key LIKE {pattern} ESCAPE '!'"))
+            .select(["agents.id"]);
+        query = query.filter(
+            db::raw!("tasks.search_key LIKE {pattern} ESCAPE '!'")
+                | db::raw!("lower(spaces.name) LIKE {pattern} ESCAPE '!'")
+                | col("tasks.owner_agent_id").is_in(owners),
+        );
+    }
+    if let Some(after) = after {
+        query = query.filter(
+            col("tasks.closed_at").lt(after.closed_at)
+                | (col("tasks.closed_at").eq(after.closed_at) & col("tasks.id").lt(after.id)),
+        );
+    }
+    let rows: Vec<TaskRow> = query
+        .select(TASK_COLUMNS)
+        .order_by(col("tasks.closed_at").desc())
+        .order_by(col("tasks.id").desc())
+        .limit(limit + 1)
+        .get()
+        .await?;
+    let mut tasks = rows
+        .into_iter()
+        .map(TaskRow::task)
+        .collect::<laravel::Result<Vec<_>>>()?;
+    let next = if tasks.len() as u64 > limit {
+        tasks.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        tasks.last().and_then(|task| {
+            task.closed_at.map(|closed_at| Cursor {
+                closed_at,
+                id: task.id.0,
+            })
+        })
+    } else {
+        None
+    };
+    Ok(Closed { tasks, next })
+}
+
+pub async fn get(within: &Within, id: TaskId) -> laravel::Result<Option<Detail>> {
+    let row: Option<TaskRow> = within
+        .tasks()
+        .filter(col("tasks.id").eq(id.0))
+        .select(TASK_COLUMNS)
+        .first()
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let task = row.task()?;
+    let (links, entries) = tokio::try_join!(
+        db::table("task_links")
+            .use_write_connection()
+            .filter(col("user_id").eq(within.user_id) & col("task_id").eq(id.0))
+            .select(["kind", "url", "title"])
+            .order_by(col("id").asc())
+            .get::<LinkRow>(),
+        db::table("task_entries")
+            .use_write_connection()
+            .filter(col("user_id").eq(within.user_id) & col("task_id").eq(id.0))
+            .select([
+                "id",
+                "kind",
+                "body",
+                "from_status",
+                "to_status",
+                "author_agent_id",
+                "author_connection_id",
+                "created_at",
+            ])
+            .order_by(col("id").asc())
+            .get::<EntryRow>()
+    )?;
+    let links = links
+        .into_iter()
+        .filter_map(|row| {
+            LinkKind::of(&row.kind).map(|kind| StoredLink {
+                kind,
+                url: row.url,
+                title: row.title,
+            })
+        })
+        .collect();
+    let entries = entries
+        .into_iter()
+        .filter_map(|row| {
+            EntryKind::of(&row.kind).map(|kind| Entry {
+                id: row.id,
+                kind,
+                body: row.body,
+                from: row.from_status.as_deref().and_then(Status::of),
+                to: row.to_status.as_deref().and_then(Status::of),
+                author: Author::of(row.author_connection_id, row.author_agent_id),
+                created_at: row.created_at,
+            })
+        })
+        .collect();
+    Ok(Some(Detail { task, links, entries }))
+}
+
+pub async fn create(place: &Place, draft: &Draft, cycle: Cycle) -> laravel::Result<Written<Receipt>> {
+    let written = db::transaction_with_attempts(3, async |_| {
+        reserve_sqlite_writer().await?;
+        let owner = match resolve_owner(place.user_id, &draft.owner).await? {
+            Ok(owner) => owner,
+            Err(valid_names) => return Ok(Written::UnknownOwner(valid_names)),
+        };
+        let now = laravel::now().timestamp();
+        let search_key = search_text::search_key(draft.title.as_str(), draft.outcome.as_str());
+        let id = db::table("tasks")
+            .insert_get_id(
+                values! {
+                    user_id: place.user_id,
+                    space_id: place.space.id,
+                    title: draft.title.as_str(),
+                    outcome: draft.outcome.as_str(),
+                    search_key: search_key.as_str(),
+                    owner_agent_id: owner.agent_id(),
+                    status: Status::ToDo.as_str(),
+                    cycle_starts_on: cycle.starts_on,
+                    due_on: draft.due_on,
+                    version: 1_i64,
+                    created_by_connection_id: place.author.connection_id(),
+                    created_at: now,
+                    updated_at: now,
+                },
+                "id",
+            )
+            .await?;
+        place.append(id, NewEntry::plain(EntryKind::Created, None), now).await?;
+        place.add_links(id, &draft.links, now).await?;
+        Ok(Written::Done(Receipt {
+            id: TaskId(id),
+            space: place.space.clone(),
+            status: Status::ToDo,
+            version: 1,
+        }))
+    })
+    .await?;
+    if matches!(written, Written::Done(_)) {
+        events::publish(TasksUpdated { user_id: place.user_id }).await;
+    }
+    Ok(written)
+}
+
+pub async fn update(
+    place: &Place,
+    id: TaskId,
+    expected_version: i64,
+    patch: &Patch,
+    current: Cycle,
+) -> laravel::Result<Written<Receipt>> {
+    let written = db::transaction_with_attempts(3, async |_| {
+        reserve_sqlite_writer().await?;
+        let locked: Option<Locked> = place
+            .task(id)
+            .lock_for_update()
+            .select([
+                "title",
+                "outcome",
+                "owner_agent_id",
+                "status",
+                "cycle_starts_on",
+                "due_on",
+                "version",
+            ])
+            .first()
+            .await?;
+        let Some(locked) = locked else {
+            return Ok(Written::NotFound);
+        };
+        if locked.version != expected_version {
+            return Ok(Written::VersionConflict);
+        }
+        let status = Status::of(&locked.status)
+            .ok_or_else(|| laravel::Error::msg(format!("A task has an unknown status: {}", locked.status)))?;
+        if status.is_closed() {
+            return Ok(Written::Closed);
+        }
+        let leftover = locked.cycle_starts_on < current.starts_on;
+        if leftover && !patch.handles_leftover() {
+            return Ok(Written::Leftover);
+        }
+        if !leftover && patch.move_reason.is_some() {
+            return Ok(Written::NotLeftover);
+        }
+        let owner = match &patch.owner {
+            None => Owner::of(locked.owner_agent_id),
+            Some(claim) => match resolve_owner(place.user_id, claim).await? {
+                Ok(owner) => owner,
+                Err(valid_names) => return Ok(Written::UnknownOwner(valid_names)),
+            },
+        };
+
+        let now = laravel::now().timestamp();
+        let title = patch.title.as_ref().map_or(locked.title.as_str(), Line::as_str);
+        let outcome = patch.outcome.as_ref().map_or(locked.outcome.as_str(), Line::as_str);
+        let due_on = patch.due_on.unwrap_or(locked.due_on);
+        let next_status = patch.status.unwrap_or(status);
+        let cycle_starts_on = if patch.move_reason.is_some() {
+            current.starts_on
+        } else {
+            locked.cycle_starts_on
+        };
+
+        let mut edited = Vec::new();
+        if title != locked.title {
+            edited.push("title");
+        }
+        if outcome != locked.outcome {
+            edited.push("outcome");
+        }
+        if owner.agent_id() != locked.owner_agent_id {
+            edited.push("owner");
+        }
+        if due_on != locked.due_on {
+            edited.push("due date");
+        }
+        let added = place.add_links(id.0, &patch.add_links, now).await?;
+        let moved = cycle_starts_on != locked.cycle_starts_on;
+        let restatused = next_status != status;
+        if edited.is_empty() && added.is_empty() && !moved && !restatused {
+            return Ok(Written::Done(Receipt {
+                id,
+                space: place.space.clone(),
+                status,
+                version: locked.version,
+            }));
+        }
+
+        let updated = place
+            .task(id)
+            .filter(col("version").eq(expected_version))
+            .update(values! {
+                title: title,
+                outcome: outcome,
+                search_key: search_text::search_key(title, outcome),
+                owner_agent_id: owner.agent_id(),
+                status: next_status.as_str(),
+                cycle_starts_on: cycle_starts_on,
+                due_on: due_on,
+                closed_at: next_status.is_closed().then_some(now),
+                version: col("version") + 1,
+                updated_at: now,
+            })
+            .await?;
+        if updated != 1 {
+            return Ok(Written::VersionConflict);
+        }
+        if moved {
+            let reason = patch.move_reason.as_ref().map(Paragraphs::as_str);
+            place
+                .append(id.0, NewEntry::plain(EntryKind::Moved, reason), now)
+                .await?;
+        }
+        if !edited.is_empty() {
+            let fields = edited.join(", ");
+            place
+                .append(id.0, NewEntry::plain(EntryKind::Edited, Some(&fields)), now)
+                .await?;
+        }
+        if !added.is_empty() {
+            let titles = added.join("\n");
+            place
+                .append(id.0, NewEntry::plain(EntryKind::Linked, Some(&titles)), now)
+                .await?;
+        }
+        if restatused {
+            let entry = NewEntry {
+                kind: EntryKind::Status,
+                body: None,
+                from: Some(status),
+                to: Some(next_status),
+            };
+            place.append(id.0, entry, now).await?;
+        }
+        Ok(Written::Done(Receipt {
+            id,
+            space: place.space.clone(),
+            status: next_status,
+            version: locked.version + 1,
+        }))
+    })
+    .await?;
+    if matches!(written, Written::Done(_)) {
+        events::publish(TasksUpdated { user_id: place.user_id }).await;
+    }
+    Ok(written)
+}
+
+pub async fn comment(place: &Place, id: TaskId, body: &Paragraphs) -> laravel::Result<Written<Receipt>> {
+    let written = db::transaction_with_attempts(3, async |_| {
+        reserve_sqlite_writer().await?;
+        let locked: Option<Locked> = place
+            .task(id)
+            .lock_for_update()
+            .select([
+                "title",
+                "outcome",
+                "owner_agent_id",
+                "status",
+                "cycle_starts_on",
+                "due_on",
+                "version",
+            ])
+            .first()
+            .await?;
+        let Some(locked) = locked else {
+            return Ok(Written::NotFound);
+        };
+        let status = Status::of(&locked.status)
+            .ok_or_else(|| laravel::Error::msg(format!("A task has an unknown status: {}", locked.status)))?;
+        let now = laravel::now().timestamp();
+        place
+            .append(id.0, NewEntry::plain(EntryKind::Comment, Some(body.as_str())), now)
+            .await?;
+        Ok(Written::Done(Receipt {
+            id,
+            space: place.space.clone(),
+            status,
+            version: locked.version,
+        }))
+    })
+    .await?;
+    if matches!(written, Written::Done(_)) {
+        events::publish(TasksUpdated { user_id: place.user_id }).await;
+    }
+    Ok(written)
+}
+
+pub async fn owner_names(
+    user_id: i64,
+    tasks: &[&Task],
+    entries: &[Entry],
+) -> laravel::Result<HashMap<i64, agents::Named>> {
+    let mut ids: Vec<i64> = tasks
+        .iter()
+        .filter_map(|task| task.owner.agent_id())
+        .chain(entries.iter().filter_map(|entry| entry.author.agent_id()))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    agents::named_by_id(user_id, ids).await
+}
+
+pub async fn connections_named(user_id: i64, authors: &[Author]) -> laravel::Result<HashMap<i64, NamedConnection>> {
+    let mut ids: Vec<i64> = authors.iter().filter_map(|author| author.connection_id()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let now = laravel::now().timestamp();
+    let rows = Connection::query()
+        .use_write_connection()
+        .filter(Connection::user_id.eq(user_id) & Connection::id.is_in(ids))
+        .get()
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|connection| {
+            let liveness = connection.liveness(now);
+            (
+                connection.id,
+                NamedConnection {
+                    name: connection.name,
+                    liveness,
+                },
+            )
+        })
+        .collect())
+}
+
+async fn resolve_owner(user_id: i64, claim: &OwnerClaim) -> laravel::Result<Result<Owner, Vec<String>>> {
+    match claim {
+        OwnerClaim::User => Ok(Ok(Owner::User)),
+        OwnerClaim::Agent(name) => match agents::resolve_locked(user_id, name.as_str()).await? {
+            Some(AgentRef { id, .. }) => Ok(Ok(Owner::Agent(id))),
+            None => Ok(Err(agents::live_names(user_id).await?)),
+        },
+    }
+}
