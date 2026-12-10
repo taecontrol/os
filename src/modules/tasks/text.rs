@@ -9,6 +9,7 @@ pub const TITLE_MAX_CHARS: usize = 200;
 pub const OUTCOME_MAX_CHARS: usize = 300;
 pub const COMMENT_MAX_CHARS: usize = 4_000;
 pub const REASON_MAX_CHARS: usize = 500;
+pub const QUESTION_MAX_CHARS: usize = 1_000;
 pub const URL_MAX_CHARS: usize = 2_048;
 pub const LINK_TITLE_MAX_CHARS: usize = 200;
 pub const LINKS_MAX: usize = 10;
@@ -108,6 +109,10 @@ impl Paragraphs {
 
     pub fn reason(raw: &str) -> Result<Self, Problem> {
         Self::parse(raw, "reason", REASON_MAX_CHARS)
+    }
+
+    pub fn question(raw: &str) -> Result<Self, Problem> {
+        Self::parse(raw, "question", QUESTION_MAX_CHARS)
     }
 
     pub fn as_str(&self) -> &str {

@@ -53,6 +53,7 @@ interface Props {
 
 interface TasksSummary {
     open: number;
+    waiting: number;
     paused: boolean;
 }
 
@@ -175,7 +176,13 @@ function HomeScreen({
                             >
                                 <span className="flex-1 text-[16px] leading-[21px] font-medium">This cycle</span>
                                 <span className={`text-[15px] tabular-nums ${muted}`}>
-                                    {tasks.paused ? 'Paused' : tasks.open > 0 ? `${tasks.open} open` : 'None yet'}
+                                    {tasks.paused
+                                        ? 'Paused'
+                                        : tasks.waiting > 0
+                                          ? `${tasks.waiting} waiting · ${tasks.open} open`
+                                          : tasks.open > 0
+                                            ? `${tasks.open} open`
+                                            : 'None yet'}
                                 </span>
                                 <ChevronRightIcon />
                             </Button>

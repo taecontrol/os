@@ -21,7 +21,7 @@ use crate::modules::{self, Switch};
 use crate::names::NAME_MAX_CHARS;
 use crate::spaces::SpaceId;
 
-const ACTION_BUDGET: Duration = Duration::from_secs(30);
+pub const ACTION_BUDGET: Duration = Duration::from_secs(30);
 pub const PURPOSE_MAX_CHARS: usize = 200;
 pub const SESSION_MAX_CHARS: usize = 128;
 

@@ -6,6 +6,23 @@ export type TaskStatus = 'to_do' | 'in_progress' | 'waiting_on_you' | 'done' | '
 export type Placement = 'last' | 'this' | 'next' | 'closed';
 export type TaskOwner = { kind: 'you' } | { kind: 'agent'; id: number; name: string; deleted: boolean };
 
+export type Byline =
+    | { kind: 'you' }
+    | { kind: 'agent'; agent: string | null; agentDeleted: boolean; connection: string | null };
+
+export interface Asked {
+    id: number;
+    body: string;
+    by: Byline;
+    askedAt: string;
+}
+
+export function authorName(by: Byline) {
+    if (by.kind === 'you') return 'You';
+    if (by.agent !== null) return by.agentDeleted ? `${by.agent} (deleted)` : by.agent;
+    return by.connection ?? 'A removed connection';
+}
+
 export interface TaskSpace {
     id: number;
     name: string;
@@ -23,6 +40,8 @@ export interface ListedTask {
     closedAt: string | null;
     closedOn: string | null;
     closedIn: { startsOn: string; endsOn: string } | null;
+    version: number;
+    question: Asked | null;
 }
 
 export interface CycleView {

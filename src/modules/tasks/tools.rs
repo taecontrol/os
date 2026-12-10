@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
@@ -14,6 +15,7 @@ use super::store::{
     Receipt, SpaceRef, StoredLink, Task, TaskId, Within, Written,
 };
 use super::text::{self, Line, Link, LinkKind, Paragraphs, Problem, Status};
+use super::waiting::{self, Notified};
 use crate::agents::Named;
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished};
 use crate::mcp::{self, ToolCall};
@@ -206,9 +208,10 @@ fn task_schema() -> Value {
 fn receipt_schema() -> Value {
     json!({
         "type": "object",
-        "required": ["id", "space", "status", "version"],
+        "required": ["id", "title", "space", "status", "version"],
         "properties": {
             "id": { "type": "integer" },
+            "title": { "type": "string" },
             "space": space_schema(),
             "status": { "type": "string" },
             "version": { "type": "integer" }
@@ -370,10 +373,11 @@ fn written<O>(written: Written<O>) -> Finished<Result<O, Refused>> {
     match written {
         Written::Done(value) => Finished::Succeeded(Ok(value)),
         Written::NotFound => Finished::Failed(Failure::NotFound),
-        Written::VersionConflict => Finished::Failed(Failure::VersionConflict),
+        Written::VersionConflict | Written::QuestionChanged => Finished::Failed(Failure::VersionConflict),
         Written::Closed => Finished::Succeeded(Err(Refused::Closed)),
         Written::Leftover => Finished::Succeeded(Err(Refused::Leftover)),
         Written::NotLeftover => Finished::Succeeded(Err(Refused::NotLeftover)),
+        Written::NotWaiting => Finished::Succeeded(Err(Refused::NotWaiting)),
         Written::UnknownOwner(names) => Finished::Succeeded(Err(Refused::UnknownOwner(names))),
     }
 }
@@ -383,6 +387,7 @@ pub enum Refused {
     Closed,
     Leftover,
     NotLeftover,
+    NotWaiting,
     UnknownOwner(Vec<String>),
 }
 
@@ -403,6 +408,10 @@ fn refused_reply(refused: &Refused, nothing_done: &str) -> CallToolResult {
         Refused::NotLeftover => (
             "task_not_from_last_cycle",
             format!("move_reason only applies to a task from last cycle, and this one isn't. {nothing_done}"),
+        ),
+        Refused::NotWaiting => (
+            "task_not_waiting",
+            format!("That task isn't waiting on the user. {nothing_done}"),
         ),
         Refused::UnknownOwner(names) if names.is_empty() => (
             "unknown_owner",
@@ -1068,7 +1077,7 @@ impl ToolCall for CreateTask {
     }
 }
 
-const UPDATE_USAGE: &str = "update_task takes a space, a task id, expected_version, and at least one of status (to_do, in_progress, done, dropped), title, outcome, owner_agent (a name or null), due_on (YYYY-MM-DD or null), add_links, or move_reason, plus optional purpose and session.";
+const UPDATE_USAGE: &str = "update_task takes a space, a task id, expected_version, and at least one of status (to_do, in_progress, waiting_on_you with a question, done, dropped), title, outcome, owner_agent (a name or null), due_on (YYYY-MM-DD or null), add_links, or move_reason, plus optional purpose and session.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1090,6 +1099,8 @@ struct UpdateArguments {
     #[serde(default, deserialize_with = "present")]
     move_reason: Option<String>,
     #[serde(default, deserialize_with = "present")]
+    question: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     purpose: Option<String>,
     #[serde(default, deserialize_with = "present")]
     session: Option<String>,
@@ -1109,14 +1120,20 @@ fn parse_update(parsed: UpdateArguments) -> Result<Change, Rejected> {
     let status = match parsed.status.as_deref() {
         None => None,
         Some(raw) => match Status::of(raw) {
-            Some(status @ (Status::ToDo | Status::InProgress | Status::Done | Status::Dropped)) => Some(status),
-            _ => {
+            Some(status) => Some(status),
+            None => {
                 return Err(Rejected::Message(
-                    "status must be to_do, in_progress, done, or dropped.",
+                    "status must be to_do, in_progress, waiting_on_you, done, or dropped.",
                 ));
             }
         },
     };
+    let question = parsed.question.as_deref().map(Paragraphs::question).transpose()?;
+    if (status == Some(Status::WaitingOnYou)) != question.is_some() {
+        return Err(Rejected::Message(
+            "Set status waiting_on_you together with a question for the user, and send a question only with that status.",
+        ));
+    }
     let patch = Patch {
         status,
         title: parsed.title.as_deref().map(Line::title).transpose()?,
@@ -1128,6 +1145,7 @@ fn parse_update(parsed: UpdateArguments) -> Result<Change, Rejected> {
         due_on: parsed.due_on.map(|due_on| due(due_on.as_deref())).transpose()?,
         add_links: links(parsed.add_links)?,
         move_reason: parsed.move_reason.as_deref().map(Paragraphs::reason).transpose()?,
+        question,
     };
     if patch.is_empty() {
         return Err(Rejected::Malformed(UPDATE_USAGE));
@@ -1143,8 +1161,15 @@ pub struct UpdateTask {
     change: Result<Change, Rejected>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct Updated {
+    task: Receipt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notified: Option<Notified>,
+}
+
 impl Attempt for UpdateTask {
-    type Output = Result<Receipt, Refused>;
+    type Output = Result<Updated, Refused>;
 
     fn declined(output: &Self::Output) -> Option<Failure> {
         output.as_ref().err().map(|_| Failure::InvalidInput)
@@ -1162,11 +1187,26 @@ impl Attempt for UpdateTask {
         let (Ok(change), Some(place)) = (self.change, Place::admitted(&admission)) else {
             return Finished::Failed(Failure::Internal);
         };
+        let started = Instant::now();
         let current = Calendar::configured().current(laravel::now().timestamp());
-        match store::update(&place, change.id, change.expected_version, &change.patch, current).await {
-            Ok(saved) => written(saved),
-            Err(error) => failed(&error, UpdateTask::NAME),
-        }
+        let saved = match store::update(&place, change.id, change.expected_version, &change.patch, current).await {
+            Ok(saved) => saved,
+            Err(error) => return failed(&error, UpdateTask::NAME),
+        };
+        let receipt = match written(saved) {
+            Finished::Succeeded(Ok(receipt)) => receipt,
+            Finished::Succeeded(Err(refused)) => return Finished::Succeeded(Err(refused)),
+            Finished::Failed(failure) => return Finished::Failed(failure),
+        };
+        let notified = if receipt.asked {
+            Some(waiting::alert(&admission, &receipt, started).await)
+        } else {
+            None
+        };
+        Finished::Succeeded(Ok(Updated {
+            task: receipt,
+            notified,
+        }))
     }
 }
 
@@ -1186,7 +1226,8 @@ impl ToolCall for UpdateTask {
                 json!({
                     "id": { "type": "integer", "minimum": 1, "description": "The task's id." },
                     "expected_version": { "type": "integer", "minimum": 1, "description": "The version you last read. OS refuses the change if the task changed since." },
-                    "status": { "type": "string", "enum": ["to_do", "in_progress", "done", "dropped"] },
+                    "status": { "type": "string", "enum": ["to_do", "in_progress", "waiting_on_you", "done", "dropped"], "description": "waiting_on_you asks the user something you can't go on without; send it with question. OS pushes a notification to the user's phone." },
+                    "question": { "type": "string", "minLength": 1, "maxLength": text::QUESTION_MAX_CHARS, "description": "Only with status waiting_on_you: what you need from the user, answerable on its own." },
                     "title": { "type": "string", "minLength": 1, "maxLength": text::TITLE_MAX_CHARS },
                     "outcome": { "type": "string", "minLength": 1, "maxLength": text::OUTCOME_MAX_CHARS },
                     "owner_agent": { "type": ["string", "null"], "description": "An agent's name, or null to make the user the owner." },
@@ -1195,8 +1236,11 @@ impl ToolCall for UpdateTask {
                     "move_reason": { "type": "string", "minLength": 1, "maxLength": text::REASON_MAX_CHARS, "description": "Only for a task from last cycle: why it moves into this cycle." }
                 }),
             ),
-            output_schema(json!({ "task": receipt_schema() })),
-            writing(false),
+            output_schema(json!({
+                "task": receipt_schema(),
+                "notified": { "type": "string", "enum": ["sent", "no_phones", "not_configured", "unconfirmed", "unreachable"] }
+            })),
+            writing(false).open_world(true),
         )
     }
 
@@ -1222,15 +1266,23 @@ impl ToolCall for UpdateTask {
 
     fn finished(finished: Finished<Self::Output>) -> CallToolResult {
         match finished {
-            Finished::Succeeded(Ok(receipt)) => mcp::reply_ok(
-                format!(
+            Finished::Succeeded(Ok(updated)) => {
+                let mut text = format!(
                     "Updated the task (id {}, {}, now version {}).",
-                    receipt.id.get(),
-                    receipt.status.label(),
-                    receipt.version
-                ),
-                json!({ "outcome": "updated", "task": receipt }),
-            ),
+                    updated.task.id.get(),
+                    updated.task.status.label(),
+                    updated.task.version
+                );
+                if let Some(notified) = updated.notified {
+                    text.push(' ');
+                    text.push_str(notified.sentence());
+                }
+                let mut structured = json!({ "outcome": "updated", "task": updated.task });
+                if let (Some(notified), Value::Object(fields)) = (updated.notified, &mut structured) {
+                    fields.insert("notified".to_owned(), json!(notified));
+                }
+                mcp::reply_ok(text, structured)
+            }
             Finished::Succeeded(Err(refused)) => refused_reply(&refused, Self::NOTHING_DONE),
             Finished::Failed(failure) => failure_reply("not_updated", failure, Self::NOTHING_DONE),
         }

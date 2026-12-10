@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useNow } from '../../components/clock';
 import { RefreshFailed, useFreshScreen } from '../../components/freshness';
 import { bylineTime } from '../../components/notes';
+import { AnswerForm, CloseTask, CommentForm, MoveOrDrop, Receipt } from '../../components/task-actions';
 import {
     Label,
     Mono,
@@ -26,6 +27,8 @@ import {
     tasksMain,
     warmText,
     weekday,
+    authorName,
+    type Byline,
     type ListedTask,
     type TaskStatus,
 } from '../../components/tasks';
@@ -33,9 +36,6 @@ import { BackButton, Notice, card, muted } from '../../components/ui';
 
 type LinkKind = 'pull_request' | 'issue' | 'ticket' | 'thread' | 'other';
 type EntryKind = 'created' | 'comment' | 'status' | 'moved' | 'edited' | 'linked';
-type Byline =
-    | { kind: 'you' }
-    | { kind: 'agent'; agent: string | null; agentDeleted: boolean; connection: string | null };
 
 interface TaskLinkRecord {
     kind: LinkKind;
@@ -86,12 +86,6 @@ const statusSentences: Record<TaskStatus, string> = {
     dropped: 'Dropped it.',
 };
 
-function authorName(by: Byline) {
-    if (by.kind === 'you') return 'You';
-    if (by.agent !== null) return by.agentDeleted ? `${by.agent} (deleted)` : by.agent;
-    return by.connection ?? 'A removed connection';
-}
-
 function via(by: Byline) {
     if (by.kind === 'you' || by.agent === null || by.connection === null) return null;
     return by.connection;
@@ -111,7 +105,13 @@ function entryText(entry: Entry): { status: string | null; body: string | null }
         case 'comment':
             return { status: null, body: entry.body };
         case 'status':
-            return { status: entry.toStatus ? statusSentences[entry.toStatus] : 'Changed the status.', body: null };
+            if (entry.by.kind === 'you' && entry.fromStatus === 'waiting_on_you' && entry.toStatus === 'in_progress') {
+                return { status: 'Answered. Back to In progress.', body: null };
+            }
+            return {
+                status: entry.toStatus ? statusSentences[entry.toStatus] : 'Changed the status.',
+                body: entry.body,
+            };
         case 'moved':
             return { status: 'Moved it into this cycle.', body: entry.body };
         case 'edited':
@@ -133,6 +133,10 @@ function backTo(task: ShownTask): [string, string] {
 
 function TaskScreen({ task, today, paused, checkedAt }: Props) {
     const [showAll, setShowAll] = useState(false);
+    const [receipt, setReceipt] = useState<string | null>(null);
+    const leftover = task.placement === 'last';
+    const open = task.placement !== 'closed';
+    const asker = task.question ? authorName(task.question.by) : ownerName(task.owner);
     const now = useNow(checkedAt);
     const { refreshFailed } = useFreshScreen();
     const [backLabel, backHref] = backTo(task);
@@ -185,8 +189,40 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                             <Notice>Tasks are paused on this OS. Your agents can’t reach them.</Notice>
                         </div>
                     ) : null}
+                    {receipt ? (
+                        <div className="mb-[22px]">
+                            <Receipt>{receipt}</Receipt>
+                        </div>
+                    ) : null}
                     <div className="grid md:grid-cols-[minmax(0,1.38fr)_minmax(0,0.94fr)] md:items-start md:gap-12">
                         <div>
+                            {waiting && task.question && !leftover ? (
+                                <Section title={`${asker} asks`} warm>
+                                    <div className="p-4">
+                                        <p className="mb-3 text-[16px] leading-[1.45] whitespace-pre-line [overflow-wrap:anywhere]">
+                                            {task.question.body}
+                                        </p>
+                                        <AnswerForm
+                                            key={task.id}
+                                            task={task}
+                                            question={task.question}
+                                            asker={asker}
+                                            onAnswered={setReceipt}
+                                        />
+                                    </div>
+                                </Section>
+                            ) : null}
+                            {leftover ? (
+                                <Section title="From last cycle" warm>
+                                    <div className="p-4">
+                                        <p className={`mb-3 text-[14px] leading-[1.45] ${muted}`}>
+                                            Last cycle ended before this task closed. Move it into this cycle or drop
+                                            it.
+                                        </p>
+                                        <MoveOrDrop task={task} onDone={setReceipt} />
+                                    </div>
+                                </Section>
+                            ) : null}
                             <Section title="Done when">
                                 <p className="px-4 py-3.5 text-[16px] leading-[1.45] [overflow-wrap:anywhere]">
                                     {task.outcome}
@@ -261,8 +297,15 @@ function TaskScreen({ task, today, paused, checkedAt }: Props) {
                                             );
                                         })}
                                     </ol>
+                                    <CommentForm task={task} onDone={setReceipt} />
                                 </div>
                             </section>
+                            {open && !leftover ? (
+                                <section aria-label="Close this task" className="mb-[22px] md:mb-[26px]">
+                                    <Label>Close this task</Label>
+                                    <CloseTask task={task} onDone={setReceipt} />
+                                </section>
+                            ) : null}
                         </aside>
                     </div>
                 </div>

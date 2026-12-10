@@ -1,7 +1,7 @@
 import { Head, router } from '@inertiajs/react';
 import { Button } from '@ui-sdk/react/button';
 import { Input, InputGroup } from '@ui-sdk/react/input';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
     shortDay,
     DateBox,
@@ -30,13 +30,17 @@ import {
     statusName,
     tasksColumn,
     tasksMain,
+    authorName,
     type CycleView,
     type IconName,
     type ListedTask,
     type TasksView,
 } from '../../components/tasks';
 import { sessionRefused } from '../../components/csrf';
+import { useNow, type Now } from '../../components/clock';
 import { RefreshFailed, useFreshScreen } from '../../components/freshness';
+import { bylineTime } from '../../components/notes';
+import { AnswerForm, MoveOrDrop, Receipt } from '../../components/task-actions';
 import { ChevronRightIcon, Notice, ScreenLink, card, focusRing, muted, quietButton } from '../../components/ui';
 
 interface Props {
@@ -105,7 +109,13 @@ function joinNames(names: string[]) {
     return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
-function CycleScreen({ tasks, cycle, closedThisCycle, historyCount }: Props) {
+function askerOf(task: ListedTask) {
+    return task.question ? authorName(task.question.by) : ownerName(task.owner);
+}
+
+function CycleScreen({ tasks, cycle, closedThisCycle, historyCount, checkedAt }: Props) {
+    const [receipt, setReceipt] = useState<string | null>(null);
+    const now = useNow(checkedAt);
     const groups = useMemo(() => {
         const waiting = tasks.filter((task) => task.status === 'waiting_on_you' && task.placement !== 'last');
         const leftover = tasks.filter((task) => task.placement === 'last');
@@ -155,7 +165,7 @@ function CycleScreen({ tasks, cycle, closedThisCycle, historyCount }: Props) {
     }
 
     const { waiting, leftover, dated, mine, doing, todo } = groups;
-    const askers = [...new Set(waiting.map((task) => ownerName(task.owner)))];
+    const askers = [...new Set(waiting.map(askerOf))];
     const [title, subtitle] =
         waiting.length > 0
             ? [
@@ -173,7 +183,7 @@ function CycleScreen({ tasks, cycle, closedThisCycle, historyCount }: Props) {
                 ];
 
     const turnRows = [
-        ...waiting.map((task) => <TurnRow key={task.id} task={task} kind="ask" today={cycle.today} />),
+        ...waiting.map((task) => <AskRow key={task.id} task={task} now={now} onDone={setReceipt} />),
         ...mine.map((task) => <TurnRow key={task.id} task={task} kind="mine" today={cycle.today} />),
     ];
     const due =
@@ -207,21 +217,25 @@ function CycleScreen({ tasks, cycle, closedThisCycle, historyCount }: Props) {
             <TasksTabs active="this" />
             <div className="grid pt-[21px] md:grid-cols-[minmax(0,1.38fr)_minmax(0,0.94fr)] md:items-start md:gap-12 md:pt-[26px]">
                 <div>
+                    {receipt ? (
+                        <div className="mb-[22px]">
+                            <Receipt>{receipt}</Receipt>
+                        </div>
+                    ) : null}
+                    {waiting.length > 0 ? (
+                        <Section title="Your turn" aside={`${waiting.length} waiting`} warm>
+                            {turnRows}
+                        </Section>
+                    ) : null}
                     {leftover.length > 0 ? (
                         <Section title="From last cycle" aside={`${leftover.length} open`} warm>
                             {leftover.map((task) => (
-                                <TurnRow key={task.id} task={task} kind="left" today={cycle.today} />
+                                <LeftRow key={task.id} task={task} today={cycle.today} onDone={setReceipt} />
                             ))}
                         </Section>
                     ) : null}
-                    {turnRows.length > 0 ? (
-                        <Section
-                            title="Your turn"
-                            aside={waiting.length > 0 ? `${waiting.length} waiting` : undefined}
-                            warm={waiting.length > 0}
-                        >
-                            {turnRows}
-                        </Section>
+                    {waiting.length > 0 ? null : turnRows.length > 0 ? (
+                        <Section title="Your turn">{turnRows}</Section>
                     ) : leftover.length === 0 ? (
                         <Section title="Your turn">
                             <div className={`${rowBase} cursor-default`}>
@@ -274,34 +288,115 @@ function CycleScreen({ tasks, cycle, closedThisCycle, historyCount }: Props) {
     );
 }
 
-function TurnRow({ task, kind, today }: { task: ListedTask; kind: 'ask' | 'left' | 'mine'; today: string }) {
-    const warm = kind !== 'mine';
-    const owner = ownerName(task.owner);
-    const type =
-        kind === 'ask'
-            ? `${owner} asks`
-            : kind === 'left'
-              ? task.owner.kind === 'you'
-                  ? task.dueOn
-                      ? `Yours · ${dueWord(task.dueOn, today)}`
-                      : 'Yours'
-                  : owner
-              : task.dueOn
-                ? `Yours · ${dueWord(task.dueOn, today)}`
-                : 'Yours';
-    const icon: IconName = kind === 'ask' ? 'ask' : kind === 'left' ? 'left' : 'mine';
+function TurnRow({ task, today }: { task: ListedTask; kind: 'mine'; today: string }) {
     return (
         <div className={itemDivider}>
             <TaskLink task={task} className={`${rowBase} ${rowHover}`}>
-                <Tile icon={icon} tone={warm ? 'warm' : 'soft'} />
+                <Tile icon="mine" tone="soft" />
                 <RowText
-                    type={type}
-                    warm={warm}
+                    type={task.dueOn ? `Yours · ${dueWord(task.dueOn, today)}` : 'Yours'}
                     title={task.title}
                     meta={`${task.space.name} · ${statusName[task.status]}`}
                 />
             </TaskLink>
         </div>
+    );
+}
+
+function Unfolding({
+    icon,
+    type,
+    title,
+    meta,
+    children,
+}: {
+    icon: IconName;
+    type: string;
+    title: string;
+    meta: string;
+    children: () => ReactNode;
+}) {
+    const [open, setOpen] = useState(false);
+    const panel = useId();
+    return (
+        <div className={itemDivider}>
+            <Button
+                onClick={() => setOpen((value) => !value)}
+                aria-expanded={open}
+                aria-controls={panel}
+                className={`${rowBase} ${rowHover} ${open ? 'bg-neutral-50 dark:bg-neutral-800/50' : ''}`}
+            >
+                <Tile icon={icon} tone="warm" />
+                <RowText type={type} warm title={title} meta={meta} />
+                <span className={muted}>
+                    <TaskIcon name={open ? 'up' : 'down'} className="size-[15px]" />
+                </span>
+            </Button>
+            <div id={panel} hidden={!open} className="px-3 pt-3 pb-1 md:px-[15px]">
+                {children()}
+            </div>
+        </div>
+    );
+}
+
+function OpenTask({ task }: { task: ListedTask }) {
+    return (
+        <Button
+            render={<ScreenLink href={`/tasks/${task.id}`} screen="Tasks/Show" change="enter" />}
+            className={`mt-3 flex min-h-11 w-full items-center justify-between border-t text-[13px] font-semibold ${hairline} ${focusRing}`}
+        >
+            Open task
+            <TaskIcon name="out" className="size-[15px] rotate-45" />
+        </Button>
+    );
+}
+
+function AskRow({ task, now, onDone }: { task: ListedTask; now: Now; onDone: (receipt: string) => void }) {
+    const asker = askerOf(task);
+    const asked = task.question;
+    return (
+        <Unfolding
+            icon="ask"
+            type={`${asker} asks`}
+            title={task.title}
+            meta={asked ? `${task.space.name} · ${bylineTime(asked.askedAt, now)}` : task.space.name}
+        >
+            {() => (
+                <>
+                    {asked ? (
+                        <>
+                            <p className="mb-3 text-[16px] leading-[1.45] whitespace-pre-line [overflow-wrap:anywhere]">
+                                {asked.body}
+                            </p>
+                            <AnswerForm task={task} question={asked} asker={asker} onAnswered={onDone} />
+                        </>
+                    ) : null}
+                    <OpenTask task={task} />
+                </>
+            )}
+        </Unfolding>
+    );
+}
+
+function LeftRow({ task, today, onDone }: { task: ListedTask; today: string; onDone: (receipt: string) => void }) {
+    const type =
+        task.owner.kind === 'you'
+            ? task.dueOn
+                ? `Yours · ${dueWord(task.dueOn, today)}`
+                : 'Yours'
+            : ownerName(task.owner);
+    return (
+        <Unfolding icon="left" type={type} title={task.title} meta={`${task.space.name} · ${statusName[task.status]}`}>
+            {() => (
+                <>
+                    <p className={`mb-3 text-[13px] leading-[1.45] [overflow-wrap:anywhere] ${muted}`}>
+                        Done when: {task.outcome}
+                    </p>
+                    <MoveOrDrop task={task} onDone={onDone} />
+                    <OpenTask task={task} />
+                </>
+            )}
+        </Unfolding>
     );
 }
 
@@ -365,6 +460,7 @@ function DateRow({ task }: { task: ListedTask }) {
 
 function NextView({ tasks, cycle }: Props) {
     const planned = tasks.filter((task) => task.placement === 'next');
+    const asking = planned.filter((task) => task.status === 'waiting_on_you').length;
     const nextStart = shiftDays(cycle.endsOn, 1);
     const nextEnd = shiftDays(cycle.endsOn, cycle.days + 1);
     return (
@@ -373,9 +469,11 @@ function NextView({ tasks, cycle }: Props) {
                 eyebrow={cycleRange(nextStart, nextEnd)}
                 title="Next cycle"
                 subtitle={
-                    planned.length > 0
-                        ? `${plural(planned.length, 'task')} planned. Nothing to do yet.`
-                        : 'Nothing is planned yet.'
+                    planned.length === 0
+                        ? 'Nothing is planned yet.'
+                        : asking === 0
+                          ? `${plural(planned.length, 'task')} planned. Nothing to do yet.`
+                          : `${plural(planned.length, 'task')} planned. ${countWord(asking)} ${asking === 1 ? 'waits' : 'wait'} on you in This cycle.`
                 }
             />
             <TasksTabs active="next" />

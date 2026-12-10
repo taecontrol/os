@@ -68,15 +68,17 @@
 
 **Hybrid search**: how `search_notes` ranks notes when the query has words: notes that match any word and notes close in meaning, fused into one best-first order. When meaning isn't available, it ranks by words alone and tells the agent so. The user's Notes screen matches words only and lists newest first.
 
-**Task**: a piece of work one user's agents keep inside one Space, with a one-line title, a one-line outcome, an owner (one of the user's agents, or the user), a status (to do, in progress, done, or dropped), an optional due date, links to the external items it refers to, and a timeline. Agents granted `tasks.read` list, read, and search tasks in their admitted Spaces; agents granted `tasks.write` create and change them, naming the version they last read. The user reads every task in OS, even while the `tasks` module is off.
+**Task**: a piece of work one user's agents keep inside one Space, with a one-line title, a one-line outcome, an owner (one of the user's agents, or the user), a status (to do, in progress, waiting on you, done, or dropped), an optional due date, links to the external items it refers to, and a timeline. Agents granted `tasks.read` list, read, and search tasks in their admitted Spaces; agents granted `tasks.write` create and change them, naming the version they last read. The user reads every task in OS, even while the `tasks` module is off. While the module is on, the user also answers, comments on, closes, and moves tasks in OS, but doesn't create them or edit their fields.
 
 **Outcome**: the line that says when a task is done, shown as "Done when" in OS.
 
 **Cycle**: the stretch of days every task belongs to, `TASKS_CYCLE_DAYS` long (7 by default) in the installation's `TASKS_CYCLE_TIMEZONE`. Agents plan into this cycle or the next one; there is no backlog.
 
-**From last cycle**: an open task whose cycle has ended. It doesn't roll over: an agent moves it to this or the next cycle with a reason, or drops it.
+**Waiting on you**: the status of a task whose agent asked the user a question. The agent sends the question with the status; OS adds it to the Inbox and pushes it to the user's phones. The user's answer lands in the timeline and puts the task back in progress.
 
-**Timeline**: a task's history of creation, comments, status changes, moves, edits, and new links, each with the agent and connection that made it. Comments land on closed tasks too.
+**From last cycle**: an open task whose cycle has ended. It doesn't roll over: an agent or the user moves it into this cycle with a reason, an agent may move it to the next one, or either drops it. A waiting task from last cycle is answered only after it moves.
+
+**Timeline**: a task's history of creation, comments, status changes, moves, edits, and new links, each with the agent and connection that made it, or the user. Comments land on closed tasks too.
 
 **History**: the OS screen that lists closed tasks by cycle, newest first, and searches them by title, outcome, owner, and Space.
 

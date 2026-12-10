@@ -247,6 +247,13 @@ export class Installation {
         return Number(result.lastInsertRowid);
     }
 
+    seedAgent(email: string, name: string) {
+        const now = new Date().toISOString();
+        this.db()
+            .prepare('INSERT INTO agents (user_id, name, name_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+            .run(this.userId(email), name, name.toLowerCase(), now, now);
+    }
+
     seedSpaceGrant(email: string, options: { connectionId: number; spaceId: number; capability: string }) {
         const now = new Date().toISOString();
         this.db()
