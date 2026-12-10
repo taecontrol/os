@@ -9,7 +9,9 @@ use serde::Serialize;
 
 use super::KEY;
 use super::cycles::{Calendar, Cycle, Placement};
-use super::store::{self, Author, Cursor, NamedConnection, Owner, SpaceRef, StoredLink, Task, TaskId, Within};
+use super::store::{
+    self, Author, Cursor, Entry, EntryKind, NamedConnection, Owner, SpaceRef, StoredLink, Task, TaskId, Within,
+};
 use super::text::Status;
 use crate::agents::Named;
 use crate::events::Changes;
@@ -76,6 +78,26 @@ struct Listed {
     closed_at: Option<Timestamp>,
     closed_on: Option<Date>,
     closed_in: Option<ClosedIn>,
+    version: i64,
+    question: Option<Asked>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Asked {
+    body: String,
+    by: Byline,
+    asked_at: Timestamp,
+}
+
+impl Asked {
+    fn of(entry: &Entry, agents: &HashMap<i64, Named>, connections: &HashMap<i64, NamedConnection>) -> Self {
+        Self {
+            body: entry.body.clone().unwrap_or_default(),
+            by: byline(entry.author, agents, connections),
+            asked_at: entry.created_at,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -86,9 +108,11 @@ struct ClosedIn {
 }
 
 impl Listed {
-    fn of(task: Task, calendar: &Calendar, current: Cycle, names: &HashMap<i64, Named>) -> Self {
+    fn of(task: Task, calendar: &Calendar, current: Cycle, names: &HashMap<i64, Named>, asked: Option<Asked>) -> Self {
         let closed_on = task.closed_at.map(|at| calendar.today(at));
         Self {
+            question: asked.filter(|_| task.status == Status::WaitingOnYou),
+            version: task.version,
             closed_on,
             closed_in: closed_on.map(|day| {
                 let cycle = calendar.containing(day);
@@ -160,6 +184,7 @@ struct Shown {
 #[serde(rename_all = "camelCase")]
 pub struct HomeSummary {
     open: u64,
+    waiting: u64,
     paused: bool,
 }
 
@@ -211,7 +236,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
         let tasks: Vec<Listed> = closed
             .tasks
             .into_iter()
-            .map(|task| Listed::of(task, &calendar, current, &names))
+            .map(|task| Listed::of(task, &calendar, current, &names, None))
             .collect();
         let page = page.with(
             "nextCursor",
@@ -232,10 +257,27 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
     }
 
     let open = store::open(&owner).await?;
-    let names = store::owner_names(user.id, &open.iter().collect::<Vec<_>>(), &[]).await?;
+    let waiting: Vec<TaskId> = open
+        .iter()
+        .filter(|task| task.status == Status::WaitingOnYou)
+        .map(|task| task.id)
+        .collect();
+    let mut questions = store::questions(&owner, &waiting).await?;
+    let asked: Vec<Entry> = questions.values().cloned().collect();
+    let authors: Vec<Author> = asked.iter().map(|entry| entry.author).collect();
+    let listed: Vec<&Task> = open.iter().collect();
+    let (names, connections) = tokio::try_join!(
+        store::owner_names(user.id, &listed, &asked),
+        store::connections_named(user.id, &authors)
+    )?;
     let tasks: Vec<Listed> = open
         .into_iter()
-        .map(|task| Listed::of(task, &calendar, current, &names))
+        .map(|task| {
+            let question = questions
+                .remove(&task.id)
+                .map(|entry| Asked::of(&entry, &names, &connections));
+            Listed::of(task, &calendar, current, &names, question)
+        })
         .collect();
     Ok(page.with("nextCursor", Option::<Cursor>::None).with(
         "tasks",
@@ -263,6 +305,12 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
         store::owner_names(user.id, &owned, &detail.entries),
         store::connections_named(user.id, &authors)
     )?;
+    let question = detail
+        .entries
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == EntryKind::Status && entry.to == Some(Status::WaitingOnYou))
+        .map(|entry| Asked::of(entry, &agents, &connections));
     let timeline = detail
         .entries
         .into_iter()
@@ -279,7 +327,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
     let shown = Shown {
         cycle_starts_on: detail.task.cycle_starts_on,
         created_at: detail.task.created_at,
-        task: Listed::of(detail.task, &calendar, current, &agents),
+        task: Listed::of(detail.task, &calendar, current, &agents, question),
         links: detail.links,
         timeline,
     };
@@ -302,12 +350,15 @@ pub async fn home(user: &User, on: &[ModuleKey]) -> laravel::Result<Option<HomeS
     let Some(switch) = modules::switch_among(KEY, on).await? else {
         return Ok(None);
     };
+    let owner = Within::owner(user);
+    let current = Calendar::configured().current(laravel::now().timestamp());
+    let (open, waiting) = tokio::try_join!(
+        store::open_through(&owner, current.ends_on),
+        store::waiting_from(&owner, current.starts_on)
+    )?;
     Ok(Some(HomeSummary {
-        open: store::open_through(
-            &Within::owner(user),
-            Calendar::configured().current(laravel::now().timestamp()).ends_on,
-        )
-        .await?,
+        open,
+        waiting,
         paused: switch == Switch::Off,
     }))
 }

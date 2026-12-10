@@ -1,8 +1,10 @@
+pub mod actions;
 pub mod cycles;
 pub mod pages;
 pub mod store;
 pub mod text;
 pub mod tools;
+pub mod waiting;
 
 use crate::capabilities::{Capability, CapabilityKey, Naming};
 use crate::config::tasks::Tasks;
@@ -34,5 +36,6 @@ pub fn module() -> Module {
         .mount(|mount| {
             mount.migrations(migrations());
             mount.user_read_routes(pages::routes);
+            mount.user_write_routes(actions::routes);
         })
 }
