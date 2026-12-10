@@ -1041,9 +1041,6 @@ pub async fn answer(
         let Some(locked) = locked else {
             return Ok(Written::NotFound);
         };
-        if locked.version != expected_version {
-            return Ok(Written::VersionConflict);
-        }
         if Status::of(&locked.status) != Some(Status::WaitingOnYou) {
             return Ok(Written::NotWaiting);
         }
