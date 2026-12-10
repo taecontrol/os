@@ -14,7 +14,6 @@ pub struct Calendar {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Cycle {
     pub starts_on: Date,
     pub ends_on: Date,

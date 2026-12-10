@@ -157,7 +157,7 @@ async fn an_agent_creates_a_task_with_an_owner_and_an_outcome_and_reads_it_back(
 
     let board = succeed(&app, &issued, "list_tasks", json!({})).await;
     assert_eq!(board["this_cycle"][0]["id"], id);
-    assert_eq!(board["cycle"]["startsOn"], "2026-12-07");
+    assert_eq!(board["cycle"]["starts_on"], "2026-12-07");
     Ok(())
 }
 
@@ -331,7 +331,7 @@ async fn open_tasks_from_last_cycle_stay_until_moved_with_a_reason_or_dropped(ap
     app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>()?);
     let board = succeed(&app, &issued, "list_tasks", json!({})).await;
     assert_eq!(board["from_last_cycle"].as_array().map(Vec::len), Some(2));
-    assert_eq!(board["cycle"]["startsOn"], "2026-12-14");
+    assert_eq!(board["cycle"]["starts_on"], "2026-12-14");
 
     let skipped = refused(
         &app,
@@ -382,6 +382,25 @@ async fn the_owner_reads_tasks_in_os_even_while_the_module_is_off(app: Applicati
     named(&owner, "Maxwell").await?;
     let issued = reaching(&owner, &[(content, both())]).await?;
     let (id, _) = create(&app, &issued, content, "Write the checklist", json!("Maxwell")).await;
+    succeed(
+        &app,
+        &issued,
+        "create_task",
+        json!({
+            "space": content.get(),
+            "title": "Plan the launch",
+            "outcome": "The launch date is agreed.",
+            "owner_agent": null,
+            "cycle": "next"
+        }),
+    )
+    .await;
+
+    let home = app.get("/").acting_as(&owner).await;
+    assert_eq!(
+        home.assert_ok().assert_inertia().prop("tasks").cloned(),
+        Some(json!({ "open": 1, "paused": false }))
+    );
 
     let index = app.get("/tasks").acting_as(&owner).await;
     let page = index.assert_ok().assert_inertia();

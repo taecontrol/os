@@ -511,7 +511,7 @@ impl ToolCall for ListTasks {
             "List the user's open tasks, grouped into this cycle, next cycle, and tasks from last cycle that still need to be moved into this cycle or dropped. Each task has an owner (the user or one of the user's agents), a one-sentence outcome, a status, and a version to pass as expected_version to update_task. Closed tasks are in search_task_history.",
             input_schema(&[], json!({})),
             output_schema(json!({
-                "cycle": { "type": "object", "properties": { "startsOn": { "type": "string" }, "endsOn": { "type": "string" } } },
+                "cycle": { "type": "object", "required": ["starts_on", "ends_on"], "properties": { "starts_on": { "type": "string" }, "ends_on": { "type": "string" } } },
                 "from_last_cycle": { "type": "array", "items": task_schema() },
                 "this_cycle": { "type": "array", "items": task_schema() },
                 "next_cycle": { "type": "array", "items": task_schema() }
@@ -920,7 +920,7 @@ fn due(raw: Option<&str>) -> Result<Option<Date>, Rejected> {
     raw.map(text::due_on).transpose().map_err(Rejected::from)
 }
 
-const CREATE_USAGE: &str = "create_task takes a space, a title (1 to 200 characters on one line), an outcome (one sentence of up to 300 characters), owner_agent (an agent's name, or null for the user), and optional cycle (this or next), due_on (YYYY-MM-DD), links (up to 10), purpose, and session.";
+const CREATE_USAGE: &str = "create_task takes a space, a title (1 to 200 characters on one line), an outcome (one sentence of up to 300 characters), owner_agent (an agent's name, or null for the user), and optional cycle (this or next), due_on (YYYY-MM-DD), links (up to 10, each with a kind, an http or https url, and a title), purpose, and session.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -267,7 +267,11 @@ pub async fn home(user: &User, on: &[ModuleKey]) -> laravel::Result<Option<HomeS
         return Ok(None);
     };
     Ok(Some(HomeSummary {
-        open: store::open_count(&Within::owner(user)).await?,
+        open: store::open_through(
+            &Within::owner(user),
+            Calendar::configured().current(laravel::now().timestamp()).ends_on,
+        )
+        .await?,
         paused: switch == Switch::Off,
     }))
 }

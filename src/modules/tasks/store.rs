@@ -506,8 +506,13 @@ pub async fn open(within: &Within) -> laravel::Result<Vec<Task>> {
         .collect()
 }
 
-pub async fn open_count(within: &Within) -> laravel::Result<u64> {
-    within.tasks().filter(col("tasks.closed_at").is_null()).count().await
+pub async fn open_through(within: &Within, last_day: Date) -> laravel::Result<u64> {
+    within
+        .tasks()
+        .filter(col("tasks.closed_at").is_null())
+        .filter(col("tasks.cycle_starts_on").le(last_day))
+        .count()
+        .await
 }
 
 pub async fn closed_since_count(within: &Within, since: Timestamp) -> laravel::Result<u64> {
