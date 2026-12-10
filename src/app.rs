@@ -5,7 +5,6 @@ use laravel::{Application, inertia};
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::{CompressionLayer, CompressionLevel};
 
-use crate::agents;
 use crate::http::handlers::passwords;
 use crate::http::middleware::{HandleInertiaRequests, cache_build_assets, guard_mcp_origin};
 use crate::inbox;
@@ -30,7 +29,6 @@ pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {
         .with_providers(|providers| {
             providers.add(storage_claims::Provider);
             providers.add(inbox::Provider);
-            providers.add(agents::Provider);
             providers.add(Modules::new(modules));
         })
         .with_migrations(migrations())

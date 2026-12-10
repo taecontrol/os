@@ -19,13 +19,6 @@ use serde_json::Value;
 use support::probe::{self, ProbeNote};
 use support::{latest_entry, structured};
 
-fn capped() -> Application {
-    app::testing::configure()
-        .with_env("ALLOWED_CLIENTS", "claude-ai,codex")
-        .with_env("AGENTS_MAX_PER_USER", "2")
-        .create()
-}
-
 async fn agent(owner: &User, name: &str) -> laravel::Result<Agent> {
     let name = Name::parse(name).expect("the test names a valid agent");
     match agents::create(owner.id, &name, None).await? {
@@ -329,8 +322,8 @@ async fn list_agents_answers_quietly_only_while_the_connection_reaches_a_capabil
     Ok(())
 }
 
-#[laravel::test(app = capped)]
-async fn create_agent_needs_its_own_grant_and_refuses_duplicates_and_overflow(app: Application) -> laravel::Result<()> {
+#[laravel::test(app = support::with_agents)]
+async fn create_agent_needs_its_own_grant_and_refuses_duplicates(app: Application) -> laravel::Result<()> {
     let owner = support::user("creator@example.com").await?;
     let issued = support::connection(&owner, Client::ClaudeAi, 30).await?;
 
@@ -384,26 +377,6 @@ async fn create_agent_needs_its_own_grant_and_refuses_duplicates_and_overflow(ap
         text(&blank)
     );
 
-    call(&app, &issued, "create_agent", json!({ "name": "Atlas" })).await;
-    let duplicate_when_full = call(&app, &issued, "create_agent", json!({ "name": "atlas" })).await;
-    assert_eq!(structured(&duplicate_when_full)["reason"], "already_exists");
-    let overflow = call(&app, &issued, "create_agent", json!({ "name": "Third" })).await;
-    assert_eq!(structured(&overflow)["reason"], "limit_reached");
-    assert_eq!(latest_entry(&owner).await?.reason, Some(Reason::LimitReached));
-    app.assert_database_count("agents", 2).await;
-
-    let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
-    let full = app
-        .post("/agents")
-        .with_cookies_from(&signed_in)
-        .json(json!({ "name": "Third" }))
-        .await;
-    full.assert_unprocessable();
-    assert_eq!(
-        errors(&full),
-        vec!["You already have 2 agents, the most OS keeps. Delete one to add another.".to_owned()]
-    );
-
     Ok(())
 }
 
@@ -420,7 +393,6 @@ async fn users_manage_only_their_own_agents_in_os(app: Application) -> laravel::
     let page = empty.assert_inertia();
     page.component("Agents");
     assert_eq!(page.prop("agents"), Some(&json!([])));
-    assert_eq!(page.prop("limit"), Some(&json!(50)));
 
     app.post("/agents")
         .with_cookies_from(&signed_in)
@@ -600,23 +572,6 @@ async fn os_refuses_to_boot_with_a_tool_that_declares_its_own_agent_argument() {
         ),
         "{error}"
     );
-}
-
-#[laravel::test]
-async fn os_refuses_to_boot_with_an_unusable_agent_limit() {
-    for raw in ["0", "1001", "many", "-3"] {
-        let error = app::testing::configure()
-            .with_env("AGENTS_MAX_PER_USER", raw)
-            .create()
-            .boot()
-            .await
-            .expect_err("booting fails");
-        let error = format!("{error:#}");
-        assert!(
-            error.contains("AGENTS_MAX_PER_USER must be a whole number from 1 to 1000"),
-            "{raw}: {error}"
-        );
-    }
 }
 
 #[laravel::test(app = support::with_agents)]

@@ -31,7 +31,6 @@ interface AgentListing {
 interface Props {
     account: number;
     agents: AgentListing[];
-    limit: number;
 }
 
 const namePlaceholder = 'Scout, Ledger…';
@@ -45,13 +44,12 @@ function addedBy(agent: AgentListing) {
     return agent.createdVia === null ? 'Added by you' : `Added via ${agent.createdVia}`;
 }
 
-function AgentsScreen({ agents, limit }: Props) {
+function AgentsScreen({ agents }: Props) {
     const { refreshFailed } = useFreshScreen();
     const [creating, setCreating] = useState(false);
     const [selectedId, setSelectedId] = useState<number | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
     const selected = agents.find((agent) => agent.id === selectedId);
-    const full = agents.length >= limit;
 
     function startCreating() {
         setNotice(null);
@@ -72,7 +70,7 @@ function AgentsScreen({ agents, limit }: Props) {
                 top={
                     <div className="-mr-2 flex flex-wrap items-center justify-between">
                         <BackButton label="OS" href="/" screen="Home" />
-                        {agents.length > 0 && !full ? (
+                        {agents.length > 0 ? (
                             <Button
                                 onClick={startCreating}
                                 className={`flex h-11 items-center gap-1.5 rounded-lg px-2 text-[16px] font-medium text-neutral-900 hover:bg-neutral-200/60 dark:text-neutral-100 dark:hover:bg-neutral-800 ${focusRing}`}
@@ -98,13 +96,6 @@ function AgentsScreen({ agents, limit }: Props) {
                     <div className="mt-4 animate-note-in">
                         <Notice tone="quiet" announce>
                             {notice}
-                        </Notice>
-                    </div>
-                ) : null}
-                {full ? (
-                    <div className="mt-4">
-                        <Notice tone="quiet">
-                            You have {limit} agents, the most OS keeps. Delete one to add another.
                         </Notice>
                     </div>
                 ) : null}

@@ -34,7 +34,6 @@ export type EntryReason =
     | 'not_found'
     | 'version_conflict'
     | 'already_exists'
-    | 'limit_reached'
     | 'internal';
 
 export interface EntryConnection {
@@ -219,8 +218,6 @@ export function shortReason(reason: EntryReason | null, isNotification = true) {
             return 'Version did not match';
         case 'already_exists':
             return 'Already exists';
-        case 'limit_reached':
-            return 'Limit reached';
         case 'internal':
             return 'Something went wrong';
         default:

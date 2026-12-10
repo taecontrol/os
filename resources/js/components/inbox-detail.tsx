@@ -150,11 +150,6 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
                 title: 'Already exists',
                 body: 'You already have one with that name, so OS didn’t create another.',
             };
-        case 'limit_reached':
-            return {
-                title: 'Limit reached',
-                body: 'You already have as many as OS keeps, so nothing was created. Delete one to make room.',
-            };
         case 'internal':
             return {
                 title: 'Something went wrong',

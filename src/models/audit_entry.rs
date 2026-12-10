@@ -30,7 +30,6 @@ pub enum Reason {
     VersionConflict,
     UnknownAgent,
     AlreadyExists,
-    LimitReached,
     Internal,
 }
 

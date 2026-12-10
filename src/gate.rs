@@ -193,7 +193,6 @@ pub enum Failure {
     NotFound,
     VersionConflict,
     AlreadyExists,
-    LimitReached,
     Internal,
 }
 
@@ -208,7 +207,6 @@ impl Failure {
             Self::NotFound => Reason::NotFound,
             Self::VersionConflict => Reason::VersionConflict,
             Self::AlreadyExists => Reason::AlreadyExists,
-            Self::LimitReached => Reason::LimitReached,
             Self::Internal => Reason::Internal,
         }
     }

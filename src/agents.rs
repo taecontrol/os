@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-use laravel::container::Container;
 use laravel::db::{self, Condition, values};
-use laravel::foundation::ServiceProvider;
 use laravel::model::update;
 use laravel::time::Timestamp;
 use rmcp::model::{CallToolResult, JsonObject, Tool, ToolAnnotations};
@@ -10,7 +8,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::capabilities::CapabilityKey;
-use crate::config::agents::{Agents, DEFAULT_MAX_PER_USER};
 use crate::events::{self, AgentsUpdated};
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished};
 use crate::mcp::{self, ToolCall};
@@ -37,7 +34,6 @@ pub enum Saved {
     Saved(Agent),
     Missing,
     Duplicate(String),
-    LimitReached(u32),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -52,16 +48,6 @@ pub struct Listed {
 pub async fn create(owner_id: i64, name: &Name, created_by_connection_id: Option<i64>) -> laravel::Result<Saved> {
     if let Some(existing) = named(owner_id, name).await? {
         return Ok(Saved::Duplicate(existing.name));
-    }
-    let limit = max_per_user();
-    if Agent::query()
-        .filter(live(owner_id))
-        .use_write_connection()
-        .count()
-        .await?
-        >= u64::from(limit)
-    {
-        return Ok(Saved::LimitReached(limit));
     }
 
     let now = laravel::now().timestamp();
@@ -85,13 +71,6 @@ pub async fn create(owner_id: i64, name: &Name, created_by_connection_id: Option
     } else {
         Ok(Saved::Duplicate(agent.name))
     }
-}
-
-pub fn max_per_user() -> u32 {
-    laravel::config()
-        .section::<Agents>()
-        .max_per_user()
-        .unwrap_or(DEFAULT_MAX_PER_USER)
 }
 
 pub async fn rename(owner_id: i64, id: i64, name: &Name) -> laravel::Result<Saved> {
@@ -405,7 +384,6 @@ impl Attempt for CreateAgent {
         match create(admission.user_id, &name, Some(admission.connection_id)).await {
             Ok(Saved::Saved(agent)) => Finished::Succeeded(agent.name),
             Ok(Saved::Duplicate(_)) => Finished::Failed(Failure::AlreadyExists),
-            Ok(Saved::LimitReached(_)) => Finished::Failed(Failure::LimitReached),
             Ok(Saved::Missing) | Err(_) => Finished::Failed(Failure::Internal),
         }
     }
@@ -491,26 +469,10 @@ impl ToolCall for CreateAgent {
                 "OS didn't create this agent: the user already has an agent with that name, ignoring case. Call list_agents and use it. No agent was created.",
                 json!({ "outcome": "not_created", "reason": Failure::AlreadyExists.reason() }),
             ),
-            Finished::Failed(Failure::LimitReached) => mcp::reply_error(
-                "OS didn't create this agent: the user already has as many agents as this OS keeps. The user can delete agents in OS. No agent was created.",
-                json!({ "outcome": "not_created", "reason": Failure::LimitReached.reason() }),
-            ),
             Finished::Failed(failure) => mcp::reply_error(
                 "OS couldn't create this agent right now. Try again later. No agent was created.",
                 json!({ "outcome": "not_created", "reason": failure.reason() }),
             ),
         }
-    }
-}
-
-pub struct Provider;
-
-impl ServiceProvider for Provider {
-    async fn boot(&self, app: &Container) -> laravel::Result<()> {
-        app.config()
-            .section::<Agents>()
-            .max_per_user()
-            .map(|_| ())
-            .map_err(|problem| laravel::Error::msg(format!("OS refuses to start: {problem}.")))
     }
 }

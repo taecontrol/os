@@ -1,4 +1,3 @@
-pub mod agents;
 pub mod ai;
 pub mod clients;
 mod cors;

@@ -17,7 +17,7 @@ Core adds an optional `agent` argument to every tool, as it adds `space` (ADR-00
 
 The signature grants nothing. The connection's grants decide what the call may do, and any bot on a connection can sign as any agent of its user. Separate credentials per bot are the only way to verify a bot, and they would multiply OAuth consents that expire.
 
-`list_agents` is a discovery capability (ADR-0009): any connection with an `allow` or `ask` grant on a capability whose module is on can list the names it needs to sign with, without a second switch. `create_agent` needs an installation grant, so a connection creates agents only after the user allows it. Renaming and deleting happen only in OS under the user's session, so one bot can't erase another's identity. Each user keeps at most a configured number of live agents.
+`list_agents` is a discovery capability (ADR-0009): any connection with an `allow` or `ask` grant on a capability whose module is on can list the names it needs to sign with, without a second switch. `create_agent` needs an installation grant, so a connection creates agents only after the user allows it. Renaming and deleting happen only in OS under the user's session, so one bot can't erase another's identity.
 
 ## Consequences
 
