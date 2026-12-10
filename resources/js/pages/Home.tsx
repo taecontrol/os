@@ -48,6 +48,12 @@ interface Props {
     spaces: SpacesSummary;
     agents: number;
     notes: NotesSummary | null;
+    tasks: TasksSummary | null;
+}
+
+interface TasksSummary {
+    open: number;
+    paused: boolean;
 }
 
 interface NotesSummary {
@@ -109,6 +115,7 @@ function HomeScreen({
     spaces,
     agents,
     notes,
+    tasks,
 }: Props) {
     const [creatingSpace, setCreatingSpace] = useState(false);
     const { refreshFailed } = useFreshConnections();
@@ -158,6 +165,23 @@ function HomeScreen({
                         <ChevronRightIcon />
                     </Button>
                 </div>
+                {tasks !== null ? (
+                    <>
+                        <SectionLabel>Tasks</SectionLabel>
+                        <div className={`overflow-hidden ${card}`}>
+                            <Button
+                                render={<ScreenLink href="/tasks" screen="Tasks/Index" change="enter" />}
+                                className={`${groupRowButton} flex min-h-12 items-center gap-3 px-4 py-2.5 tight:px-3`}
+                            >
+                                <span className="flex-1 text-[16px] leading-[21px] font-medium">This cycle</span>
+                                <span className={`text-[15px] tabular-nums ${muted}`}>
+                                    {tasks.paused ? 'Paused' : tasks.open > 0 ? `${tasks.open} open` : 'None yet'}
+                                </span>
+                                <ChevronRightIcon />
+                            </Button>
+                        </div>
+                    </>
+                ) : null}
                 <SectionLabel>Spaces</SectionLabel>
                 <div className={`overflow-hidden ${card}`}>
                     {spaces.total === 0 ? (

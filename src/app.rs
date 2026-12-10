@@ -21,7 +21,7 @@ pub fn configure() -> ApplicationBuilder {
 }
 
 pub fn shipped() -> Vec<Module> {
-    vec![modules::notes::module()]
+    vec![modules::notes::module(), modules::tasks::module()]
 }
 
 pub fn configure_shipping(modules: Vec<Module>) -> ApplicationBuilder {

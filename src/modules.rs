@@ -19,6 +19,7 @@ use crate::gate::Availability;
 use crate::models::AuditEntry;
 
 pub mod notes;
+pub mod tasks;
 
 pub const KEY_MAX_CHARS: usize = 32;
 const STILL_RUNNING_SECONDS: i64 = 120;

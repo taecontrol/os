@@ -238,6 +238,10 @@ pub trait Attempt: Send + 'static {
     fn record(&self, entry: EntryId, user_id: i64) -> impl Future<Output = laravel::Result<()>> + Send;
 
     fn perform(self, admission: Admission) -> impl Future<Output = Finished<Self::Output>> + Send;
+
+    fn declined(_output: &Self::Output) -> Option<Failure> {
+        None
+    }
 }
 
 pub async fn visible(caller: &AuthenticatedConnection) -> Result<Vec<Tool>, Unavailable> {
@@ -398,7 +402,10 @@ pub async fn run<A: Attempt>(
         };
 
         let (outcome, reason) = match &finished {
-            Finished::Succeeded(_) => (Outcome::Succeeded, None),
+            Finished::Succeeded(output) => match A::declined(output) {
+                Some(failure) => (Outcome::Failed, Some(failure.reason())),
+                None => (Outcome::Succeeded, None),
+            },
             Finished::Failed(failure) => (Outcome::Failed, Some(failure.reason())),
         };
         trail.finish(outcome, reason).await;

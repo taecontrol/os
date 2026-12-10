@@ -232,6 +232,10 @@ impl Terms {
         self.terms.iter().map(|term| like_pattern(&term.folded)).collect()
     }
 
+    pub fn folded(&self) -> Vec<&str> {
+        self.terms.iter().map(|term| term.folded.as_str()).collect()
+    }
+
     pub fn word_patterns(&self) -> Vec<String> {
         self.of_kind(Kind::Word).into_iter().map(like_pattern).collect()
     }
