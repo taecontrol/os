@@ -977,11 +977,11 @@ pub async fn create(place: &Place, draft: &Draft, cycle: Cycle, current: Cycle) 
                 let Some(locked) = locked else {
                     return Ok(Written::ParentNotFound);
                 };
-                if Status::of(&locked.status).is_none_or(Status::is_closed) {
-                    return Ok(Written::ParentClosed);
-                }
                 if locked.parent_id.is_some() {
                     return Ok(Written::ParentIsSubtask);
+                }
+                if Status::of(&locked.status).is_none_or(Status::is_closed) {
+                    return Ok(Written::ParentClosed);
                 }
                 if locked.cycle_starts_on < current.starts_on {
                     return Ok(Written::ParentLeftover);
