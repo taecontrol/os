@@ -1040,7 +1040,10 @@ async fn a_task_splits_into_subtasks_and_closes_only_after_each_one(app: Applica
     )
     .await;
     not_yet.assert_unprocessable();
-    assert_eq!(field_error(&not_yet, "task"), "Not yet. 1 subtask still open.");
+    assert_eq!(
+        field_error(&not_yet, "subtasks"),
+        "Not yet. Close its open subtasks first."
+    );
     succeed(
         &app,
         &issued,

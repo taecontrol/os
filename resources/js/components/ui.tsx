@@ -161,10 +161,10 @@ export function BackButton({ label, href, screen }: { label: string; href: strin
     return (
         <Button
             render={<ScreenLink href={href} screen={screen} change="leave" />}
-            className={`-ml-2 flex h-11 items-center gap-0.5 rounded-lg pr-2 text-[17px] text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white ${focusRing}`}
+            className={`-ml-2 flex h-11 max-w-full min-w-0 items-center gap-0.5 rounded-lg pr-2 text-[17px] text-neutral-600 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white ${focusRing}`}
         >
             <ChevronLeftIcon />
-            {label}
+            <span className="truncate">{label}</span>
         </Button>
     );
 }

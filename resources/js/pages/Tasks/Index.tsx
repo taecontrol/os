@@ -299,7 +299,7 @@ function TurnRow({ task, today }: { task: ListedTask; kind: 'mine'; today: strin
                 <RowText
                     type={task.dueOn ? `Yours · ${dueWord(task.dueOn, today)}` : 'Yours'}
                     title={task.title}
-                    meta={`${task.space.name} · ${statusName[task.status]}`}
+                    meta={withProgress(task, [task.space.name, statusName[task.status]])}
                 />
             </TaskLink>
         </div>
@@ -362,7 +362,7 @@ function AskRow({ task, now, onDone }: { task: ListedTask; now: Now; onDone: (re
             icon="ask"
             type={`${asker} asks`}
             title={task.title}
-            meta={asked ? `${task.space.name} · ${bylineTime(asked.askedAt, now)}` : task.space.name}
+            meta={withProgress(task, asked ? [task.space.name, bylineTime(asked.askedAt, now)] : [task.space.name])}
         >
             {() => (
                 <>
@@ -389,7 +389,12 @@ function LeftRow({ task, today, onDone }: { task: ListedTask; today: string; onD
                 : 'Yours'
             : ownerName(task.owner);
     return (
-        <Unfolding icon="left" type={type} title={task.title} meta={`${task.space.name} · ${statusName[task.status]}`}>
+        <Unfolding
+            icon="left"
+            type={type}
+            title={task.title}
+            meta={withProgress(task, [task.space.name, statusName[task.status]])}
+        >
             {() => (
                 <>
                     <p className={`mb-3 text-[13px] leading-[1.45] [overflow-wrap:anywhere] ${muted}`}>
@@ -405,6 +410,11 @@ function LeftRow({ task, today, onDone }: { task: ListedTask; today: string; onD
 
 function progressWord(task: ListedTask) {
     return task.progress ? `${task.progress.done} of ${task.progress.total} done` : null;
+}
+
+function withProgress(task: ListedTask, parts: string[]) {
+    const progress = progressWord(task);
+    return (progress ? [...parts, progress] : parts).join(' · ');
 }
 
 function taskMeta(task: ListedTask, today: string) {
@@ -463,10 +473,10 @@ function DateRow({ task }: { task: ListedTask }) {
                 <DateBox date={task.dueOn ?? ''} />
                 <RowText
                     title={task.title}
-                    meta={[
+                    meta={withProgress(task, [
                         ownerName(task.owner),
                         task.parent ? `Part of “${task.parent.title}”` : task.space.name,
-                    ].join(' · ')}
+                    ])}
                 />
             </TaskLink>
         </div>

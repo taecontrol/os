@@ -205,3 +205,34 @@ void test('a done whose response was lost shows the task as OS saved it', async 
     const closings = (await timeline(created.id)).filter((entry) => entry.kind === 'status');
     assert.equal(closings.length, 1);
 });
+
+void test('a refused close lists the subtasks that are open now', async () => {
+    const parent = await newTask('Prepare the exhibition catalogue');
+    const child = (
+        await call<Written>('create_task', {
+            space: personal,
+            parent: parent.id,
+            title: 'Check artist credits',
+            outcome: 'Every credit matches the contract.',
+            owner_agent: 'Sagan',
+            agent: 'Sagan',
+        })
+    ).task;
+    await page.goto(`/tasks/${parent.id}`);
+    await page.getByRole('button', { name: 'Mark done' }).click();
+    const refusal = page.getByRole('alert').filter({ hasText: 'Not yet.' });
+    await refusal.getByText('Not yet. 1 subtask still open:').waitFor();
+    assert.equal(await refusal.getByRole('link', { name: 'Check artist credits' }).count(), 1);
+
+    await call<Written>('update_task', {
+        space: personal,
+        id: child.id,
+        expected_version: child.version,
+        status: 'done',
+        agent: 'Sagan',
+    });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await refusal.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Mark done' }).click();
+    await page.getByRole('status').getByText('Marked done.').waitFor();
+});
