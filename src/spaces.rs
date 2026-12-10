@@ -6,19 +6,18 @@ use laravel::model::update;
 use rmcp::model::{CallToolResult, JsonObject, Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use unicode_normalization::UnicodeNormalization;
 
-use crate::agents::ConnectionRow;
 use crate::capabilities::{self, CapabilityKey, Catalog, Owner, Scope};
+use crate::connections::ConnectionRow;
 use crate::events::{self, NotesUpdated, SpacesUpdated};
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, GrantedSpace};
 use crate::grants;
 use crate::mcp::{self, ToolCall};
 use crate::models::{Liveness, Space};
 use crate::modules::{self, ModuleKey};
+pub use crate::names::{Name as SpaceName, NameProblem};
 
 pub const LIST: CapabilityKey = CapabilityKey::new("spaces.list");
-pub const NAME_MAX_CHARS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -37,60 +36,6 @@ impl SpaceId {
 impl fmt::Display for SpaceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpaceName {
-    display: String,
-    key: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NameProblem {
-    Blank,
-    TooLong,
-    ForbiddenCharacters,
-}
-
-impl NameProblem {
-    pub fn explanation(self) -> String {
-        match self {
-            Self::Blank => "Enter a name for this Space.".to_owned(),
-            Self::TooLong => format!("Use {NAME_MAX_CHARS} characters or fewer."),
-            Self::ForbiddenCharacters => "Use letters, numbers, spaces, and punctuation only.".to_owned(),
-        }
-    }
-}
-
-impl SpaceName {
-    pub fn parse(raw: &str) -> Result<Self, NameProblem> {
-        let composed: String = raw.nfc().collect();
-        if composed
-            .chars()
-            .any(|ch| gate::is_bidi_control(ch) || (ch.is_control() && !ch.is_whitespace()))
-        {
-            return Err(NameProblem::ForbiddenCharacters);
-        }
-
-        let display = composed.split_whitespace().collect::<Vec<_>>().join(" ");
-        if display.is_empty() {
-            return Err(NameProblem::Blank);
-        }
-        if display.chars().count() > NAME_MAX_CHARS {
-            return Err(NameProblem::TooLong);
-        }
-
-        let key = display.to_lowercase().nfc().collect();
-        Ok(Self { display, key })
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.display
-    }
-
-    pub fn key(&self) -> &str {
-        &self.key
     }
 }
 

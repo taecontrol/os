@@ -135,11 +135,15 @@ pub async fn space_grants(owner_id: i64, connection_id: Option<i64>) -> laravel:
 }
 
 pub async fn notifications_allowed_by_connection(owner_id: i64) -> laravel::Result<HashMap<i64, bool>> {
+    allowed_by_connection(owner_id, notifications::SEND).await
+}
+
+pub async fn allowed_by_connection(owner_id: i64, capability: CapabilityKey) -> laravel::Result<HashMap<i64, bool>> {
     let rows = Grant::query()
         .use_write_connection()
         .filter(
             Grant::user_id.eq(owner_id)
-                & Grant::capability.eq(notifications::SEND.as_str())
+                & Grant::capability.eq(capability.as_str())
                 & Grant::space_id.is_null()
                 & Grant::mode.eq(GrantMode::Allow),
         )
@@ -338,6 +342,34 @@ pub(crate) async fn in_spaces_locked(
         .collect())
 }
 
+pub(crate) async fn reaching_installation_locked(
+    user_id: i64,
+    connection_id: i64,
+    capabilities: Vec<&'static str>,
+) -> laravel::Result<Vec<&'static str>> {
+    if capabilities.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows = Grant::query()
+        .filter(
+            Grant::user_id.eq(user_id)
+                & Grant::connection_id.eq(connection_id)
+                & Grant::space_id.is_null()
+                & Grant::capability.is_in(capabilities.clone())
+                & Grant::mode.is_in([GrantMode::Allow, GrantMode::Ask]),
+        )
+        .order_by(Grant::id.asc())
+        .shared_lock()
+        .get()
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| capabilities.iter().find(|key| **key == row.capability).copied())
+        .collect())
+}
+
 pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result<Vec<Tool>> {
     let Some(connection) = Connection::query()
         .use_write_connection()
@@ -378,16 +410,21 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
                 }
         })
     };
-    let reaches_a_space = catalog
-        .all()
-        .iter()
-        .any(|capability| capability.scope() == Scope::Space && granted(capability) && is_on(capability));
+    let reaches_through = |scope: Scope| {
+        catalog
+            .all()
+            .iter()
+            .any(|capability| capability.scope() == scope && granted(capability) && is_on(capability))
+    };
 
     Ok(catalog
         .all()
         .iter()
         .filter(|capability| match capability.scope() {
-            Scope::Discovery => reaches_a_space,
+            Scope::Discovery => capability
+                .discovered_through()
+                .iter()
+                .any(|scope| reaches_through(*scope)),
             Scope::Installation | Scope::Space => granted(capability) && is_on(capability),
         })
         .flat_map(|capability| capability.tools().iter().copied())
@@ -395,7 +432,7 @@ pub(crate) async fn visible(user_id: i64, connection_id: i64) -> laravel::Result
 }
 
 async fn owns_connection(owner_id: i64, connection_id: i64) -> laravel::Result<bool> {
-    crate::agents::exists(owner_id, connection_id).await
+    crate::connections::exists(owner_id, connection_id).await
 }
 
 async fn lock_open_target(owner_id: i64, connection_id: i64, scope: GrantScope) -> laravel::Result<Option<Change>> {

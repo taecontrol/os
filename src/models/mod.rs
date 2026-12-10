@@ -1,3 +1,4 @@
+mod agent;
 mod agent_token;
 mod audit_entry;
 mod authorization_code;
@@ -8,6 +9,7 @@ mod push_subscription;
 mod space;
 mod user;
 
+pub use agent::Agent;
 pub use agent_token::AgentToken;
 pub use audit_entry::{AuditEntry, Outcome, Reason};
 pub use authorization_code::AuthorizationCode;

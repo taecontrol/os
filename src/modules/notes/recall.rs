@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use super::KEY;
 use super::store::{self, Cursor, Filter, NoteId, Summary, Within};
 use super::text::{Tags, Terms};
-use crate::agents::fingerprint;
 use crate::ai::{AiError, EmbeddingProfile, Embeddings};
 use crate::config::ai::Ai;
 use crate::config::database::reserve_sqlite_writer;
+use crate::connections::fingerprint;
 use crate::gate::Admission;
 use crate::modules;
 

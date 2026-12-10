@@ -102,13 +102,13 @@ async fn mcp_tools_list_reflects_grants_and_fails_closed_when_grants_unavailable
     .await?;
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["send_notification"]
+        vec!["send_notification", "list_agents"]
     );
 
     db::query!("UPDATE grants SET mode = 'ask'").update().await?;
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["send_notification"]
+        vec!["send_notification", "list_agents"]
     );
 
     db::query!("UPDATE grants SET mode = 'deny'").update().await?;
@@ -479,7 +479,7 @@ async fn inactive_connection_auth_refusals_are_audited_while_unknown_tokens_are_
     let expired = support::connection(&owner, Client::Codex, 7).await?;
     let blocked = support::connection(&owner, Client::ClaudeCode, 30).await?;
 
-    app::agents::revoke(owner.id, revoked.connection_id).await?;
+    app::connections::revoke(owner.id, revoked.connection_id).await?;
     let (status, _) = call_send(&app, &revoked.token, json!({ "message": "ignored" })).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 

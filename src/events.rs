@@ -29,6 +29,13 @@ pub struct SpacesUpdated {
 
 #[derive(Event)]
 #[event(broadcast(private = "users.{user_id}"))]
+pub struct AgentsUpdated {
+    #[event(skip)]
+    pub user_id: i64,
+}
+
+#[derive(Event)]
+#[event(broadcast(private = "users.{user_id}"))]
 pub struct NotesUpdated {
     #[event(skip)]
     pub user_id: i64,
@@ -63,6 +70,10 @@ impl Changes {
 
     pub fn spaces(self) -> laravel::Result<Vec<LiveListener>> {
         inertia::on(&SpacesUpdated { user_id: self.user_id })
+    }
+
+    pub fn agents(self) -> laravel::Result<Vec<LiveListener>> {
+        inertia::on(&AgentsUpdated { user_id: self.user_id })
     }
 
     pub fn notes(self) -> laravel::Result<Vec<LiveListener>> {

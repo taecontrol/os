@@ -8,7 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::agents;
 use app::clients::Client;
+use app::connections;
+use app::grants::{self, GrantScope};
 use app::models::AuthorizationCode;
+use app::models::GrantMode;
+use app::notifications;
 use app::push::transport::{Answer, Outgoing, PushTransport};
 use app::push::{self, Delivery, Message};
 use base64::Engine;
@@ -18,7 +22,7 @@ use laravel::db::{self, AssertSqlSafe, DatabaseManager, values};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use sha2::{Digest, Sha256};
-use support::{CALLBACK, NEW_PASSWORD, VERIFIER, remember_cookie, sign_in};
+use support::{CALLBACK, NEW_PASSWORD, VERIFIER, remember_cookie, sign_in, structured};
 
 struct Accepting;
 
@@ -78,6 +82,7 @@ fn behind_an_unreadable_replica() -> Application {
         .with_env("DB_CONNECTION", connection)
         .with_env("DATABASE_URL", primary)
         .with_env("DB_READ_HOSTS", replica)
+        .with_env("DB_STICKY", "false")
         .create()
 }
 
@@ -148,7 +153,7 @@ async fn credential_and_phone_checks_read_the_primary(app: Application) -> larav
         let code = "synthetic-authorization-code-for-replica-routing";
         create!(AuthorizationCode {
             user_id: owner.id,
-            hash: agents::fingerprint(code),
+            hash: connections::fingerprint(code),
             client: Client::ClaudeAi,
             redirect_uri: CALLBACK,
             code_challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER)),
@@ -189,6 +194,25 @@ async fn credential_and_phone_checks_read_the_primary(app: Application) -> larav
             push::deliver(owner.id, &message, Duration::from_secs(5)).await,
             Ok(Delivery::Sent)
         );
+
+        for capability in [notifications::SEND, agents::CREATE] {
+            grants::set(
+                owner.id,
+                issued.connection_id,
+                capability,
+                GrantScope::Installation,
+                GrantMode::Allow,
+            )
+            .await?;
+        }
+        let (_, created) = support::call_tool(&app, &issued.token, "create_agent", json!({ "name": "Scout" })).await;
+        assert_eq!(structured(&created)["outcome"], "created");
+        let (_, duplicate) = support::call_tool(&app, &issued.token, "create_agent", json!({ "name": "scout" })).await;
+        assert_eq!(structured(&duplicate)["reason"], "already_exists");
+        let (_, listed) = support::call_tool(&app, &issued.token, "list_agents", json!({})).await;
+        assert_eq!(structured(&listed)["agents"], json!(["Scout"]));
+        let (_, typo) = support::call_tool(&app, &issued.token, "list_agents", json!({ "agent": "Scuot" })).await;
+        assert_eq!(structured(&typo)["valid_names"], json!(["Scout"]));
 
         Ok(())
     }

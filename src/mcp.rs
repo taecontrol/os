@@ -17,15 +17,16 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tower_service::Service;
 
-use crate::agents::Agent;
-use crate::capabilities::{self, Reach, Tool as CatalogTool};
-use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Target, Unavailable};
+use crate::capabilities::{self, AGENT_ARGUMENT, Reach, Tool as CatalogTool};
+use crate::connections::AuthenticatedConnection;
+use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Signature, Target, Unavailable};
+use crate::models::Reason;
 use crate::oauth;
 
 type ScopedJob = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(crate) type Invoke = fn(
-    Agent,
+    AuthenticatedConnection,
     CatalogTool,
     Option<JsonObject>,
 ) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>>;
@@ -146,10 +147,10 @@ impl ServerHandler for Tools {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let agent = agent_of(&context)?;
+        let caller = caller_of(&context)?;
         let scope = scope_of(&context)?;
         let visible = scope
-            .run(async move { gate::visible(&agent).await })
+            .run(async move { gate::visible(&caller).await })
             .await?
             .map_err(|_| {
                 ErrorData::internal_error(
@@ -169,7 +170,7 @@ impl ServerHandler for Tools {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let agent = agent_of(&context)?;
+        let caller = caller_of(&context)?;
         let scope = scope_of(&context)?;
         let name = request.name.to_string();
         let arguments = request.arguments;
@@ -184,7 +185,7 @@ impl ServerHandler for Tools {
                 let Some(tool) = catalog.tool(&tool).copied() else {
                     return Ok(Dispatch::Unknown);
                 };
-                Ok(Dispatch::Answered((tool.invoke())(agent, tool, arguments).await))
+                Ok(Dispatch::Answered((tool.invoke())(caller, tool, arguments).await))
             })
             .await?;
 
@@ -200,18 +201,35 @@ impl ServerHandler for Tools {
 }
 
 pub(crate) fn invoke<T: ToolCall>(
-    agent: Agent,
+    caller: AuthenticatedConnection,
     tool: CatalogTool,
     arguments: Option<JsonObject>,
 ) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>> {
     Box::pin(async move {
         let mut arguments = arguments.unwrap_or_default();
         let target = Target::of(tool.reach(), &mut arguments);
+        let signature = Signature::of(&mut arguments);
         let (claims, attempt) = T::parse(arguments);
-        let invalid = (!attempt.is_valid()).then(|| attempt.invalid());
-        let gated = gate::run(&agent, &tool, target, claims, attempt).await?;
+        let invalid = if signature == Signature::Malformed {
+            Some(format!(
+                "OS couldn't accept this request: `agent` must be the name of one of the user's agents, as text. {} Call list_agents to see the names.",
+                T::NOTHING_DONE
+            ))
+        } else {
+            (!attempt.is_valid()).then(|| attempt.invalid())
+        };
+        let gated = gate::run(&caller, &tool, target, signature, claims, attempt).await?;
 
         Ok(match gated {
+            Gated::UnknownAgent { valid_names } => reply_error(
+                unknown_agent_text::<T>(&valid_names),
+                json!({
+                    "outcome": "refused",
+                    "reason": Reason::UnknownAgent,
+                    "field": AGENT_ARGUMENT,
+                    "valid_names": valid_names,
+                }),
+            ),
             Gated::Refused(refusal) => reply_error(
                 refusal_text::<T>(refusal, tool.reach()),
                 json!({
@@ -254,6 +272,19 @@ pub fn reply_error(text: impl Into<String>, structured: Value) -> CallToolResult
     result
 }
 
+fn unknown_agent_text<T: ToolCall>(valid_names: &[String]) -> String {
+    let nothing_done = T::NOTHING_DONE;
+    if valid_names.is_empty() {
+        return format!(
+            "OS refused this request: `agent` names none of the user's agents, and the user has no agents yet. {nothing_done} Create one with create_agent, or leave `agent` out."
+        );
+    }
+    format!(
+        "OS refused this request: `agent` names none of the user's agents. {nothing_done} Use one of these names: {}. If none is you, create one with create_agent.",
+        valid_names.join(", ")
+    )
+}
+
 fn refusal_text<T: ToolCall>(refusal: Refusal, reach: Reach) -> String {
     let nothing_done = T::NOTHING_DONE;
     match (refusal, reach) {
@@ -289,13 +320,13 @@ fn refusal_text<T: ToolCall>(refusal: Refusal, reach: Reach) -> String {
     }
 }
 
-fn agent_of(context: &RequestContext<RoleServer>) -> Result<Agent, ErrorData> {
+fn caller_of(context: &RequestContext<RoleServer>) -> Result<AuthenticatedConnection, ErrorData> {
     context
         .extensions
         .get::<http::request::Parts>()
-        .and_then(|parts| parts.extensions.get::<Agent>())
+        .and_then(|parts| parts.extensions.get::<AuthenticatedConnection>())
         .cloned()
-        .ok_or_else(|| ErrorData::internal_error("This request has no authenticated agent.", None))
+        .ok_or_else(|| ErrorData::internal_error("This request has no authenticated caller.", None))
 }
 
 fn scope_of(context: &RequestContext<RoleServer>) -> Result<AppScope, ErrorData> {

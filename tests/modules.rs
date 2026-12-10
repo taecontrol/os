@@ -4,9 +4,9 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use app::agents::Issued;
 use app::capabilities::Capability;
 use app::clients::Client;
+use app::connections::Issued;
 use app::gate::{self, Admission, Attempt, Availability, Claims, EntryId, Finished, Refusal};
 use app::grants::{self, Change, GrantScope};
 use app::mcp::{self, ToolCall};
@@ -62,7 +62,7 @@ async fn granted(owner: &User, client: Client) -> laravel::Result<Issued> {
 
 async fn write(app: &Application, token: &str, body: &str) -> (StatusCode, Value) {
     let owner = AgentToken::query()
-        .filter(AgentToken::hash.eq(app::agents::fingerprint(token)))
+        .filter(AgentToken::hash.eq(app::connections::fingerprint(token)))
         .value(AgentToken::user_id)
         .await
         .ok()
@@ -307,7 +307,7 @@ async fn an_installed_module_starts_off_until_the_operator_turns_it_on(app: Appl
 
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["send_notification"]
+        vec!["send_notification", "list_agents"]
     );
 
     let (status, refused) = write(&app, &issued.token, "Too early").await;
@@ -339,7 +339,7 @@ async fn a_granted_connection_sees_and_runs_the_tool_once_the_module_is_on(app: 
     assert!(support::tool_names(&app, &ungranted.token).await.is_empty());
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["list_spaces", probe::TOOL, probe::DELETE_TOOL]
+        vec!["list_spaces", "list_agents", probe::TOOL, probe::DELETE_TOOL]
     );
 
     let (status, written) = write(&app, &issued.token, "Hello from the probe").await;
@@ -402,7 +402,7 @@ async fn turning_a_module_off_refuses_agents_and_writes_but_keeps_grants_reads_a
 
     assert_eq!(
         support::tool_names(&app, &issued.token).await,
-        vec!["send_notification"]
+        vec!["send_notification", "list_agents"]
     );
 
     let (status, refused) = write(&app, &issued.token, "Written after off").await;
@@ -506,7 +506,7 @@ async fn turning_a_module_back_on_restores_suspended_grants_but_not_removed_ones
 
     assert_eq!(
         support::tool_names(&app, &kept.token).await,
-        vec!["list_spaces", probe::TOOL, probe::DELETE_TOOL]
+        vec!["list_spaces", "list_agents", probe::TOOL, probe::DELETE_TOOL]
     );
     let (_, written) = write(&app, &kept.token, "Back again").await;
     assert_eq!(structured(&written)["outcome"], "written");
@@ -785,7 +785,7 @@ async fn a_shipped_module_left_out_of_modules_mounts_nothing_and_never_runs(app:
         .await?
         .unwrap_or_default();
     let keys: Vec<&str> = permissions.iter().map(|permission| permission.capability).collect();
-    assert_eq!(keys, vec!["notifications.send"]);
+    assert_eq!(keys, vec!["notifications.send", "agents.create"]);
 
     let shown = app.get(format!("/inbox/{retired}")).with_cookies_from(&signed_in).await;
     let page = shown.assert_inertia();

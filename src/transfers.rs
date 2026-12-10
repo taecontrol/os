@@ -7,9 +7,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use crate::agents::{self, Agent, Refusal};
 use crate::capabilities;
-use crate::gate::{self, Admission, Attempt, Claims, EntryId, Finished, Gated, Refusal as GateRefusal, Target};
+use crate::connections::{self, AuthenticatedConnection, Refusal};
+use crate::gate::{
+    self, Admission, Attempt, Claims, EntryId, Finished, Gated, Refusal as GateRefusal, Signature, Target,
+};
 use crate::modules::ModuleKey;
 use crate::oauth;
 use crate::spaces::SpaceId;
@@ -52,7 +54,7 @@ pub async fn issue(
     payload: &impl Serialize,
 ) -> laravel::Result<IssuedTransfer> {
     let raw_token = random_hex_token()?;
-    let token_hash = agents::fingerprint(&raw_token);
+    let token_hash = connections::fingerprint(&raw_token);
     let now = laravel::now();
     let created_at = now.timestamp();
     let expires_at = now.plus(TICKET_TTL_MINUTES.minutes()).timestamp();
@@ -101,8 +103,8 @@ pub(crate) async fn redeem(mut request: Request, next: Next, module: ModuleKey) 
     };
     request.headers_mut().remove(header::AUTHORIZATION);
     match verify_ticket(&raw_token, module.as_str()).await {
-        Ok((agent, ticket)) => {
-            request.extensions_mut().insert(agent);
+        Ok((caller, ticket)) => {
+            request.extensions_mut().insert(caller);
             request.extensions_mut().insert(ticket);
             next.run(request).await
         }
@@ -136,7 +138,7 @@ pub(crate) async fn audit_rejected_payloads(request: Request, next: Next) -> Res
         );
     };
 
-    let (agent, ticket) = match verify_ticket(&raw_token, &module_segment).await {
+    let (caller, ticket) = match verify_ticket(&raw_token, &module_segment).await {
         Ok(verified) => verified,
         Err(refusal) => return refusal,
     };
@@ -161,9 +163,10 @@ pub(crate) async fn audit_rejected_payloads(request: Request, next: Next) -> Res
     };
 
     let gated = match gate::run(
-        &agent,
+        &caller,
         &tool,
         Target::Space(SpaceId::new(ticket.space_id)),
+        Signature::Absent,
         Claims::default(),
         RejectedPayload,
     )
@@ -181,6 +184,7 @@ pub(crate) async fn audit_rejected_payloads(request: Request, next: Next) -> Res
 
     match gated {
         Gated::Refused(refusal) => refusal_response(refusal),
+        Gated::UnknownAgent { .. } => unknown_agent_response(),
         Gated::InvalidInput | Gated::Finished(_) => (
             StatusCode::PAYLOAD_TOO_LARGE,
             Json(json!({
@@ -212,8 +216,11 @@ impl Attempt for RejectedPayload {
     }
 }
 
-async fn verify_ticket(raw_token: &str, module_key: &str) -> Result<(Agent, RedeemedTicket), Response> {
-    let token_hash = agents::fingerprint(raw_token);
+async fn verify_ticket(
+    raw_token: &str,
+    module_key: &str,
+) -> Result<(AuthenticatedConnection, RedeemedTicket), Response> {
+    let token_hash = connections::fingerprint(raw_token);
     let ticket: Option<RedeemedTicket> = match db::table("transfer_tickets")
         .use_write_connection()
         .filter(col("token_hash").eq(token_hash.as_str()) & col("module_key").eq(module_key))
@@ -257,8 +264,8 @@ async fn verify_ticket(raw_token: &str, module_key: &str) -> Result<(Agent, Rede
         ));
     }
 
-    match agents::resume(ticket.user_id, ticket.connection_id).await {
-        Ok(agent) => Ok((agent, ticket)),
+    match connections::resume(ticket.user_id, ticket.connection_id).await {
+        Ok(caller) => Ok((caller, ticket)),
         Err(Refusal::Missing | Refusal::Invalid) => Err(json_error(
             StatusCode::UNAUTHORIZED,
             "connection_revoked",
@@ -308,6 +315,10 @@ pub fn refusal_response(refusal: GateRefusal) -> Response {
             "OS refused this transfer.",
         ),
     }
+}
+
+pub fn unknown_agent_response() -> Response {
+    json_error(StatusCode::FORBIDDEN, "unknown_agent", "OS refused this transfer.")
 }
 
 pub fn json_error(status: StatusCode, reason: &str, message: &str) -> Response {

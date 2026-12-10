@@ -314,7 +314,7 @@ const fn failure_text(failure: Failure) -> &'static str {
         }
         Failure::Unreachable => "OS couldn't reach any of the user's phones. The notification is in the user's Inbox.",
         Failure::InvalidInput => "OS didn't send this notification because the input was invalid.",
-        Failure::NotFound | Failure::VersionConflict | Failure::Internal => {
+        Failure::NotFound | Failure::VersionConflict | Failure::AlreadyExists | Failure::Internal => {
             "OS ran into an internal problem while sending this notification. The notification is in the user's Inbox."
         }
     }

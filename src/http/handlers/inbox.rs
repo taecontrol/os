@@ -2,7 +2,7 @@ use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
-use crate::agents;
+use crate::connections;
 use crate::events::Changes;
 use crate::inbox::{self, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
 use crate::models::User;
@@ -25,7 +25,7 @@ pub async fn index(
 ) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
     let limit = clamped_limit(filter.limit);
-    let connections = agents::connections(user.id, now).await?;
+    let connections = connections::connections(user.id, now).await?;
     let entries = inbox::page(user.id, filter.before, limit, now, &connections).await?;
     let changes = Changes::of(user.id);
 
@@ -33,7 +33,7 @@ pub async fn index(
         "Inbox",
         props! {
             account => user.id,
-            entries => inertia::live(entries, changes.inbox()?),
+            entries => inertia::live(entries, changes.inbox()?).live(changes.agents()?),
             connections => inertia::live(connections, changes.connections()?),
             selectedEntry => Option::<inbox::EntryDetail>::None,
             deepLink => false,
@@ -49,7 +49,7 @@ pub async fn show(
     Query(filter): Query<InboxFilter>,
 ) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
-    let connections = agents::connections(user.id, now).await?;
+    let connections = connections::connections(user.id, now).await?;
     let Some(selected) = inbox::entry(user.id, id, now, &connections).await? else {
         laravel::abort!(404);
     };
@@ -63,9 +63,10 @@ pub async fn show(
         props! {
             account => user.id,
             entries => inertia::lazy(async move || inbox::page(owner_id, filter.before, limit, now, &listed).await)
-                .live(changes.inbox()?),
+                .live(changes.inbox()?)
+                .live(changes.agents()?),
             connections => inertia::live(connections, changes.connections()?),
-            selectedEntry => Some(selected),
+            selectedEntry => inertia::live(Some(selected), changes.agents()?),
             deepLink => true,
             checkedAt => inertia::live(now, changes.inbox()?).live(changes.connections()?),
         },

@@ -8,9 +8,10 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::agents::{self, ConnectionRow};
+use crate::agents::{self, Named};
 use crate::capabilities::{self, Catalog};
 use crate::config::inbox::Inbox;
+use crate::connections::{self, ConnectionRow};
 use crate::events::{self, InboxUpdated};
 use crate::models::{AuditEntry, Liveness, Outcome, Reason, Space};
 use crate::notifications;
@@ -69,6 +70,21 @@ pub struct EntryClaims {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EntryAgent {
+    pub name: String,
+    pub standing: AgentStanding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStanding {
+    Known,
+    Deleted,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntrySpace {
     pub id: Option<i64>,
     pub name: String,
@@ -89,6 +105,7 @@ pub struct EntrySummary {
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
     pub claims: EntryClaims,
+    pub agent: Option<EntryAgent>,
     pub space: Option<EntrySpace>,
     pub position: i64,
     pub read: bool,
@@ -109,6 +126,7 @@ pub struct EntryDetail {
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
     pub claims: EntryClaims,
+    pub agent: Option<EntryAgent>,
     pub space: Option<EntrySpace>,
     pub position: i64,
     pub read: bool,
@@ -180,7 +198,7 @@ pub async fn recent_for_connection(
             .order_by(AuditEntry::id.desc())
             .limit(CONNECTION_PREVIEW_SIZE as u64)
             .get(),
-        agents::connection(owner_id, connection_id, now)
+        connections::connection(owner_id, connection_id, now)
     )?;
 
     hydrate_summaries(owner_id, rows, now, connection.as_slice()).await
@@ -209,10 +227,11 @@ pub async fn entry(
     };
 
     let catalog = capabilities::catalog().await?;
-    let live = live_spaces(owner_id, std::slice::from_ref(&row)).await?;
+    let rows = std::slice::from_ref(&row);
+    let (live, signers) = tokio::try_join!(live_spaces(owner_id, rows), signers(owner_id, rows))?;
 
     Ok(Some(EntryDetail::from_parts(
-        project_common(row, connection.into(), &catalog, &live, now),
+        project_common(row, connection.into(), &catalog, &Known { live, signers }, now),
         notification,
     )))
 }
@@ -338,11 +357,13 @@ async fn hydrate_summaries(
         .map(|connection| (connection.id(), connection))
         .collect();
     let entry_ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
-    let (mut summaries, live) = tokio::try_join!(
+    let (mut summaries, live, signers) = tokio::try_join!(
         notifications::summaries(owner_id, &entry_ids),
-        live_spaces(owner_id, &rows)
+        live_spaces(owner_id, &rows),
+        signers(owner_id, &rows)
     )?;
     let catalog = capabilities::catalog().await?;
+    let known = Known { live, signers };
 
     Ok(rows
         .into_iter()
@@ -350,7 +371,7 @@ async fn hydrate_summaries(
             let connection = *connections.get(&row.connection_id)?;
             let notification = summaries.remove(&row.id);
             Some(EntrySummary::from_parts(
-                project_common(row, connection.into(), &catalog, &live, now),
+                project_common(row, connection.into(), &catalog, &known, now),
                 notification,
             ))
         })
@@ -370,6 +391,7 @@ struct CommonEntry {
     finished_at: Option<Timestamp>,
     space: Option<EntrySpace>,
     claims: EntryClaims,
+    agent: Option<EntryAgent>,
     position: i64,
     read: bool,
 }
@@ -389,6 +411,7 @@ impl EntrySummary {
             finished_at: common.finished_at,
             space: common.space,
             claims: common.claims,
+            agent: common.agent,
             position: common.position,
             read: common.read,
             notification,
@@ -411,6 +434,7 @@ impl EntryDetail {
             finished_at: common.finished_at,
             space: common.space,
             claims: common.claims,
+            agent: common.agent,
             position: common.position,
             read: common.read,
             notification,
@@ -418,11 +442,16 @@ impl EntryDetail {
     }
 }
 
+struct Known {
+    live: HashMap<i64, String>,
+    signers: HashMap<i64, Named>,
+}
+
 fn project_common(
     row: AuditEntry,
     connection: EntryConnection,
     catalog: &Catalog,
-    live: &HashMap<i64, String>,
+    known: &Known,
     now: Timestamp,
 ) -> CommonEntry {
     CommonEntry {
@@ -436,7 +465,8 @@ fn project_common(
         reason: row.reason,
         started_at: row.started_at,
         finished_at: row.finished_at,
-        space: space_of(live, row.space_id, row.space_name.as_deref()),
+        space: space_of(&known.live, row.space_id, row.space_name.as_deref()),
+        agent: agent_of(&known.signers, row.claimed_agent_id, row.claimed_agent_name),
         claims: EntryClaims {
             purpose: row.claimed_purpose,
             session: row.claimed_session,
@@ -460,6 +490,33 @@ async fn live_spaces(owner_id: i64, rows: &[AuditEntry]) -> laravel::Result<Hash
         .into_iter()
         .map(|space| (space.id, space.name))
         .collect())
+}
+
+async fn signers(owner_id: i64, rows: &[AuditEntry]) -> laravel::Result<HashMap<i64, Named>> {
+    agents::named_by_id(owner_id, rows.iter().filter_map(|row| row.claimed_agent_id).collect()).await
+}
+
+fn agent_of(signers: &HashMap<i64, Named>, id: Option<i64>, snapshot: Option<String>) -> Option<EntryAgent> {
+    let Some(id) = id else {
+        return snapshot.map(|name| EntryAgent {
+            name,
+            standing: AgentStanding::Unknown,
+        });
+    };
+    Some(match signers.get(&id) {
+        Some(named) => EntryAgent {
+            name: named.name.clone(),
+            standing: if named.deleted {
+                AgentStanding::Deleted
+            } else {
+                AgentStanding::Known
+            },
+        },
+        None => EntryAgent {
+            name: snapshot.unwrap_or_default(),
+            standing: AgentStanding::Deleted,
+        },
+    })
 }
 
 fn space_of(live: &HashMap<i64, String>, id: Option<i64>, snapshot: Option<&str>) -> Option<EntrySpace> {

@@ -1,8 +1,8 @@
 mod support;
 
-use app::agents;
 use app::clients::Client;
-use app::events::{ConnectionsUpdated, InboxUpdated, NotesUpdated, SpacesUpdated};
+use app::connections;
+use app::events::{AgentsUpdated, ConnectionsUpdated, InboxUpdated, NotesUpdated, SpacesUpdated};
 use app::grants::{self, GrantScope};
 use app::models::{GrantMode, User};
 use app::modules::{self, Switch, notes};
@@ -189,8 +189,15 @@ async fn writes_announce_themselves_only_to_their_owner_with_empty_payloads(app:
         .assert_redirect();
     only_on_channel_of(&broadcasts.broadcasted::<NotesUpdated>(), &owner);
 
+    app.post("/agents")
+        .with_cookies_from(&session)
+        .form([("name", "Scout")])
+        .await
+        .assert_redirect();
+    only_on_channel_of(&broadcasts.broadcasted::<AgentsUpdated>(), &owner);
+
     let before = broadcasts.broadcasted::<ConnectionsUpdated>().len();
-    assert!(agents::revoke(owner.id, issued.connection_id).await?);
+    assert!(connections::revoke(owner.id, issued.connection_id).await?);
     assert_eq!(broadcasts.broadcasted::<ConnectionsUpdated>().len(), before + 1);
 
     let everything = [
@@ -198,6 +205,7 @@ async fn writes_announce_themselves_only_to_their_owner_with_empty_payloads(app:
         broadcasts.broadcasted::<ConnectionsUpdated>(),
         broadcasts.broadcasted::<SpacesUpdated>(),
         broadcasts.broadcasted::<NotesUpdated>(),
+        broadcasts.broadcasted::<AgentsUpdated>(),
     ]
     .concat();
     only_on_channel_of(&everything, &owner);
@@ -228,7 +236,7 @@ async fn refused_and_unchanged_writes_stay_quiet(app: Application) -> laravel::R
         .with_cookies_from(&session)
         .await
         .assert_not_found();
-    assert!(!agents::revoke(owner.id, 999_999).await?);
+    assert!(!connections::revoke(owner.id, 999_999).await?);
 
     broadcasts.assert_nothing_broadcasted();
 
@@ -245,10 +253,11 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
 
     let home = app.get("/").with_cookies_from(&session).await.assert_inertia();
     home.component("Home");
-    expect_live(&home, &owner, "recentEntries", &[inbox]);
+    expect_live(&home, &owner, "recentEntries", &[inbox, "AgentsUpdated"]);
     expect_live(&home, &owner, "connections", &[connections]);
     expect_live(&home, &owner, "spaces", &[spaces]);
     expect_live(&home, &owner, "notes", &[notes]);
+    expect_live(&home, &owner, "agents", &["AgentsUpdated"]);
     expect_live(&home, &owner, "checkedAt", &[inbox, connections, spaces, notes]);
     let reloaded = home.reload_only(&["recentEntries", "checkedAt"]).await;
     reloaded
@@ -260,12 +269,21 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
 
     let listing = app.get("/inbox").with_cookies_from(&session).await.assert_inertia();
     listing.component("Inbox");
-    expect_live(&listing, &owner, "entries", &[inbox]);
+    expect_live(&listing, &owner, "entries", &[inbox, "AgentsUpdated"]);
     expect_live(&listing, &owner, "connections", &[connections]);
     expect_live(&listing, &owner, "checkedAt", &[inbox, connections]);
     let reloaded = listing.reload_only(&["entries", "checkedAt"]).await;
     reloaded.has("entries").missing("connections");
     assert_eq!(live_props(&reloaded), ["checkedAt", "entries"]);
+
+    support::call_tool(&app, &issued.token, "list_agents", json!({})).await;
+    let refused = support::latest_entry(&owner).await?;
+    let opened = app
+        .get(format!("/inbox/{}", refused.id))
+        .with_cookies_from(&session)
+        .await
+        .assert_inertia();
+    expect_live(&opened, &owner, "selectedEntry", &["AgentsUpdated"]);
 
     let screen = app
         .get("/connections")
@@ -281,7 +299,7 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
         .await
         .assert_inertia();
     expect_live(&detail, &owner, "connections", &[connections]);
-    assert!(agents::revoke(owner.id, issued.connection_id).await?);
+    assert!(connections::revoke(owner.id, issued.connection_id).await?);
     let refreshed = screen.reload_only(&["connections", "checkedAt"]).await;
     refreshed.equals("connections.0.liveness", "revoked");
 
@@ -316,6 +334,11 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
         .has("notes")
         .equals("total", 0)
         .missing("spaces");
+
+    let agents_page = app.get("/agents").with_cookies_from(&session).await.assert_inertia();
+    agents_page.component("Agents");
+    expect_live(&agents_page, &owner, "agents", &["AgentsUpdated"]);
+    assert_eq!(live_props(&agents_page), ["agents"]);
 
     Ok(())
 }

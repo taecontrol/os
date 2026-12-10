@@ -2,8 +2,8 @@ use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
 
-use crate::agents;
 use crate::capabilities::{self, Capability, Owner, Scope};
+use crate::connections;
 use crate::grants::{self, Change, GrantScope};
 use crate::models::{GrantMode, User};
 use crate::modules;
@@ -36,7 +36,7 @@ async fn ensure_capability_on(
     if let Owner::Module(module) = capability.owner()
         && !modules::is_on(module).await
     {
-        if !agents::exists(user_id, connection_id).await? || spaces::find(user_id, space_id).await?.is_none() {
+        if !connections::exists(user_id, connection_id).await? || spaces::find(user_id, space_id).await?.is_none() {
             laravel::abort!(404);
         }
         return Err(laravel::abort_with(
@@ -62,7 +62,7 @@ pub async fn update(
         "ask" => GrantMode::Ask,
         "deny" => GrantMode::Deny,
         _ => {
-            if !agents::exists(user.id, connection_id).await? {
+            if !connections::exists(user.id, connection_id).await? {
                 laravel::abort!(404);
             }
             invalid!(mode => "This permission can only be turned on or off.");

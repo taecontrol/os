@@ -51,6 +51,7 @@ pub struct ProbeNote {
     pub user_id: i64,
     pub space_id: i64,
     pub body: String,
+    pub agent_id: Option<i64>,
     #[default]
     pub version: i64,
     #[default]
@@ -86,6 +87,7 @@ impl Attempt for WriteNote {
             user_id: admission.user_id,
             space_id: space.id.get(),
             body: body,
+            agent_id: admission.agent().map(|agent| agent.id),
         })
         .await
         {
@@ -477,6 +479,7 @@ pub async fn store_note(
         user_id: user.id,
         space_id: space.id,
         body: input.body,
+        agent_id: None,
     })
     .await?;
 

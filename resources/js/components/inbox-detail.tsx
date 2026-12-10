@@ -6,6 +6,7 @@ import { useState, type ReactNode } from 'react';
 import {
     BellIcon,
     StatusIcon,
+    agentLabel,
     detailTime,
     notificationCapability,
     rowHeadline,
@@ -82,6 +83,11 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
                 title: 'Turned off on this OS',
                 body: 'The person who runs this OS turned this off for now, so OS refused the request and nothing happened. Your permissions and data are kept, and it works again once it’s turned back on.',
             };
+        case 'unknown_agent':
+            return {
+                title: 'OS refused this',
+                body: `${entry.connection.name} said this came from an agent named “${entry.agent?.name ?? ''}”, and you have no agent by that name, so nothing happened.`,
+            };
         case 'approval_unavailable':
             return {
                 title: isNotification ? 'OS didn’t send this' : 'OS refused this',
@@ -139,6 +145,11 @@ function explanationFor(entry: InboxEntryDetail): { title: string; body: string 
                 title: 'Version did not match',
                 body: 'The item didn’t match the version this connection expected, so OS stopped without changing it.',
             };
+        case 'already_exists':
+            return {
+                title: 'Already exists',
+                body: 'You already have one with that name, so OS didn’t create another.',
+            };
         case 'internal':
             return {
                 title: 'Something went wrong',
@@ -194,49 +205,81 @@ type SaveState =
     | { kind: 'rejected'; message: string; target: boolean }
     | { kind: 'unconfirmed' };
 
-interface NotificationHolder {
-    id: number;
-    notificationsAllowed: boolean;
-}
+export type PermissionField = 'notificationsAllowed' | 'agentCreationAllowed';
 
-function withNotificationsAllowed(props: Record<string, unknown>, connectionId: number, allowed: boolean) {
+type PermissionHolder = { id: number } & Partial<Record<PermissionField, boolean>>;
+
+function withAllowed(props: Record<string, unknown>, connectionId: number, field: PermissionField, allowed: boolean) {
     const next: Record<string, unknown> = {};
     if (Array.isArray(props.connections)) {
-        next.connections = (props.connections as NotificationHolder[]).map((connection) =>
-            connection.id === connectionId ? { ...connection, notificationsAllowed: allowed } : connection,
+        next.connections = (props.connections as PermissionHolder[]).map((connection) =>
+            connection.id === connectionId ? { ...connection, [field]: allowed } : connection,
         );
     }
-    const selected = props.selectedEntry as { connection?: NotificationHolder } | null | undefined;
-    if (selected?.connection?.id === connectionId) {
-        next.selectedEntry = { ...selected, connection: { ...selected.connection, notificationsAllowed: allowed } };
+    const selected = props.selectedEntry as { connection?: PermissionHolder } | null | undefined;
+    if (selected?.connection?.id === connectionId && field in selected.connection) {
+        next.selectedEntry = { ...selected, connection: { ...selected.connection, [field]: allowed } };
     }
     return next;
 }
 
-function readAllowedFromProps(props: Record<string, unknown>, connectionId: number): boolean | undefined {
-    const connections = props.connections as { id: number; notificationsAllowed: boolean }[] | undefined;
+function readAllowedFromProps(
+    props: Record<string, unknown>,
+    connectionId: number,
+    field: PermissionField,
+): boolean | undefined {
+    const connections = props.connections as PermissionHolder[] | undefined;
     const match = connections?.find((connection) => connection.id === connectionId);
-    if (match) return match.notificationsAllowed;
-    const selected = props.selectedEntry as { connection?: { id: number; notificationsAllowed: boolean } } | undefined;
-    if (selected?.connection?.id === connectionId) return selected.connection.notificationsAllowed;
+    if (match) return match[field];
+    const selected = props.selectedEntry as { connection?: PermissionHolder } | undefined;
+    if (selected?.connection?.id === connectionId) return selected.connection[field];
     return undefined;
 }
 
-export function NotificationPermissionControl({
-    connectionId,
-    connectionName,
-    clientName,
-    liveness,
-    allowed,
-    inlineNote,
-}: {
+interface ControlProps {
     connectionId: number;
     connectionName: string;
     clientName: string;
     liveness: Status;
     allowed: boolean;
     inlineNote?: string;
-}) {
+}
+
+export interface Permission {
+    capability: string;
+    field: PermissionField;
+    title: string;
+    switchLabel: (connectionName: string) => string;
+    icon: (allowed: boolean) => ReactNode;
+    allowedNote: (connectionName: string) => string;
+    offNote: (connectionName: string) => string;
+}
+
+const notificationsPermission: Permission = {
+    capability: 'notifications.send',
+    field: 'notificationsAllowed',
+    title: 'Send you notifications',
+    switchLabel: (name) => `Allow ${name} to send you notifications`,
+    icon: (allowed) => <BellIcon allowed={allowed} />,
+    allowedNote: (name) =>
+        `${name} can send you notifications. It sees the tool the next time it refreshes its tool list.`,
+    offNote: (name) =>
+        `New connections start with this off. If you allow it, ${name} sees the notification tool the next time it refreshes its tool list.`,
+};
+
+export function NotificationPermissionControl(props: ControlProps) {
+    return <PermissionControl permission={notificationsPermission} {...props} />;
+}
+
+export function PermissionControl({
+    permission,
+    connectionId,
+    connectionName,
+    clientName,
+    liveness,
+    allowed,
+    inlineNote,
+}: ControlProps & { permission: Permission }) {
     const [save, setSave] = useState<SaveState>({ kind: 'idle' });
     const ended = liveness === 'revoked' || liveness === 'ended';
     const busy = save.kind === 'saving' || save.kind === 'confirming';
@@ -246,7 +289,11 @@ export function NotificationPermissionControl({
         router.reload({
             onSuccess: (page) => {
                 router.flushAll();
-                const fresh = readAllowedFromProps(page.props as Record<string, unknown>, connectionId);
+                const fresh = readAllowedFromProps(
+                    page.props as Record<string, unknown>,
+                    connectionId,
+                    permission.field,
+                );
                 if (target !== null && fresh !== undefined && fresh !== target) {
                     setSave({
                         kind: 'rejected',
@@ -275,7 +322,7 @@ export function NotificationPermissionControl({
     function submit(nextAllowed: boolean) {
         if (busy || ended) return;
         setSave({ kind: 'saving', target: nextAllowed });
-        const url = `/connections/${connectionId}/grants/notifications.send`;
+        const url = `/connections/${connectionId}/grants/${permission.capability}`;
         const options = {
             async: false,
             preserveScroll: true,
@@ -306,7 +353,7 @@ export function NotificationPermissionControl({
         };
 
         const optimistic = router.optimistic((current: Record<string, unknown>) =>
-            withNotificationsAllowed(current, connectionId, nextAllowed),
+            withAllowed(current, connectionId, permission.field, nextAllowed),
         );
         if (nextAllowed) {
             optimistic.put(url, { mode: 'allow' }, options);
@@ -343,10 +390,10 @@ export function NotificationPermissionControl({
                             : 'bg-neutral-200/80 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
                     }`}
                 >
-                    <BellIcon allowed={showActiveStyle} />
+                    {permission.icon(showActiveStyle)}
                 </span>
                 <div className="min-w-0 flex-1">
-                    <p className="text-[16px] leading-[21px] font-medium">Send you notifications</p>
+                    <p className="text-[16px] leading-[21px] font-medium">{permission.title}</p>
                     <p
                         role="status"
                         aria-live="polite"
@@ -365,7 +412,7 @@ export function NotificationPermissionControl({
                         checked={allowed}
                         aria-disabled={busy || undefined}
                         onCheckedChange={(checked) => submit(checked)}
-                        aria-label={`Allow ${connectionName} to send you notifications`}
+                        aria-label={permission.switchLabel(connectionName)}
                         className={`group grid min-h-11 min-w-12 cursor-pointer place-items-center rounded-md aria-disabled:cursor-wait aria-disabled:opacity-60 ${focusRing}`}
                     >
                         <SwitchTrack />
@@ -406,8 +453,8 @@ export function NotificationPermissionControl({
                           : liveness === 'blocked'
                             ? `${clientName} isn’t allowed right now. Your choice here applies once the person who runs this OS allows ${clientName} again.`
                             : allowed
-                              ? `${connectionName} can send you notifications. It sees the tool the next time it refreshes its tool list.`
-                              : `New connections start with this off. If you allow it, ${connectionName} sees the notification tool the next time it refreshes its tool list.`}
+                              ? permission.allowedNote(connectionName)
+                              : permission.offNote(connectionName)}
                 </p>
             )}
         </div>
@@ -481,7 +528,7 @@ export function EntryDetailContent({
 }) {
     const headline = rowHeadline(entry).text;
     const explanation = explanationFor(entry);
-    const hasClaims = entry.claims.purpose !== null || entry.claims.session !== null;
+    const hasClaims = entry.agent !== null || entry.claims.purpose !== null || entry.claims.session !== null;
     const isEnded = entry.connection.liveness === 'revoked' || entry.connection.liveness === 'ended';
     const isNotification = entry.capability === notificationCapability;
     const showInlineGrant = isNotification && entry.status === 'refused' && entry.reason === 'not_granted' && !isEnded;
@@ -615,6 +662,18 @@ export function EntryDetailContent({
                         </span>
                     </div>
                     <dl className="divide-y divide-dashed divide-neutral-300 rounded-[10px] border border-dashed border-neutral-300 bg-neutral-100/50 dark:divide-neutral-700 dark:border-neutral-700 dark:bg-neutral-950/40">
+                        {entry.agent ? (
+                            <div className="px-4 py-3">
+                                <dt className={`text-[12px] leading-[16px] ${muted}`}>Agent</dt>
+                                <dd
+                                    className={`mt-0.5 text-[15px] leading-[21px] font-medium [overflow-wrap:anywhere] ${
+                                        entry.agent.standing === 'known' ? '' : muted
+                                    }`}
+                                >
+                                    {agentLabel(entry.agent)}
+                                </dd>
+                            </div>
+                        ) : null}
                         {entry.claims.purpose ? (
                             <div className="px-4 py-3">
                                 <dt className={`text-[12px] leading-[16px] ${muted}`}>Purpose</dt>

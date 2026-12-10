@@ -6,14 +6,19 @@ use laravel::model::{create, update};
 use laravel::time::Timestamp;
 use rmcp::model::JsonObject;
 use serde::Serialize;
+use serde_json::Value;
 
-use crate::agents::Agent;
-use crate::capabilities::{self, Capability, CapabilityKey, Naming, Owner, Reach, SPACE_ARGUMENT, Scope, Tool};
+use crate::agents::{self, AgentRef};
+use crate::capabilities::{
+    self, AGENT_ARGUMENT, Capability, CapabilityKey, Naming, Owner, Reach, SPACE_ARGUMENT, Scope, Tool,
+};
+use crate::connections::AuthenticatedConnection;
 use crate::events::{self, InboxUpdated};
 use crate::grants::{self, GrantScope, SpaceGrant};
 use crate::inbox;
 use crate::models::{AuditEntry, Connection, GrantMode, Liveness, Outcome, Reason, Space};
 use crate::modules::{self, Switch};
+use crate::names::NAME_MAX_CHARS;
 use crate::spaces::SpaceId;
 
 const ACTION_BUDGET: Duration = Duration::from_secs(30);
@@ -44,6 +49,23 @@ impl Claims {
 
     pub fn session(&self) -> Option<&str> {
         self.session.as_deref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Signature {
+    Absent,
+    Claimed(String),
+    Malformed,
+}
+
+impl Signature {
+    pub fn of(arguments: &mut JsonObject) -> Self {
+        match arguments.remove(AGENT_ARGUMENT) {
+            None => Self::Absent,
+            Some(Value::String(claimed)) => Self::Claimed(claimed),
+            Some(_) => Self::Malformed,
+        }
     }
 }
 
@@ -98,9 +120,14 @@ pub struct Admission {
     pub connection_id: i64,
     pub connection_name: String,
     target: AdmittedTarget,
+    agent: Option<AgentRef>,
 }
 
 impl Admission {
+    pub const fn agent(&self) -> Option<&AgentRef> {
+        self.agent.as_ref()
+    }
+
     pub const fn target(&self) -> &AdmittedTarget {
         &self.target
     }
@@ -165,6 +192,7 @@ pub enum Failure {
     TimedOut,
     NotFound,
     VersionConflict,
+    AlreadyExists,
     Internal,
 }
 
@@ -178,6 +206,7 @@ impl Failure {
             Self::TimedOut => Reason::TimedOut,
             Self::NotFound => Reason::NotFound,
             Self::VersionConflict => Reason::VersionConflict,
+            Self::AlreadyExists => Reason::AlreadyExists,
             Self::Internal => Reason::Internal,
         }
     }
@@ -192,6 +221,7 @@ pub enum Finished<T> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gated<T> {
     Refused(Refusal),
+    UnknownAgent { valid_names: Vec<String> },
     InvalidInput,
     Finished(Finished<T>),
 }
@@ -210,30 +240,32 @@ pub trait Attempt: Send + 'static {
     fn perform(self, admission: Admission) -> impl Future<Output = Finished<Self::Output>> + Send;
 }
 
-pub async fn visible(agent: &Agent) -> Result<Vec<Tool>, Unavailable> {
-    grants::visible(agent.user_id(), agent.connection_id())
+pub async fn visible(caller: &AuthenticatedConnection) -> Result<Vec<Tool>, Unavailable> {
+    grants::visible(caller.user_id(), caller.connection_id())
         .await
         .map_err(|error| {
-            tracing::error!(%error, connection_id = agent.connection_id(), "OS could not read connection grants");
+            tracing::error!(%error, connection_id = caller.connection_id(), "OS could not read connection grants");
             Unavailable
         })
 }
 
 pub async fn run<A: Attempt>(
-    agent: &Agent,
+    caller: &AuthenticatedConnection,
     tool: &Tool,
     target: Target,
+    signature: Signature,
     claims: Claims,
     attempt: A,
 ) -> Result<Gated<A::Output>, Unavailable> {
-    let user_id = agent.user_id();
-    let connection_id = agent.connection_id();
+    let user_id = caller.user_id();
+    let connection_id = caller.connection_id();
     let key = tool.capability();
     let tool_name = tool.name();
     let valid_input = attempt.is_valid();
 
     enum Stage {
         Refused(Refusal),
+        UnknownAgent(Vec<String>),
         InvalidInput,
         Admitted(Admission, Trail),
     }
@@ -252,7 +284,7 @@ pub async fn run<A: Attempt>(
 
         let now = laravel::now().timestamp();
         let standing = standing_locked(user_id, connection_id, tool, target).await?;
-        let opening = Opening {
+        let mut opening = Opening {
             user_id,
             connection_id,
             capability: key.as_str(),
@@ -261,6 +293,8 @@ pub async fn run<A: Attempt>(
             started_at: now,
             space_id: standing.recorded.as_ref().map(|space| space.id.get()),
             space_name: standing.recorded.as_ref().map(|space| space.name.clone()),
+            claimed_agent_id: None,
+            claimed_agent_name: None,
         };
 
         if let Some(refusal) = decide(connection.liveness(now), standing.mode, standing.availability) {
@@ -274,6 +308,32 @@ pub async fn run<A: Attempt>(
 
             return Ok(Stage::Refused(refusal));
         }
+
+        let signer = match &signature {
+            Signature::Absent => None,
+            Signature::Malformed => {
+                opening
+                    .insert(position, Some(Outcome::Failed), Some(Reason::InvalidInput), Some(now))
+                    .await?;
+
+                return Ok(Stage::InvalidInput);
+            }
+            Signature::Claimed(claimed) => {
+                opening.claimed_agent_name = sanitize_claim(claimed, NAME_MAX_CHARS);
+                let Some(agent) = agents::resolve_locked(user_id, claimed).await? else {
+                    let entry = opening
+                        .insert(position, Some(Outcome::Refused), Some(Reason::UnknownAgent), Some(now))
+                        .await?;
+                    if valid_input {
+                        attempt.record(EntryId(entry.id), user_id).await?;
+                    }
+
+                    return Ok(Stage::UnknownAgent(agents::live_names(user_id).await?));
+                };
+                opening.claimed_agent_id = Some(agent.id);
+                Some(agent)
+            }
+        };
 
         if !valid_input {
             opening
@@ -298,6 +358,7 @@ pub async fn run<A: Attempt>(
                 connection_id,
                 connection_name: connection.name,
                 target: standing.admitted,
+                agent: signer,
             },
             trail,
         ))
@@ -313,6 +374,10 @@ pub async fn run<A: Attempt>(
         Stage::Refused(refusal) => {
             events::publish(InboxUpdated { user_id }).await;
             return Ok(Gated::Refused(refusal));
+        }
+        Stage::UnknownAgent(valid_names) => {
+            events::publish(InboxUpdated { user_id }).await;
+            return Ok(Gated::UnknownAgent { valid_names });
         }
         Stage::InvalidInput => {
             events::publish(InboxUpdated { user_id }).await;
@@ -355,6 +420,8 @@ struct Opening {
     started_at: Timestamp,
     space_id: Option<i64>,
     space_name: Option<String>,
+    claimed_agent_id: Option<i64>,
+    claimed_agent_name: Option<String>,
 }
 
 impl Opening {
@@ -378,6 +445,8 @@ impl Opening {
             finished_at: finished_at,
             space_id: self.space_id,
             space_name: self.space_name.clone(),
+            claimed_agent_id: self.claimed_agent_id,
+            claimed_agent_name: self.claimed_agent_name.clone(),
             inbox_position: position,
         })
         .await
@@ -515,35 +584,54 @@ async fn standing_locked(user_id: i64, connection_id: i64, tool: &Tool, target: 
                 recorded: None,
             })
         }
-        Target::Discovery => discovery_locked(user_id, connection_id).await,
+        Target::Discovery => discovery_locked(user_id, connection_id, key).await,
     }
 }
 
-async fn discovery_locked(user_id: i64, connection_id: i64) -> laravel::Result<Standing> {
+async fn discovery_locked(user_id: i64, connection_id: i64, key: CapabilityKey) -> laravel::Result<Standing> {
     let catalog = capabilities::catalog().await?;
-    let in_space: Vec<&Capability> = catalog
+    let through = catalog
+        .find(key.as_str())
+        .map_or(&[][..], Capability::discovered_through);
+    let reachable: Vec<&Capability> = catalog
         .all()
         .iter()
-        .filter(|capability| capability.scope() == Scope::Space)
+        .filter(|capability| through.contains(&capability.scope()))
         .collect();
-    let keys = in_space.iter().map(|capability| capability.key().as_str()).collect();
-    let reaching: Vec<SpaceGrant> = grants::in_spaces_locked(user_id, connection_id, keys)
+    let keys_in = |scope: Scope| {
+        reachable
+            .iter()
+            .filter(|capability| capability.scope() == scope)
+            .map(|capability| capability.key().as_str())
+            .collect::<Vec<_>>()
+    };
+    let in_spaces: Vec<SpaceGrant> = grants::in_spaces_locked(user_id, connection_id, keys_in(Scope::Space))
         .await?
         .into_iter()
         .filter(SpaceGrant::is_reaching)
         .collect();
-    if reaching.is_empty() {
+    let installation =
+        grants::reaching_installation_locked(user_id, connection_id, keys_in(Scope::Installation)).await?;
+    if in_spaces.is_empty() && installation.is_empty() {
         return Ok(Standing::unverified());
     }
 
-    let mut owners: Vec<Owner> = Vec::new();
-    for grant in &reaching {
-        if let Some(capability) = in_space
+    let owner_of = |capability_key: &str| {
+        reachable
             .iter()
-            .find(|capability| capability.key().as_str() == grant.capability)
-            && !owners.contains(&capability.owner())
+            .find(|capability| capability.key().as_str() == capability_key)
+            .map(|capability| capability.owner())
+    };
+    let mut owners: Vec<Owner> = Vec::new();
+    for capability_key in in_spaces
+        .iter()
+        .map(|grant| grant.capability)
+        .chain(installation.iter().copied())
+    {
+        if let Some(owner) = owner_of(capability_key)
+            && !owners.contains(&owner)
         {
-            owners.push(capability.owner());
+            owners.push(owner);
         }
     }
     let mut on: Vec<Owner> = Vec::new();
@@ -552,21 +640,16 @@ async fn discovery_locked(user_id: i64, connection_id: i64) -> laravel::Result<S
             on.push(owner);
         }
     }
-    let usable: Vec<SpaceGrant> = reaching
-        .into_iter()
-        .filter(|grant| {
-            in_space
-                .iter()
-                .any(|capability| capability.key().as_str() == grant.capability && on.contains(&capability.owner()))
-        })
-        .collect();
+    let is_on = |capability_key: &str| owner_of(capability_key).is_some_and(|owner| on.contains(&owner));
+    let usable: Vec<SpaceGrant> = in_spaces.into_iter().filter(|grant| is_on(grant.capability)).collect();
+    let reaches = !usable.is_empty() || installation.iter().any(|capability_key| is_on(capability_key));
 
     Ok(Standing {
         mode: Some(GrantMode::Allow),
-        availability: if usable.is_empty() {
-            Availability::Module(Switch::Off)
-        } else {
+        availability: if reaches {
             Availability::Core
+        } else {
+            Availability::Module(Switch::Off)
         },
         admitted: AdmittedTarget::Discovery(granted_spaces(user_id, &usable).await?),
         recorded: None,

@@ -28,6 +28,8 @@ pub enum Reason {
     TimedOut,
     NotFound,
     VersionConflict,
+    UnknownAgent,
+    AlreadyExists,
     Internal,
 }
 
@@ -48,4 +50,6 @@ pub struct AuditEntry {
     pub space_name: Option<String>,
     pub inbox_position: i64,
     pub read_at: Option<Timestamp>,
+    pub claimed_agent_id: Option<i64>,
+    pub claimed_agent_name: Option<String>,
 }

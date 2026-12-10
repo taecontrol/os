@@ -16,9 +16,11 @@
 
 **Machine route**: a non-browser route for agents and OAuth clients, such as `/mcp` or OAuth token endpoints. Agents authenticate with their own credentials and cannot use user session cookies.
 
-**Connection**: a user-approved identity an agent uses to act in OS. It has a name, a client, an end the user chose at consent (7, 30, or 90 days), a revocation state, and grants. A connection is active while it is not revoked, its end has not passed, and its client is allowed; blocked while its client is not allowed; and ended once it is revoked or expired. An ended connection never works again.
+**Connection**: a user-approved identity an agent uses to act in OS. It has a name, a client, an end the user chose at consent (7, 30, or 90 days), a revocation state, and grants. A connection is active while it is not revoked, its end has not passed, and its client is allowed; blocked while its client is not allowed; and ended once it is revoked or expired. An ended connection never works again. Each request on a machine route carries its verified identity, the **authenticated connection**: one active connection of one user, never a user and never able to use a user's session.
 
-**Agent**: the verified identity of a request on a machine route: one active connection of one user. An agent is never a user and cannot use a user's session.
+**Agent**: a named bot inside one user's account, such as "Maxwell", whatever connection it arrives through. One connection can carry many agents. The user creates, renames, and deletes agents in OS; a connection granted `agents.create` can also create them, and any connection with a reaching grant can list their names. The name is unique to that user regardless of case. Renaming keeps the agent's id, so every byline shows the current name; deleting it frees the name and leaves "(deleted)" on past activity.
+
+**Signature**: the agent a tool call says is acting, passed as the optional `agent` argument every tool accepts. OS checks only that the name belongs to one of the user's live agents and refuses the call with `unknown_agent` and the valid names when it doesn't. It is an unverified claim: any agent on a connection can sign as any agent of its user, and the connection's grants decide what the call may do. The Inbox shows it as "Maxwell · via Cursor".
 
 **Client catalog**: the MCP clients OS knows (claude.ai, Claude Code, Codex, and Cursor), each pinned in code with its client ID and the callbacks it may return to.
 
@@ -38,7 +40,7 @@
 
 **Quiet tool**: a tool that changes nothing and only answers the agent that called it, such as `search_notes`. The gate authorizes every call to it, but a successful call leaves no audit entry and never reaches the Inbox. Tools are audited unless they declare themselves quiet.
 
-**Audit entry**: the record of one attempt. It includes the verified connection, the capability and tool when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client. Inbox retention deletes it once its user has read it long enough.
+**Audit entry**: the record of one attempt. It includes the verified connection, the capability and tool when known, timestamps, the outcome, a reason when applicable, and any unverified annotations from the client, including its signature. Inbox retention deletes it once its user has read it long enough.
 
 **Attempt**: an agent call that names a catalog capability, or an authentication check that finds a revoked, expired, or blocked connection.
 
