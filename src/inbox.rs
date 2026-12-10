@@ -8,9 +8,9 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::agents::{self, ConnectionRow};
 use crate::capabilities::{self, Catalog};
 use crate::config::inbox::Inbox;
+use crate::connections::{self, ConnectionRow};
 use crate::events::{self, InboxUpdated};
 use crate::models::{AuditEntry, Liveness, Outcome, Reason, Space};
 use crate::notifications;
@@ -180,7 +180,7 @@ pub async fn recent_for_connection(
             .order_by(AuditEntry::id.desc())
             .limit(CONNECTION_PREVIEW_SIZE as u64)
             .get(),
-        agents::connection(owner_id, connection_id, now)
+        connections::connection(owner_id, connection_id, now)
     )?;
 
     hydrate_summaries(owner_id, rows, now, connection.as_slice()).await

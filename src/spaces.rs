@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::agents::ConnectionRow;
 use crate::capabilities::{self, CapabilityKey, Catalog, Owner, Scope};
+use crate::connections::ConnectionRow;
 use crate::events::{self, NotesUpdated, SpacesUpdated};
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, GrantedSpace};
 use crate::grants;

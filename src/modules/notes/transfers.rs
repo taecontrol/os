@@ -9,8 +9,8 @@ use serde_json::json;
 use super::attachments::{self, Attached, AttachmentId, Bytes, FileName, Incoming, Stored, UploadKey};
 use super::store::{InSpace, NoteId, Within};
 use super::tools::{AttachmentReceipt, DownloadNoteAttachment, UploadToNote};
-use crate::agents::Agent;
 use crate::capabilities;
+use crate::connections::AuthenticatedConnection;
 use crate::gate::{self, Admission, Attempt, Claims, EntryId, Failure, Finished, Gated, Target};
 use crate::mcp::ToolCall;
 use crate::spaces::SpaceId;
@@ -177,8 +177,8 @@ impl Attempt for ReceiveUpload {
 }
 
 async fn download(request: Request) -> Response {
-    let (Some(agent), Some(ticket)) = (
-        request.extension::<Agent>().cloned(),
+    let (Some(caller), Some(ticket)) = (
+        request.extension::<AuthenticatedConnection>().cloned(),
         request.extension::<RedeemedTicket>().cloned(),
     ) else {
         return transfers::json_error(
@@ -235,7 +235,7 @@ async fn download(request: Request) -> Response {
     let unsatisfiable_size = Arc::new(OnceLock::new());
 
     let gated = match gate::run(
-        &agent,
+        &caller,
         &tool,
         Target::Space(space_id),
         Claims::default(),
@@ -316,8 +316,8 @@ async fn handle_upload(mut request: Request, _next: Next) -> Response {
 }
 
 async fn upload(request: &mut Request) -> Response {
-    let (Some(agent), Some(ticket)) = (
-        request.extension::<Agent>().cloned(),
+    let (Some(caller), Some(ticket)) = (
+        request.extension::<AuthenticatedConnection>().cloned(),
         request.extension::<RedeemedTicket>().cloned(),
     ) else {
         return transfers::json_error(
@@ -387,7 +387,7 @@ async fn upload(request: &mut Request) -> Response {
     };
 
     let gated = match gate::run(
-        &agent,
+        &caller,
         &tool,
         Target::Space(space_id),
         Claims::default(),

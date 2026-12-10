@@ -8,8 +8,8 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::agents::{self, Approval, Issued};
 use crate::clients::{Callback, Client};
+use crate::connections::{self, Approval, Issued};
 use crate::events::{self, ConnectionsUpdated};
 use crate::models::AuthorizationCode;
 use params::Params;
@@ -159,7 +159,7 @@ impl AuthorizationRequest {
 
         create!(AuthorizationCode {
             user_id: owner_id,
-            hash: agents::fingerprint(&code),
+            hash: connections::fingerprint(&code),
             client: self.client,
             redirect_uri: &self.redirect_uri,
             code_challenge: &self.code_challenge,
@@ -221,7 +221,7 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
     let now = laravel::now().timestamp();
     let Some(found) = AuthorizationCode::query()
         .use_write_connection()
-        .filter(AuthorizationCode::hash.eq(agents::fingerprint(code)))
+        .filter(AuthorizationCode::hash.eq(connections::fingerprint(code)))
         .first()
         .await?
     else {
@@ -238,7 +238,7 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
     }
 
     let redeemed = db::transaction(async |_| {
-        let issued = agents::connect(
+        let issued = connections::connect(
             found.user_id,
             Approval {
                 client: found.client,
@@ -259,7 +259,7 @@ pub async fn exchange(encoded: &str) -> laravel::Result<Result<Issued, TokenErro
             return Ok(Ok(issued));
         }
 
-        agents::discard(issued).await?;
+        connections::discard(issued).await?;
         refuse_replay(&found).await
     })
     .await;
@@ -282,7 +282,7 @@ async fn refuse_replay(code: &AuthorizationCode) -> laravel::Result<Result<Issue
         .await?
         .flatten();
     if let Some(connection_id) = redeemed {
-        agents::revoke(code.user_id, connection_id).await?;
+        connections::revoke(code.user_id, connection_id).await?;
     }
 
     Ok(Err(TokenError::InvalidGrant))

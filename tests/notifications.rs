@@ -479,7 +479,7 @@ async fn inactive_connection_auth_refusals_are_audited_while_unknown_tokens_are_
     let expired = support::connection(&owner, Client::Codex, 7).await?;
     let blocked = support::connection(&owner, Client::ClaudeCode, 30).await?;
 
-    app::agents::revoke(owner.id, revoked.connection_id).await?;
+    app::connections::revoke(owner.id, revoked.connection_id).await?;
     let (status, _) = call_send(&app, &revoked.token, json!({ "message": "ignored" })).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 

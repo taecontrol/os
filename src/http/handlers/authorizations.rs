@@ -3,8 +3,8 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::agents;
 use crate::clients::Callback;
+use crate::connections;
 use crate::models::User;
 use crate::oauth::{AuthorizationRequest, Refusal};
 
@@ -79,7 +79,7 @@ async fn consent(user: &User, authorization: &AuthorizationRequest) -> laravel::
         Callback::Web(host) => Destination::Web(host),
         Callback::ThisComputer(authority) => Destination::ThisComputer(authority),
     };
-    let names_in_use = agents::active_names(user.id, laravel::now().timestamp()).await?;
+    let names_in_use = connections::active_names(user.id, laravel::now().timestamp()).await?;
 
     Ok(inertia::render(
         "oauth/Consent",

@@ -15,7 +15,7 @@ const TOKEN_PREFIX: &str = "os_at_";
 const TOKEN_LENGTH: usize = 43;
 
 #[derive(Clone, Debug)]
-pub struct Agent {
+pub struct AuthenticatedConnection {
     connection_id: i64,
     user_id: i64,
     client: Client,
@@ -80,7 +80,7 @@ impl From<&ConnectionRow> for EntryConnection {
     }
 }
 
-impl Agent {
+impl AuthenticatedConnection {
     pub const fn connection_id(&self) -> i64 {
         self.connection_id
     }
@@ -94,7 +94,7 @@ impl Agent {
     }
 }
 
-pub async fn authenticate(bearer: Option<&str>) -> Result<Agent, Refusal> {
+pub async fn authenticate(bearer: Option<&str>) -> Result<AuthenticatedConnection, Refusal> {
     let token = bearer.ok_or(Refusal::Missing)?;
     let now = laravel::now().timestamp();
 
@@ -113,7 +113,7 @@ pub async fn authenticate(bearer: Option<&str>) -> Result<Agent, Refusal> {
     admit(connection, now).await
 }
 
-pub async fn resume(user_id: i64, connection_id: i64) -> Result<Agent, Refusal> {
+pub async fn resume(user_id: i64, connection_id: i64) -> Result<AuthenticatedConnection, Refusal> {
     let now = laravel::now().timestamp();
 
     let connection = Connection::query()
@@ -127,7 +127,7 @@ pub async fn resume(user_id: i64, connection_id: i64) -> Result<Agent, Refusal> 
     admit(connection, now).await
 }
 
-async fn admit(connection: Connection, now: Timestamp) -> Result<Agent, Refusal> {
+async fn admit(connection: Connection, now: Timestamp) -> Result<AuthenticatedConnection, Refusal> {
     let liveness = connection.liveness(now);
     if liveness != Liveness::Active {
         if gate::refuse_connection(connection.user_id, connection.id, liveness)
@@ -142,7 +142,7 @@ async fn admit(connection: Connection, now: Timestamp) -> Result<Agent, Refusal>
         return Err(Refusal::Invalid);
     }
 
-    Ok(Agent {
+    Ok(AuthenticatedConnection {
         connection_id: connection.id,
         user_id: connection.user_id,
         client: connection.client,

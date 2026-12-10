@@ -2,9 +2,9 @@ mod support;
 
 use std::time::Duration;
 
-use app::agents::Issued;
 use app::capabilities::Capability;
 use app::clients::Client;
+use app::connections::Issued;
 use app::gate::{Admission, Attempt, Claims, EntryId, Finished};
 use app::grants::{self, Change, GrantScope};
 use app::mcp::{self, ToolCall};
@@ -1263,7 +1263,7 @@ async fn users_grant_and_remove_space_access_per_capability(app: Application) ->
     let active = support::connection(&owner, Client::ClaudeAi, 30).await?;
     let blocked = support::connection(&owner, Client::ClaudeCode, 30).await?;
     let revoked = support::connection(&owner, Client::Codex, 30).await?;
-    app::agents::revoke(owner.id, revoked.connection_id).await?;
+    app::connections::revoke(owner.id, revoked.connection_id).await?;
     let mamasan = space(&owner, "Mamasan").await?;
     let signed_in = support::sign_in(&app, &owner.email, support::PASSWORD).await;
     let grant_url = |connection: i64, capability: &str| {
@@ -1974,7 +1974,7 @@ async fn multi_tool_grants_attribute_each_tool_and_generic_failures_in_audit_and
     assert_eq!(find(reused_name_entry)["tool"], probe::TOOL);
     assert_eq!(find(reused_name_entry)["toolTitle"], Value::Null);
 
-    app::agents::revoke(owner.id, issued.connection_id).await?;
+    app::connections::revoke(owner.id, issued.connection_id).await?;
     let (status, _) = support::call_tool(&app, &issued.token, probe::TOOL, json!({})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let auth_refusal = latest_entry(&owner).await?;

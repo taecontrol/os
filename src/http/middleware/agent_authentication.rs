@@ -1,15 +1,15 @@
 use laravel::http::{Next, Request, Response, StatusCode, middleware};
 use laravel::prelude::*;
 
-use crate::agents::{self, Refusal};
+use crate::connections::{self, Refusal};
 use crate::oauth;
 
 #[middleware]
 pub async fn authenticate_agent(mut request: Request, next: Next) -> Response {
-    match agents::authenticate(request.bearer_token()).await {
-        Ok(agent) => {
+    match connections::authenticate(request.bearer_token()).await {
+        Ok(caller) => {
             request.headers_mut().remove(http::header::AUTHORIZATION);
-            request.extensions_mut().insert(agent);
+            request.extensions_mut().insert(caller);
             next.run(request).await
         }
         Err(Refusal::Missing) => challenge(None),

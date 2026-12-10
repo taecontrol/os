@@ -6,8 +6,8 @@ use std::pin::Pin;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use app::agents;
 use app::clients::Client;
+use app::connections;
 use app::models::AuthorizationCode;
 use app::push::transport::{Answer, Outgoing, PushTransport};
 use app::push::{self, Delivery, Message};
@@ -148,7 +148,7 @@ async fn credential_and_phone_checks_read_the_primary(app: Application) -> larav
         let code = "synthetic-authorization-code-for-replica-routing";
         create!(AuthorizationCode {
             user_id: owner.id,
-            hash: agents::fingerprint(code),
+            hash: connections::fingerprint(code),
             client: Client::ClaudeAi,
             redirect_uri: CALLBACK,
             code_challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER)),

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::agents::{self, Issued};
 use app::capabilities::CapabilityKey;
 use app::clients::Client;
+use app::connections::{self, Issued};
 use app::grants::{self, Change, GrantScope};
 use app::models::{AuditEntry, Connection, GrantMode, Outcome, Reason, User};
 use app::modules::notes::text::{self, Body, Tags, Terms, Title};
@@ -1015,7 +1015,7 @@ async fn deleting_a_space_or_its_user_deletes_their_notes_and_tags(app: Applicat
         vec![kept]
     );
 
-    assert!(agents::revoke(owner.id, writer.connection_id).await?);
+    assert!(connections::revoke(owner.id, writer.connection_id).await?);
     app.command_args(["user:delete", "cascade@example.com", "--force"])
         .await
         .assert_successful();
@@ -1165,7 +1165,7 @@ async fn the_notes_screens_read_only_the_signed_in_users_notes_even_while_notes_
         .equals("note.createdBy", json!({ "kind": "you" }))
         .equals("note.editedBy", json!({ "kind": "you" }));
 
-    assert!(agents::revoke(owner.id, writer.connection_id).await?);
+    assert!(connections::revoke(owner.id, writer.connection_id).await?);
     let revoked = app.get(format!("/notes/{plan}")).with_cookies_from(&session).await;
     revoked.assert_inertia().equals(
         "note.createdBy",

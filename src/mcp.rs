@@ -17,15 +17,15 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tower_service::Service;
 
-use crate::agents::Agent;
 use crate::capabilities::{self, Reach, Tool as CatalogTool};
+use crate::connections::AuthenticatedConnection;
 use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Target, Unavailable};
 use crate::oauth;
 
 type ScopedJob = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(crate) type Invoke = fn(
-    Agent,
+    AuthenticatedConnection,
     CatalogTool,
     Option<JsonObject>,
 ) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>>;
@@ -146,10 +146,10 @@ impl ServerHandler for Tools {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let agent = agent_of(&context)?;
+        let caller = caller_of(&context)?;
         let scope = scope_of(&context)?;
         let visible = scope
-            .run(async move { gate::visible(&agent).await })
+            .run(async move { gate::visible(&caller).await })
             .await?
             .map_err(|_| {
                 ErrorData::internal_error(
@@ -169,7 +169,7 @@ impl ServerHandler for Tools {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let agent = agent_of(&context)?;
+        let caller = caller_of(&context)?;
         let scope = scope_of(&context)?;
         let name = request.name.to_string();
         let arguments = request.arguments;
@@ -184,7 +184,7 @@ impl ServerHandler for Tools {
                 let Some(tool) = catalog.tool(&tool).copied() else {
                     return Ok(Dispatch::Unknown);
                 };
-                Ok(Dispatch::Answered((tool.invoke())(agent, tool, arguments).await))
+                Ok(Dispatch::Answered((tool.invoke())(caller, tool, arguments).await))
             })
             .await?;
 
@@ -200,7 +200,7 @@ impl ServerHandler for Tools {
 }
 
 pub(crate) fn invoke<T: ToolCall>(
-    agent: Agent,
+    caller: AuthenticatedConnection,
     tool: CatalogTool,
     arguments: Option<JsonObject>,
 ) -> Pin<Box<dyn Future<Output = Result<CallToolResult, Unavailable>> + Send>> {
@@ -209,7 +209,7 @@ pub(crate) fn invoke<T: ToolCall>(
         let target = Target::of(tool.reach(), &mut arguments);
         let (claims, attempt) = T::parse(arguments);
         let invalid = (!attempt.is_valid()).then(|| attempt.invalid());
-        let gated = gate::run(&agent, &tool, target, claims, attempt).await?;
+        let gated = gate::run(&caller, &tool, target, claims, attempt).await?;
 
         Ok(match gated {
             Gated::Refused(refusal) => reply_error(
@@ -289,13 +289,13 @@ fn refusal_text<T: ToolCall>(refusal: Refusal, reach: Reach) -> String {
     }
 }
 
-fn agent_of(context: &RequestContext<RoleServer>) -> Result<Agent, ErrorData> {
+fn caller_of(context: &RequestContext<RoleServer>) -> Result<AuthenticatedConnection, ErrorData> {
     context
         .extensions
         .get::<http::request::Parts>()
-        .and_then(|parts| parts.extensions.get::<Agent>())
+        .and_then(|parts| parts.extensions.get::<AuthenticatedConnection>())
         .cloned()
-        .ok_or_else(|| ErrorData::internal_error("This request has no authenticated agent.", None))
+        .ok_or_else(|| ErrorData::internal_error("This request has no authenticated caller.", None))
 }
 
 fn scope_of(context: &RequestContext<RoleServer>) -> Result<AppScope, ErrorData> {

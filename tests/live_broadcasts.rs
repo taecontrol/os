@@ -1,7 +1,7 @@
 mod support;
 
-use app::agents;
 use app::clients::Client;
+use app::connections;
 use app::events::{ConnectionsUpdated, InboxUpdated, NotesUpdated, SpacesUpdated};
 use app::grants::{self, GrantScope};
 use app::models::{GrantMode, User};
@@ -190,7 +190,7 @@ async fn writes_announce_themselves_only_to_their_owner_with_empty_payloads(app:
     only_on_channel_of(&broadcasts.broadcasted::<NotesUpdated>(), &owner);
 
     let before = broadcasts.broadcasted::<ConnectionsUpdated>().len();
-    assert!(agents::revoke(owner.id, issued.connection_id).await?);
+    assert!(connections::revoke(owner.id, issued.connection_id).await?);
     assert_eq!(broadcasts.broadcasted::<ConnectionsUpdated>().len(), before + 1);
 
     let everything = [
@@ -228,7 +228,7 @@ async fn refused_and_unchanged_writes_stay_quiet(app: Application) -> laravel::R
         .with_cookies_from(&session)
         .await
         .assert_not_found();
-    assert!(!agents::revoke(owner.id, 999_999).await?);
+    assert!(!connections::revoke(owner.id, 999_999).await?);
 
     broadcasts.assert_nothing_broadcasted();
 
@@ -281,7 +281,7 @@ async fn screens_mark_their_changing_props_live_on_the_owners_channel(app: Appli
         .await
         .assert_inertia();
     expect_live(&detail, &owner, "connections", &[connections]);
-    assert!(agents::revoke(owner.id, issued.connection_id).await?);
+    assert!(connections::revoke(owner.id, issued.connection_id).await?);
     let refreshed = screen.reload_only(&["connections", "checkedAt"]).await;
     refreshed.equals("connections.0.liveness", "revoked");
 

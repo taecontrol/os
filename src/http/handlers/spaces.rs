@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
-use crate::agents;
+use crate::connections;
 use crate::events::Changes;
 use crate::grants;
 use crate::http::handlers::space_grants;
@@ -77,7 +77,7 @@ async fn screen(user: &User, selected: Option<i64>) -> laravel::Result<Page> {
         spaces::listed(user.id),
         grants::space_grants(user.id, None),
         spaces::capabilities(),
-        agents::connections(user.id, now)
+        connections::connections(user.id, now)
     )?;
     let changes = Changes::of(user.id);
 

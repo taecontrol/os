@@ -1,9 +1,9 @@
-pub mod agents;
 pub mod ai;
 mod app;
 pub mod capabilities;
 pub mod clients;
 pub mod config;
+pub mod connections;
 pub mod console;
 pub mod events;
 pub mod gate;

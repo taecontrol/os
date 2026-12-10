@@ -4,9 +4,9 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use app::agents::Issued;
 use app::capabilities::Capability;
 use app::clients::Client;
+use app::connections::Issued;
 use app::gate::{self, Admission, Attempt, Availability, Claims, EntryId, Finished, Refusal};
 use app::grants::{self, Change, GrantScope};
 use app::mcp::{self, ToolCall};
@@ -62,7 +62,7 @@ async fn granted(owner: &User, client: Client) -> laravel::Result<Issued> {
 
 async fn write(app: &Application, token: &str, body: &str) -> (StatusCode, Value) {
     let owner = AgentToken::query()
-        .filter(AgentToken::hash.eq(app::agents::fingerprint(token)))
+        .filter(AgentToken::hash.eq(app::connections::fingerprint(token)))
         .value(AgentToken::user_id)
         .await
         .ok()

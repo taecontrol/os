@@ -7,8 +7,8 @@ use laravel::time::Timestamp;
 use rmcp::model::JsonObject;
 use serde::Serialize;
 
-use crate::agents::Agent;
 use crate::capabilities::{self, Capability, CapabilityKey, Naming, Owner, Reach, SPACE_ARGUMENT, Scope, Tool};
+use crate::connections::AuthenticatedConnection;
 use crate::events::{self, InboxUpdated};
 use crate::grants::{self, GrantScope, SpaceGrant};
 use crate::inbox;
@@ -210,24 +210,24 @@ pub trait Attempt: Send + 'static {
     fn perform(self, admission: Admission) -> impl Future<Output = Finished<Self::Output>> + Send;
 }
 
-pub async fn visible(agent: &Agent) -> Result<Vec<Tool>, Unavailable> {
-    grants::visible(agent.user_id(), agent.connection_id())
+pub async fn visible(caller: &AuthenticatedConnection) -> Result<Vec<Tool>, Unavailable> {
+    grants::visible(caller.user_id(), caller.connection_id())
         .await
         .map_err(|error| {
-            tracing::error!(%error, connection_id = agent.connection_id(), "OS could not read connection grants");
+            tracing::error!(%error, connection_id = caller.connection_id(), "OS could not read connection grants");
             Unavailable
         })
 }
 
 pub async fn run<A: Attempt>(
-    agent: &Agent,
+    caller: &AuthenticatedConnection,
     tool: &Tool,
     target: Target,
     claims: Claims,
     attempt: A,
 ) -> Result<Gated<A::Output>, Unavailable> {
-    let user_id = agent.user_id();
-    let connection_id = agent.connection_id();
+    let user_id = caller.user_id();
+    let connection_id = caller.connection_id();
     let key = tool.capability();
     let tool_name = tool.name();
     let valid_input = attempt.is_valid();

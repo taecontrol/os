@@ -2,8 +2,8 @@ use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::agents;
 use crate::capabilities;
+use crate::connections;
 use crate::grants::{self, Change, GrantScope};
 use crate::models::{GrantMode, User};
 
@@ -29,7 +29,7 @@ pub async fn update(
         "ask" => GrantMode::Ask,
         "deny" => GrantMode::Deny,
         _ => {
-            if !agents::exists(user.id, connection_id).await? {
+            if !connections::exists(user.id, connection_id).await? {
                 laravel::abort!(404);
             }
             invalid!(mode => "Notifications can only be allowed or turned off.");

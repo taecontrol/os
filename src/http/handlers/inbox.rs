@@ -2,7 +2,7 @@ use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
-use crate::agents;
+use crate::connections;
 use crate::events::Changes;
 use crate::inbox::{self, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
 use crate::models::User;
@@ -25,7 +25,7 @@ pub async fn index(
 ) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
     let limit = clamped_limit(filter.limit);
-    let connections = agents::connections(user.id, now).await?;
+    let connections = connections::connections(user.id, now).await?;
     let entries = inbox::page(user.id, filter.before, limit, now, &connections).await?;
     let changes = Changes::of(user.id);
 
@@ -49,7 +49,7 @@ pub async fn show(
     Query(filter): Query<InboxFilter>,
 ) -> laravel::Result<Page> {
     let now = laravel::now().timestamp();
-    let connections = agents::connections(user.id, now).await?;
+    let connections = connections::connections(user.id, now).await?;
     let Some(selected) = inbox::entry(user.id, id, now, &connections).await? else {
         laravel::abort!(404);
     };

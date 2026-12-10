@@ -2,8 +2,8 @@
 
 pub mod probe;
 
-use app::agents::{self, Approval, Issued};
 use app::clients::Client;
+use app::connections::{self, Approval, Issued};
 use app::models::{AuditEntry, User};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -253,7 +253,7 @@ pub async fn connect(app: &Application, signed_in: &TestResponse) -> String {
 
 pub async fn connection(owner: &User, client: Client, lifetime_days: i16) -> laravel::Result<Issued> {
     let name = "Synthetic agent".to_owned();
-    agents::connect(
+    connections::connect(
         owner.id,
         Approval {
             client,

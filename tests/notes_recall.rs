@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Duration;
 
-use app::agents::Issued;
 use app::ai::testing::{FAKE_DIMENSIONS, FakeEmbeddings};
 use app::ai::{AiError, EmbeddingsGateway};
 use app::capabilities::CapabilityKey;
 use app::clients::Client;
+use app::connections::Issued;
 use app::grants::{self, Change, GrantScope};
 use app::models::{AuditEntry, Connection, GrantMode, Outcome, Reason, User};
 use app::modules::notes::recall::{self, EmbedNote, Halt, Indexed};

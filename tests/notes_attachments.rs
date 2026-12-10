@@ -2,12 +2,12 @@ mod support;
 
 use std::sync::Arc;
 
-use app::agents::{self, Issued};
 use app::ai::EmbeddingsGateway;
 use app::ai::testing::FakeEmbeddings;
 use app::capabilities::CapabilityKey;
 use app::clients::Client;
 use app::config::notes::Notes;
+use app::connections::{self, Issued};
 use app::grants::{self, Change, GrantScope};
 use app::models::{AuditEntry, Connection, GrantMode, Outcome, Reason, User};
 use app::modules::notes::attachments::INLINE_MAX_BYTES;
@@ -673,7 +673,7 @@ async fn transfer_tickets_stream_files_and_recheck_grants_revocation_and_pause_l
         GrantMode::Allow,
     )
     .await?;
-    agents::revoke(owner.id, cli.connection_id).await?;
+    connections::revoke(owner.id, cli.connection_id).await?;
     let revoked_res = app.get(&download_path).header("authorization", download_auth).await;
     revoked_res.assert_status(StatusCode::UNAUTHORIZED);
     assert_eq!(revoked_res.json()["reason"], "connection_revoked");

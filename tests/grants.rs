@@ -14,7 +14,7 @@ async fn a_user_can_allow_and_remove_notification_grants_on_active_and_blocked_c
     let active = support::connection(&owner, Client::ClaudeAi, 30).await?;
     let blocked = support::connection(&owner, Client::ClaudeCode, 30).await?;
     let revoked = support::connection(&owner, Client::Codex, 30).await?;
-    app::agents::revoke(owner.id, revoked.connection_id).await?;
+    app::connections::revoke(owner.id, revoked.connection_id).await?;
 
     let initial = support::listed(&app, &signed_in).await;
     assert_eq!(initial.len(), 3);
