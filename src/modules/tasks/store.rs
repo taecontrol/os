@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use laravel::db::{self, Builder, col, values};
@@ -7,7 +7,7 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::{Serialize, Serializer};
 
-use super::cycles::{Cycle, Which};
+use super::cycles::{Calendar, Cycle, Which};
 use super::text::{Line, Link, LinkKind, Paragraphs, Status};
 use crate::agents::{self, AgentRef};
 use crate::config::database::reserve_sqlite_writer;
@@ -17,8 +17,9 @@ use crate::models::{Connection, Liveness, Notification, User};
 use crate::modules::notes::text::{self as search_text, Terms};
 use crate::names::Name;
 
-const TASK_COLUMNS: [&str; 14] = [
+const TASK_COLUMNS: [&str; 15] = [
     "tasks.id",
+    "tasks.parent_id",
     "tasks.space_id",
     "tasks.title",
     "tasks.outcome",
@@ -335,6 +336,7 @@ impl<'a> NewEntry<'a> {
 #[derive(Clone, Debug)]
 pub struct Task {
     pub id: TaskId,
+    pub parent: Option<TaskId>,
     pub space: SpaceRef,
     pub title: String,
     pub outcome: String,
@@ -370,6 +372,8 @@ pub struct Entry {
 #[derive(Clone, Debug)]
 pub struct Detail {
     pub task: Task,
+    pub parent: Option<ParentRef>,
+    pub subtasks: Vec<Task>,
     pub links: Vec<StoredLink>,
     pub entries: Vec<Entry>,
 }
@@ -377,6 +381,7 @@ pub struct Detail {
 #[derive(db::FromRow)]
 struct TaskRow {
     id: i64,
+    parent_id: Option<i64>,
     space_id: i64,
     space_name: String,
     title: String,
@@ -398,6 +403,7 @@ impl TaskRow {
             .ok_or_else(|| laravel::Error::msg(format!("A task has an unknown status: {}", self.status)))?;
         Ok(Task {
             id: TaskId(self.id),
+            parent: self.parent_id.map(TaskId),
             space: SpaceRef {
                 id: self.space_id,
                 name: self.space_name,
@@ -450,8 +456,60 @@ impl EntryRow {
     }
 }
 
+#[derive(Clone, Debug, Serialize, db::FromRow)]
+pub struct ParentRef {
+    pub id: i64,
+    pub title: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    pub done: u64,
+    pub open: u64,
+    pub total: u64,
+}
+
+impl Progress {
+    fn count(&mut self, status: Status) {
+        self.total += 1;
+        self.done += u64::from(status == Status::Done);
+        self.open += u64::from(!status.is_closed());
+    }
+
+    pub fn of_subtasks(parent: TaskId, subtasks: &[Task]) -> HashMap<TaskId, Self> {
+        if subtasks.is_empty() {
+            return HashMap::new();
+        }
+        let mut progress = Self::default();
+        for task in subtasks {
+            progress.count(task.status);
+        }
+        HashMap::from([(parent, progress)])
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, db::FromRow)]
+pub struct Blocking {
+    pub id: i64,
+    pub title: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rows {
+    All,
+    Roots,
+}
+
+#[derive(db::FromRow)]
+struct LockedParent {
+    status: String,
+    cycle_starts_on: Date,
+    parent_id: Option<i64>,
+}
+
 #[derive(db::FromRow)]
 struct Locked {
+    parent_id: Option<i64>,
     title: String,
     outcome: String,
     owner_agent_id: Option<i64>,
@@ -507,6 +565,7 @@ pub struct Closed {
 
 #[derive(Clone, Debug)]
 pub struct Draft {
+    pub parent: Option<TaskId>,
     pub title: Line,
     pub outcome: Line,
     pub owner: OwnerClaim,
@@ -587,6 +646,12 @@ pub enum Written<T> {
     NotWaiting,
     QuestionChanged,
     UnknownOwner(Vec<String>),
+    ParentNotFound,
+    ParentClosed,
+    ParentIsSubtask,
+    ParentLeftover,
+    OpenSubtasks(Vec<Blocking>),
+    MoveParent,
 }
 
 #[derive(Clone, Debug)]
@@ -613,9 +678,35 @@ pub async fn open_through(within: &Within, last_day: Date) -> laravel::Result<u6
     within
         .tasks()
         .filter(col("tasks.closed_at").is_null())
+        .filter(col("tasks.parent_id").is_null())
         .filter(col("tasks.cycle_starts_on").le(last_day))
         .count()
         .await
+}
+
+#[derive(db::FromRow)]
+struct ChildRow {
+    parent_id: i64,
+    status: String,
+}
+
+pub async fn progress(within: &Within, parents: &[TaskId]) -> laravel::Result<HashMap<TaskId, Progress>> {
+    if parents.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<ChildRow> = within
+        .tasks()
+        .filter(col("tasks.parent_id").is_in(parents.iter().map(|id| id.0).collect::<Vec<_>>()))
+        .select(["tasks.parent_id", "tasks.status"])
+        .get()
+        .await?;
+    let mut counted: HashMap<TaskId, Progress> = HashMap::new();
+    for row in rows {
+        if let Some(status) = Status::of(&row.status) {
+            counted.entry(TaskId(row.parent_id)).or_default().count(status);
+        }
+    }
+    Ok(counted)
 }
 
 pub async fn waiting_from(within: &Within, first_day: Date) -> laravel::Result<u64> {
@@ -628,6 +719,24 @@ pub async fn waiting_from(within: &Within, first_day: Date) -> laravel::Result<u
         .await
 }
 
+#[derive(db::FromRow)]
+struct WaitingRow {
+    id: i64,
+    parent_id: Option<i64>,
+}
+
+pub async fn roots_waiting_from(within: &Within, first_day: Date) -> laravel::Result<u64> {
+    let rows: Vec<WaitingRow> = within
+        .tasks()
+        .filter(col("tasks.closed_at").is_null())
+        .filter(col("tasks.status").eq(Status::WaitingOnYou.as_str()))
+        .filter(col("tasks.cycle_starts_on").ge(first_day))
+        .select(["tasks.id", "tasks.parent_id"])
+        .get()
+        .await?;
+    let roots: HashSet<i64> = rows.iter().map(|row| row.parent_id.unwrap_or(row.id)).collect();
+    Ok(u64::try_from(roots.len()).unwrap_or(u64::MAX))
+}
 #[derive(db::FromRow)]
 struct QuestionRow {
     task_id: i64,
@@ -686,13 +795,19 @@ pub async fn questions(within: &Within, tasks: &[TaskId]) -> laravel::Result<Has
 }
 
 pub async fn closed_since_count(within: &Within, since: Timestamp) -> laravel::Result<u64> {
-    within.tasks().filter(col("tasks.closed_at").ge(since)).count().await
+    within
+        .tasks()
+        .filter(col("tasks.closed_at").ge(since))
+        .filter(col("tasks.parent_id").is_null())
+        .count()
+        .await
 }
 
 pub async fn closed_count(within: &Within) -> laravel::Result<u64> {
     within
         .tasks()
         .filter(col("tasks.closed_at").is_not_null())
+        .filter(col("tasks.parent_id").is_null())
         .count()
         .await
 }
@@ -712,8 +827,19 @@ impl NameRow {
     }
 }
 
-pub async fn closed(within: &Within, terms: &Terms, after: Option<Cursor>, limit: u64) -> laravel::Result<Closed> {
-    let mut query = within.tasks().filter(col("tasks.closed_at").is_not_null());
+pub async fn closed(
+    within: &Within,
+    rows: Rows,
+    terms: &Terms,
+    after: Option<Cursor>,
+    limit: u64,
+) -> laravel::Result<Closed> {
+    let mut query = within
+        .tasks()
+        .filter(col("tasks.closed_at").is_not_null())
+        .when(rows == Rows::Roots, |query| {
+            query.filter(col("tasks.parent_id").is_null())
+        });
     if !terms.is_empty() {
         let (agents, spaces) = tokio::try_join!(
             db::table("agents")
@@ -807,13 +933,35 @@ pub async fn get(within: &Within, id: TaskId) -> laravel::Result<Option<Detail>>
             .order_by(col("id").asc())
             .get::<EntryRow>()
             .await?;
-        Ok(Some((row, links, entries)))
+        let parent: Option<ParentRef> = match row.parent_id {
+            Some(parent_id) => {
+                within
+                    .tasks()
+                    .filter(col("tasks.id").eq(parent_id))
+                    .select(["tasks.id", "tasks.title"])
+                    .first()
+                    .await?
+            }
+            None => None,
+        };
+        let subtasks: Vec<TaskRow> = within
+            .tasks()
+            .filter(col("tasks.parent_id").eq(id.0))
+            .select(TASK_COLUMNS)
+            .order_by(col("tasks.id").asc())
+            .get()
+            .await?;
+        Ok(Some((row, links, entries, parent, subtasks)))
     })
     .await?;
-    let Some((row, links, entries)) = read else {
+    let Some((row, links, entries, parent, subtasks)) = read else {
         return Ok(None);
     };
     let task = row.task()?;
+    let subtasks = subtasks
+        .into_iter()
+        .map(TaskRow::task)
+        .collect::<laravel::Result<Vec<_>>>()?;
     let links = links
         .into_iter()
         .filter_map(|row| {
@@ -825,29 +973,66 @@ pub async fn get(within: &Within, id: TaskId) -> laravel::Result<Option<Detail>>
         })
         .collect();
     let entries = entries.into_iter().filter_map(EntryRow::entry).collect();
-    Ok(Some(Detail { task, links, entries }))
+    Ok(Some(Detail {
+        task,
+        parent,
+        subtasks,
+        links,
+        entries,
+    }))
 }
 
-pub async fn create(place: &Place, draft: &Draft, cycle: Cycle) -> laravel::Result<Written<Receipt>> {
+pub async fn create(place: &Place, draft: &Draft, calendar: &Calendar) -> laravel::Result<Written<Receipt>> {
     let written = db::transaction_with_attempts(3, async |_| {
         reserve_sqlite_writer().await?;
+        let cycle_starts_on = match draft.parent {
+            None => calendar.pick(laravel::now().timestamp(), draft.cycle).starts_on,
+            Some(parent) => {
+                let locked: Option<LockedParent> = place
+                    .task(parent)
+                    .lock_for_update()
+                    .select(["status", "cycle_starts_on", "parent_id"])
+                    .first()
+                    .await?;
+                let Some(locked) = locked else {
+                    return Ok(Written::ParentNotFound);
+                };
+                if locked.parent_id.is_some() {
+                    return Ok(Written::ParentIsSubtask);
+                }
+                if Status::of(&locked.status).is_none_or(Status::is_closed) {
+                    return Ok(Written::ParentClosed);
+                }
+                if locked.cycle_starts_on < calendar.current(laravel::now().timestamp()).starts_on {
+                    return Ok(Written::ParentLeftover);
+                }
+                locked.cycle_starts_on
+            }
+        };
         let owner = match resolve_owner(place.user_id, &draft.owner).await? {
             Ok(owner) => owner,
             Err(valid_names) => return Ok(Written::UnknownOwner(valid_names)),
         };
         let now = laravel::now().timestamp();
+        if let Some(parent) = draft.parent {
+            place
+                .task(parent)
+                .update(values! { version: col("version") + 1, updated_at: now })
+                .await?;
+        }
         let search_key = search_text::search_key(draft.title.as_str(), draft.outcome.as_str());
         let id = db::table("tasks")
             .insert_get_id(
                 values! {
                     user_id: place.user_id,
                     space_id: place.space.id,
+                    parent_id: draft.parent.map(|parent| parent.0),
                     title: draft.title.as_str(),
                     outcome: draft.outcome.as_str(),
                     search_key: search_key.as_str(),
                     owner_agent_id: owner.agent_id(),
                     status: Status::ToDo.as_str(),
-                    cycle_starts_on: cycle.starts_on,
+                    cycle_starts_on: cycle_starts_on,
                     due_on: draft.due_on,
                     version: 1_i64,
                     created_by_connection_id: place.author.connection_id(),
@@ -888,6 +1073,7 @@ pub async fn update(
             .task(id)
             .lock_for_update()
             .select([
+                "parent_id",
                 "title",
                 "outcome",
                 "owner_agent_id",
@@ -915,6 +1101,25 @@ pub async fn update(
         }
         if !leftover && patch.move_reason.is_some() {
             return Ok(Written::NotLeftover);
+        }
+        if locked.parent_id.is_some() && patch.move_reason.is_some() {
+            return Ok(Written::MoveParent);
+        }
+        let closing = patch.status.is_some_and(Status::is_closed);
+        let open_subtasks: Vec<Blocking> = if locked.parent_id.is_none() && (closing || patch.move_reason.is_some()) {
+            db::table("tasks")
+                .lock_for_update()
+                .filter(col("user_id").eq(place.user_id) & col("parent_id").eq(id.0))
+                .filter(col("closed_at").is_null())
+                .select(["id", "title"])
+                .order_by(col("id").asc())
+                .get()
+                .await?
+        } else {
+            Vec::new()
+        };
+        if closing && !open_subtasks.is_empty() {
+            return Ok(Written::OpenSubtasks(open_subtasks));
         }
         let owner = match &patch.owner {
             None => Owner::of(locked.owner_agent_id),
@@ -994,6 +1199,19 @@ pub async fn update(
             place
                 .append(id.0, NewEntry::plain(EntryKind::Moved, reason), now)
                 .await?;
+            for subtask in &open_subtasks {
+                place
+                    .task(TaskId(subtask.id))
+                    .update(values! {
+                        cycle_starts_on: cycle_starts_on,
+                        version: col("version") + 1,
+                        updated_at: now,
+                    })
+                    .await?;
+                place
+                    .append(subtask.id, NewEntry::plain(EntryKind::Moved, reason), now)
+                    .await?;
+            }
         }
         if !edited.is_empty() {
             let fields = edited.join(", ");
@@ -1042,6 +1260,7 @@ pub async fn comment(place: &Place, id: TaskId, body: &Paragraphs) -> laravel::R
             .task(id)
             .lock_for_update()
             .select([
+                "parent_id",
                 "title",
                 "outcome",
                 "owner_agent_id",
@@ -1090,6 +1309,7 @@ pub async fn answer(
             .task(id)
             .lock_for_update()
             .select([
+                "parent_id",
                 "title",
                 "outcome",
                 "owner_agent_id",

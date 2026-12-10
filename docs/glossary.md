@@ -70,6 +70,8 @@
 
 **Task**: a piece of work one user's agents keep inside one Space, with a one-line title, a one-line outcome, an owner (one of the user's agents, or the user), a status (to do, in progress, waiting on you, done, or dropped), an optional due date, links to the external items it refers to, and a timeline. Agents granted `tasks.read` list, read, and search tasks in their admitted Spaces; agents granted `tasks.write` create and change them, naming the version they last read. The user reads every task in OS, even while the `tasks` module is off. While the module is on, the user also answers, comments on, closes, and moves tasks in OS, but doesn't create them or edit their fields.
 
+**Subtask**: a task that belongs to another task in the same Space, one level deep, with its own owner, outcome, and status. It lives in its parent's cycle and moves with it. The parent shows how many of its subtasks are done and can't be marked done or dropped while one is open. The user can mark any subtask done in OS, including an agent's.
+
 **Outcome**: the line that says when a task is done, shown as "Done when" in OS.
 
 **Cycle**: the stretch of days every task belongs to, `TASKS_CYCLE_DAYS` long (7 by default) in the installation's `TASKS_CYCLE_TIMEZONE`. Agents plan into this cycle or the next one; there is no backlog.

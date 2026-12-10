@@ -584,6 +584,17 @@ fn field_error(response: &TestResponse, field: &str) -> String {
         .unwrap_or_default()
 }
 
+async fn question_of(task: i64) -> laravel::Result<i64> {
+    let row: Option<(i64,)> = db::table("task_entries")
+        .filter(col("task_id").eq(task))
+        .filter(col("to_status").eq("waiting_on_you"))
+        .select(["id"])
+        .order_by(col("id").desc())
+        .first()
+        .await?;
+    Ok(row.expect("a question").0)
+}
+
 async fn owner_post(app: &Application, session: &TestResponse, path: String, body: Value) -> TestResponse {
     app.post(path).with_cookies_from(session).json(body).await
 }
@@ -805,14 +816,7 @@ async fn the_owner_moves_or_drops_leftovers_and_answers_a_waiting_one_only_after
     .await;
 
     app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>()?);
-    let asked: i64 = db::table("task_entries")
-        .filter(col("task_id").eq(waiting))
-        .filter(col("to_status").eq("waiting_on_you"))
-        .select(["id"])
-        .first::<(i64,)>()
-        .await?
-        .expect("question")
-        .0;
+    let asked = question_of(waiting).await?;
     let session = signed_in(&app, &owner).await;
     let home = app.get("/").with_cookies_from(&session).await;
     assert_eq!(
@@ -906,5 +910,289 @@ async fn the_owner_moves_or_drops_leftovers_and_answers_a_waiting_one_only_after
     assert_eq!(gone["task"]["status"], "dropped");
     let answered = succeed(&app, &issued, "get_task", json!({ "id": waiting })).await;
     assert_eq!(answered["task"]["status"], "in_progress");
+    Ok(())
+}
+
+async fn subtask(app: &Application, issued: &Issued, space: SpaceId, parent: i64, title: &str, owner: Value) -> Value {
+    call(
+        app,
+        issued,
+        "create_task",
+        json!({
+            "space": space.get(),
+            "parent": parent,
+            "title": title,
+            "outcome": format!("{title} is finished."),
+            "owner_agent": owner,
+            "agent": "Maxwell"
+        }),
+    )
+    .await
+}
+
+#[laravel::test(app = tasks_app)]
+async fn a_task_splits_into_subtasks_and_closes_only_after_each_one(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let personal = space(&owner, "Personal").await?;
+    let content = space(&owner, "Content").await?;
+    for name in ["Maxwell", "Builder", "Turing"] {
+        named(&owner, name).await?;
+    }
+    let issued = reaching(&owner, &[(personal, both()), (content, both())]).await?;
+    let (parent, _) = create(&app, &issued, personal, "Ship task owners in OS", json!("Builder")).await;
+    let (elsewhere, _) = create(&app, &issued, content, "Plan the newsletter", json!(null)).await;
+
+    let first = structured(
+        &subtask(
+            &app,
+            &issued,
+            personal,
+            parent,
+            "Add an owner to every task",
+            json!("Builder"),
+        )
+        .await,
+    )
+    .clone();
+    let first = first["task"]["id"].as_i64().expect("a subtask id");
+    let second = structured(
+        &subtask(
+            &app,
+            &issued,
+            personal,
+            parent,
+            "Let agents reassign a task by name",
+            json!("Turing"),
+        )
+        .await,
+    )
+    .clone();
+    let second = second["task"]["id"].as_i64().expect("a subtask id");
+
+    let deeper = subtask(&app, &issued, personal, first, "Too deep", json!(null)).await;
+    assert_eq!(structured(&deeper)["reason"], "parent_is_subtask");
+    assert_eq!(latest_entry(&owner).await?.outcome, Some(Outcome::Failed));
+    let across = subtask(&app, &issued, personal, elsewhere, "Wrong Space", json!(null)).await;
+    assert_eq!(structured(&across)["reason"], "parent_not_found");
+    let missing = subtask(&app, &issued, personal, 9_999, "Nowhere", json!(null)).await;
+    assert_eq!(structured(&missing)["reason"], "parent_not_found");
+    refused(
+        &app,
+        &issued,
+        "create_task",
+        json!({ "space": personal.get(), "parent": parent, "cycle": "next", "title": "Later", "outcome": "Later is done.", "owner_agent": null }),
+    )
+    .await;
+
+    let read = succeed(&app, &issued, "get_task", json!({ "id": parent })).await;
+    assert_eq!(read["task"]["version"], 3);
+    assert_eq!(
+        read["task"]["subtask_progress"],
+        json!({ "done": 0, "open": 2, "total": 2 })
+    );
+    assert_eq!(read["task"]["subtasks"].as_array().map(Vec::len), Some(2));
+    let board = succeed(&app, &issued, "list_tasks", json!({})).await;
+    let rows = board["this_cycle"].as_array().cloned().unwrap_or_default();
+    let child = rows
+        .iter()
+        .find(|row| row["id"] == first)
+        .expect("the subtask is listed");
+    assert_eq!(child["parent_id"], parent);
+
+    let blocked = refused(
+        &app,
+        &issued,
+        "update_task",
+        json!({
+            "space": personal.get(), "id": parent, "expected_version": 3, "status": "done",
+            "add_links": [{ "kind": "pull_request", "url": "https://github.com/example/app/pull/212", "title": "PR #212" }]
+        }),
+    )
+    .await;
+    assert_eq!(blocked["reason"], "subtasks_open");
+    assert!(blocked.get("open").is_none());
+    assert_eq!(latest_entry(&owner).await?.outcome, Some(Outcome::Failed));
+    let unchanged = succeed(&app, &issued, "get_task", json!({ "id": parent })).await;
+    assert_eq!(unchanged["task"]["version"], 3);
+    assert_eq!(unchanged["task"]["links"], json!([]));
+    let dropped = refused(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": personal.get(), "id": parent, "expected_version": 3, "status": "dropped" }),
+    )
+    .await;
+    assert_eq!(dropped["reason"], "subtasks_open");
+
+    let session = signed_in(&app, &owner).await;
+    owner_post(
+        &app,
+        &session,
+        format!("/tasks/{first}/status"),
+        json!({ "expected_version": 1, "status": "done" }),
+    )
+    .await
+    .assert_redirect();
+    let not_yet = owner_post(
+        &app,
+        &session,
+        format!("/tasks/{parent}/status"),
+        json!({ "expected_version": 3, "status": "done" }),
+    )
+    .await;
+    not_yet.assert_unprocessable();
+    assert_eq!(
+        field_error(&not_yet, "subtasks"),
+        "Not yet. Close its open subtasks first."
+    );
+    succeed(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": personal.get(), "id": second, "expected_version": 1, "status": "dropped", "agent": "Turing" }),
+    )
+    .await;
+    let shown = app.get(format!("/tasks/{parent}")).with_cookies_from(&session).await;
+    let task = shown.assert_inertia().prop("task").cloned().expect("task");
+    assert_eq!(task["progress"], json!({ "done": 1, "open": 0, "total": 2 }));
+    assert_eq!(task["subtasks"][0]["status"], "done");
+    owner_post(
+        &app,
+        &session,
+        format!("/tasks/{parent}/status"),
+        json!({ "expected_version": 3, "status": "done" }),
+    )
+    .await
+    .assert_redirect();
+    let late = subtask(&app, &issued, personal, parent, "After the fact", json!(null)).await;
+    assert_eq!(structured(&late)["reason"], "parent_closed");
+
+    let history = app.get("/tasks?view=history").with_cookies_from(&session).await;
+    let page = history.assert_inertia();
+    assert_eq!(page.prop("historyCount").cloned(), Some(json!(1)));
+    assert_eq!(
+        page.prop("tasks").cloned().expect("tasks").as_array().map(Vec::len),
+        Some(1)
+    );
+    let searched = succeed(&app, &issued, "search_task_history", json!({})).await;
+    assert_eq!(searched["tasks"].as_array().map(Vec::len), Some(3));
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn home_counts_a_planned_task_once_when_its_subtasks_wait_on_the_owner(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let personal = space(&owner, "Personal").await?;
+    named(&owner, "Maxwell").await?;
+    let issued = reaching(&owner, &[(personal, both())]).await?;
+    let planned = succeed(
+        &app,
+        &issued,
+        "create_task",
+        json!({ "space": personal.get(), "title": "Plan the January issue", "outcome": "It has an outline.", "owner_agent": "Maxwell", "cycle": "next", "agent": "Maxwell" }),
+    )
+    .await;
+    let parent = planned["task"]["id"].as_i64().expect("a task id");
+    for title in ["Pick the lead story", "Pick the cover photo"] {
+        let child = structured(&subtask(&app, &issued, personal, parent, title, json!("Maxwell")).await).clone();
+        succeed(
+            &app,
+            &issued,
+            "update_task",
+            json!({ "space": personal.get(), "id": child["task"]["id"], "expected_version": 1, "status": "waiting_on_you", "question": format!("{title}: which one?"), "agent": "Maxwell" }),
+        )
+        .await;
+    }
+    let home = app.get("/").acting_as(&owner).await;
+    assert_eq!(
+        home.assert_ok().assert_inertia().prop("tasks").cloned(),
+        Some(json!({ "open": 1, "waiting": 2, "paused": false }))
+    );
+    Ok(())
+}
+
+#[laravel::test(app = tasks_app)]
+async fn subtasks_move_with_their_parent_and_wait_until_it_moves(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-10T10:00:00Z".parse::<Timestamp>()?);
+    turn_on().await?;
+    let owner = support::user("owner@example.test").await?;
+    let personal = space(&owner, "Personal").await?;
+    for name in ["Maxwell", "Sagan"] {
+        named(&owner, name).await?;
+    }
+    let issued = reaching(&owner, &[(personal, both())]).await?;
+    let (parent, _) = create(&app, &issued, personal, "Set up backups", json!("Sagan")).await;
+    let child =
+        structured(&subtask(&app, &issued, personal, parent, "Pick the provider", json!("Sagan")).await).clone();
+    let child = child["task"]["id"].as_i64().expect("a subtask id");
+    succeed(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": personal.get(), "id": child, "expected_version": 1, "status": "waiting_on_you", "question": "B2 or the NAS?", "agent": "Sagan" }),
+    )
+    .await;
+
+    app.travel_to("2026-12-14T09:00:00Z".parse::<Timestamp>()?);
+    let session = signed_in(&app, &owner).await;
+    let home = app.get("/").with_cookies_from(&session).await;
+    assert_eq!(
+        home.assert_inertia().prop("tasks").cloned().expect("tasks")["waiting"],
+        0
+    );
+    let late = subtask(&app, &issued, personal, parent, "Test a restore", json!(null)).await;
+    assert_eq!(structured(&late)["reason"], "parent_from_last_cycle");
+    let alone = refused(
+        &app,
+        &issued,
+        "update_task",
+        json!({ "space": personal.get(), "id": child, "expected_version": 2, "move_reason": "Still deciding." }),
+    )
+    .await;
+    assert_eq!(alone["reason"], "move_its_parent");
+    owner_post(
+        &app,
+        &session,
+        format!("/tasks/{child}/answer"),
+        json!({ "question": question_of(child).await?, "body": "B2." }),
+    )
+    .await
+    .assert_unprocessable();
+
+    owner_post(
+        &app,
+        &session,
+        format!("/tasks/{parent}/move"),
+        json!({ "expected_version": 2, "reason": "The NAS arrives Tuesday." }),
+    )
+    .await
+    .assert_redirect();
+    let moved = succeed(&app, &issued, "get_task", json!({ "id": child })).await;
+    assert_eq!(moved["task"]["cycle"], "this");
+    assert_eq!(moved["task"]["version"], 3);
+    assert_eq!(
+        moved["task"]["timeline"]
+            .as_array()
+            .and_then(|t| t.last())
+            .map(|e| json!([e["kind"], e["body"]])),
+        Some(json!(["moved", "The NAS arrives Tuesday."]))
+    );
+    let home = app.get("/").with_cookies_from(&session).await;
+    assert_eq!(
+        home.assert_inertia().prop("tasks").cloned().expect("tasks"),
+        json!({ "open": 1, "waiting": 1, "paused": false })
+    );
+    owner_post(
+        &app,
+        &session,
+        format!("/tasks/{child}/answer"),
+        json!({ "question": question_of(child).await?, "body": "B2." }),
+    )
+    .await
+    .assert_redirect();
     Ok(())
 }

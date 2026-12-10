@@ -5,15 +5,16 @@ import { useId, useRef, useState, type ReactNode } from 'react';
 import { sessionRefused } from './csrf';
 import { FieldError } from './note-form';
 import { ConfirmAlert } from './overlays';
-import { hairline, type Asked, type ListedTask } from './tasks';
-import { focusRing, pressable } from './ui';
+import { hairline, ownerName, statusName, type Asked, type ListedTask } from './tasks';
+import { focusRing, pressable, ScreenLink } from './ui';
 
-type Field = 'body' | 'reason' | 'status' | 'task' | 'question' | 'expected_version';
+type Field = 'body' | 'reason' | 'status' | 'task' | 'question' | 'expected_version' | 'subtasks';
 
 const firstOf: Field[] = ['task', 'question', 'expected_version', 'body', 'reason', 'status'];
 
 export const solidAction = `inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-neutral-900 px-3.5 text-[14px] font-semibold text-white select-none hover:bg-neutral-800 active:bg-neutral-700 disabled:opacity-60 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-white dark:active:bg-neutral-300 ${pressable} ${focusRing}`;
 export const plainAction = `inline-flex h-10 items-center justify-center rounded-lg bg-white px-3.5 text-[14px] font-semibold text-neutral-900 ring-1 ring-black/[0.12] select-none hover:bg-neutral-50 active:bg-neutral-100 disabled:opacity-60 dark:bg-neutral-900 dark:text-neutral-100 dark:ring-white/[0.14] dark:hover:bg-neutral-800 ${pressable} ${focusRing}`;
+const warmPanel = 'bg-[#f6ebdc] text-[#86521d] dark:bg-[#3a2e20] dark:text-[#eac18d]';
 const fieldClass = `block min-h-[88px] w-full resize-none rounded-[9px] bg-white px-3 py-2.5 text-[16px] leading-[1.45] ring-1 ring-black/[0.12] outline-none placeholder:text-neutral-500 focus-visible:ring-2 focus-visible:ring-neutral-900 aria-invalid:ring-danger dark:bg-neutral-900 dark:ring-white/[0.14] dark:focus-visible:ring-neutral-100`;
 
 export function Receipt({ children }: { children: ReactNode }) {
@@ -93,7 +94,7 @@ function useTaskAction(task: { id: number }) {
     }
 
     const message = problem ?? firstOf.map((field) => errors[field]).find((text) => text !== undefined) ?? null;
-    return { busy, send, message, clear };
+    return { busy, send, message, clear, blocked: errors.subtasks !== undefined };
 }
 
 function Draft({
@@ -206,12 +207,21 @@ export function AnswerForm({
     );
 }
 
-export function MoveOrDrop({ task, onDone }: { task: ListedTask; onDone: (receipt: string) => void }) {
+export function MoveOrDrop({
+    task,
+    movable = true,
+    onDone,
+}: {
+    task: ListedTask;
+    movable?: boolean;
+    onDone: (receipt: string) => void;
+}) {
     const [reason, setReason] = useState('');
     const [confirming, setConfirming] = useState(false);
-    const { busy, send, message } = useTaskAction(task);
+    const { busy, send, message, blocked } = useTaskAction(task);
     const errorId = useId();
     const dropButton = useRef<HTMLButtonElement | null>(null);
+    const stillOpen = task.progress?.open ?? 0;
 
     return (
         <form
@@ -224,21 +234,30 @@ export function MoveOrDrop({ task, onDone }: { task: ListedTask; onDone: (receip
                 });
             }}
         >
-            <Draft
-                value={reason}
-                onChange={setReason}
-                label="Why it moves into this cycle"
-                placeholder="Why it moves into this cycle"
-                maxLength={500}
-                invalid={message !== null}
-                describedBy={message ? errorId : undefined}
-                busy={busy}
-            />
+            {movable ? (
+                <Draft
+                    value={reason}
+                    onChange={setReason}
+                    label="Why it moves into this cycle"
+                    placeholder="Why it moves into this cycle"
+                    maxLength={500}
+                    invalid={message !== null}
+                    describedBy={message ? errorId : undefined}
+                    busy={busy}
+                />
+            ) : null}
             {message ? <FieldError id={errorId}>{message}</FieldError> : null}
+            {blocked && stillOpen > 0 ? (
+                <p role="alert" className={`rounded-[10px] px-3.5 py-3 text-[14px] leading-[1.45] ${warmPanel}`}>
+                    Not yet. {stillOpen} subtask{stillOpen === 1 ? '' : 's'} still open. Open the task to see them.
+                </p>
+            ) : null}
             <div className="flex flex-wrap gap-2">
-                <Button type="submit" disabled={busy || reason.trim() === ''} className={solidAction}>
-                    Move to this cycle
-                </Button>
+                {movable ? (
+                    <Button type="submit" disabled={busy || reason.trim() === ''} className={solidAction}>
+                        Move to this cycle
+                    </Button>
+                ) : null}
                 <Button
                     ref={dropButton}
                     type="button"
@@ -282,7 +301,11 @@ function DropConfirm({
             open={open}
             onOpenChange={onOpenChange}
             title="Drop this task?"
-            description={`“${task.title}” moves to History as dropped.`}
+            description={
+                task.parent
+                    ? `“${task.title}” is dropped and stays listed under “${task.parent.title}”.`
+                    : `“${task.title}” moves to History as dropped.`
+            }
             confirmLabel="Drop"
             onConfirm={onConfirm}
             finalFocus={finalFocus}
@@ -290,9 +313,17 @@ function DropConfirm({
     );
 }
 
-export function CloseTask({ task, onDone }: { task: ListedTask; onDone: (receipt: string) => void }) {
+export function CloseTask({
+    task,
+    open,
+    onDone,
+}: {
+    task: ListedTask;
+    open: ListedTask[];
+    onDone: (receipt: string) => void;
+}) {
     const [confirming, setConfirming] = useState(false);
-    const { busy, send, message } = useTaskAction(task);
+    const { busy, send, message, blocked } = useTaskAction(task);
     const dropButton = useRef<HTMLButtonElement | null>(null);
 
     return (
@@ -319,6 +350,31 @@ export function CloseTask({ task, onDone }: { task: ListedTask; onDone: (receipt
                 </Button>
             </div>
             {message ? <FieldError>{message}</FieldError> : null}
+            {blocked && open.length > 0 ? (
+                <div
+                    role="alert"
+                    className={`mt-2.5 rounded-[10px] px-3.5 py-3 text-[14px] leading-[1.45] ${warmPanel}`}
+                >
+                    <p className="font-[650]">
+                        Not yet. {open.length} subtask{open.length === 1 ? '' : 's'} still open:
+                    </p>
+                    <ul className="mt-1 list-disc pl-5">
+                        {open.map((subtask) => (
+                            <li key={subtask.id}>
+                                <ScreenLink
+                                    href={`/tasks/${subtask.id}`}
+                                    screen="Tasks/Show"
+                                    change="enter"
+                                    className={`underline underline-offset-2 ${focusRing}`}
+                                >
+                                    {subtask.title}
+                                </ScreenLink>{' '}
+                                · {ownerName(subtask.owner)} · {statusName[subtask.status]}
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            ) : null}
             <DropConfirm
                 task={task}
                 open={confirming}

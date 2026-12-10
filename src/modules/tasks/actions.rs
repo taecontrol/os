@@ -137,6 +137,12 @@ fn settle<T>(written: Written<T>) -> laravel::Result<Redirect> {
         Written::Leftover => {
             invalid!(task => "This task is from last cycle. Move it into this cycle or drop it first.");
         }
-        Written::UnknownOwner(_) => laravel::abort!(500),
+        Written::OpenSubtasks(_) => invalid!(subtasks => "Not yet. Close its open subtasks first."),
+        Written::MoveParent => invalid!(task => "A subtask moves with its parent. Move the parent task instead."),
+        Written::UnknownOwner(_)
+        | Written::ParentNotFound
+        | Written::ParentClosed
+        | Written::ParentIsSubtask
+        | Written::ParentLeftover => laravel::abort!(500),
     }
 }

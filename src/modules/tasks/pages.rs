@@ -10,7 +10,8 @@ use serde::Serialize;
 use super::KEY;
 use super::cycles::{Calendar, Cycle, Placement};
 use super::store::{
-    self, Author, Cursor, Entry, EntryKind, NamedConnection, Owner, SpaceRef, StoredLink, Task, TaskId, Within,
+    self, Author, Cursor, Entry, EntryKind, NamedConnection, Owner, ParentRef, Progress, SpaceRef, StoredLink, Task,
+    TaskId, Within,
 };
 use super::text::Status;
 use crate::agents::Named;
@@ -80,6 +81,10 @@ struct Listed {
     closed_in: Option<ClosedIn>,
     version: i64,
     question: Option<Asked>,
+    parent: Option<ParentRef>,
+    progress: Option<Progress>,
+    #[serde(skip)]
+    parent_id: Option<TaskId>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -102,6 +107,19 @@ impl Asked {
     }
 }
 
+impl Listed {
+    fn within(mut self, parents: &HashMap<TaskId, String>, progress: &HashMap<TaskId, Progress>) -> Self {
+        self.progress = progress.get(&self.id).copied();
+        self.parent = self.parent_id.and_then(|id| {
+            parents.get(&id).map(|title| ParentRef {
+                id: id.get(),
+                title: title.clone(),
+            })
+        });
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClosedIn {
@@ -113,6 +131,9 @@ impl Listed {
     fn of(task: Task, calendar: &Calendar, current: Cycle, names: &HashMap<i64, Named>, asked: Option<Asked>) -> Self {
         let closed_on = task.closed_at.map(|at| calendar.today(at));
         Self {
+            parent: None,
+            progress: None,
+            parent_id: task.parent,
             question: asked.filter(|_| task.status == Status::WaitingOnYou),
             version: task.version,
             closed_on,
@@ -180,6 +201,7 @@ struct Shown {
     created_at: Timestamp,
     links: Vec<StoredLink>,
     timeline: Vec<ShownEntry>,
+    subtasks: Vec<Listed>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -233,12 +255,15 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
     if view == View::History {
         let terms = Terms::within_limits(&raw_query);
         let after = query.cursor.as_deref().and_then(Cursor::parse);
-        let closed = store::closed(&owner, &terms, after, HISTORY_PAGE_SIZE).await?;
-        let names = store::owner_names(user.id, &closed.tasks.iter().collect::<Vec<_>>(), &[]).await?;
+        let closed = store::closed(&owner, store::Rows::Roots, &terms, after, HISTORY_PAGE_SIZE).await?;
+        let ids: Vec<TaskId> = closed.tasks.iter().map(|task| task.id).collect();
+        let listed: Vec<&Task> = closed.tasks.iter().collect();
+        let (names, progress) =
+            tokio::try_join!(store::owner_names(user.id, &listed, &[]), store::progress(&owner, &ids))?;
         let tasks: Vec<Listed> = closed
             .tasks
             .into_iter()
-            .map(|task| Listed::of(task, &calendar, current, &names, None))
+            .map(|task| Listed::of(task, &calendar, current, &names, None).within(&HashMap::new(), &progress))
             .collect();
         let page = page.with(
             "nextCursor",
@@ -268,9 +293,12 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
     let asked: Vec<Entry> = questions.values().cloned().collect();
     let authors: Vec<Author> = asked.iter().map(|entry| entry.author).collect();
     let listed: Vec<&Task> = open.iter().collect();
-    let (names, connections) = tokio::try_join!(
+    let ids: Vec<TaskId> = open.iter().map(|task| task.id).collect();
+    let parents: HashMap<TaskId, String> = open.iter().map(|task| (task.id, task.title.clone())).collect();
+    let (names, connections, progress) = tokio::try_join!(
         store::owner_names(user.id, &listed, &asked),
-        store::connections_named(user.id, &authors)
+        store::connections_named(user.id, &authors),
+        store::progress(&owner, &ids)
     )?;
     let tasks: Vec<Listed> = open
         .into_iter()
@@ -278,7 +306,7 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(query): Query
             let question = questions
                 .remove(&task.id)
                 .map(|entry| Asked::of(&entry, &names, &connections));
-            Listed::of(task, &calendar, current, &names, question)
+            Listed::of(task, &calendar, current, &names, question).within(&parents, &progress)
         })
         .collect();
     Ok(page.with("nextCursor", Option::<Cursor>::None).with(
@@ -302,7 +330,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
     let now = laravel::now().timestamp();
     let current = calendar.current(now);
     let authors: Vec<Author> = detail.entries.iter().map(|entry| entry.author).collect();
-    let owned = [&detail.task];
+    let owned: Vec<&Task> = std::iter::once(&detail.task).chain(&detail.subtasks).collect();
     let (agents, connections) = tokio::try_join!(
         store::owner_names(user.id, &owned, &detail.entries),
         store::connections_named(user.id, &authors)
@@ -326,10 +354,22 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<i
             created_at: entry.created_at,
         })
         .collect();
+    let progress = Progress::of_subtasks(detail.task.id, &detail.subtasks);
+    let parents: HashMap<TaskId, String> = detail
+        .parent
+        .iter()
+        .filter_map(|parent| TaskId::parse(parent.id).map(|id| (id, parent.title.clone())))
+        .collect();
+    let subtasks = detail
+        .subtasks
+        .into_iter()
+        .map(|task| Listed::of(task, &calendar, current, &agents, None))
+        .collect();
     let shown = Shown {
+        subtasks,
         cycle_starts_on: detail.task.cycle_starts_on,
         created_at: detail.task.created_at,
-        task: Listed::of(detail.task, &calendar, current, &agents, question),
+        task: Listed::of(detail.task, &calendar, current, &agents, question).within(&parents, &progress),
         links: detail.links,
         timeline,
     };
@@ -361,7 +401,7 @@ pub async fn home(user: &User, on: &[ModuleKey]) -> laravel::Result<Option<HomeS
     let (through, waiting, waiting_next) = tokio::try_join!(
         store::open_through(&owner, current.ends_on),
         store::waiting_from(&owner, current.starts_on),
-        store::waiting_from(&owner, next_starts_on)
+        store::roots_waiting_from(&owner, next_starts_on)
     )?;
     Ok(Some(HomeSummary {
         open: through + waiting_next,
