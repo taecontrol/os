@@ -175,3 +175,33 @@ void test('a comment that never reached OS is not reported as added when another
         ['Print the schedules.'],
     );
 });
+
+void test('closing a task leaves no stale prefetched board behind', async () => {
+    const created = await newTask('Renew the domain');
+    await page.goto(`/tasks/${created.id}`);
+    await page.getByRole('link', { name: 'This cycle' }).hover();
+    await page.waitForTimeout(300);
+    await page.getByRole('button', { name: 'Mark done' }).click();
+    await page.getByRole('status').getByText('Marked done.').waitFor();
+    await page.getByRole('link', { name: 'History' }).first().click();
+    await page.waitForURL('**/tasks?view=history');
+    await page.getByRole('link', { name: 'This cycle' }).click();
+    await page.waitForURL(/\/tasks$/);
+    await page.waitForTimeout(300);
+    assert.equal(await page.getByText('Renew the domain').count(), 0);
+});
+
+void test('a done whose response was lost shows the task as OS saved it', async () => {
+    const created = await newTask('Send the invoice');
+    await page.goto(`/tasks/${created.id}`);
+    await page.route('**/tasks/*/status', async (route) => {
+        await route.fetch();
+        await route.abort('failed');
+    });
+    await page.getByRole('button', { name: 'Mark done' }).click();
+    await page.getByRole('link', { name: 'History' }).first().waitFor();
+    await page.unroute('**/tasks/*/status');
+    assert.equal(await page.getByRole('button', { name: 'Mark done' }).count(), 0);
+    const closings = (await timeline(created.id)).filter((entry) => entry.kind === 'status');
+    assert.equal(closings.length, 1);
+});

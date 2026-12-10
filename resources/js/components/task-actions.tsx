@@ -27,17 +27,30 @@ export function Receipt({ children }: { children: ReactNode }) {
     );
 }
 
+type Recover = (fail: (text: string) => void, settle: () => void) => void;
+
+const unreachable = 'Couldn’t reach OS. Check your connection and try again.';
+
+const reread: Recover = (fail, settle) =>
+    router.reload({
+        onSuccess: () => fail('OS didn’t confirm that. This page now shows the task as OS has it.'),
+        onHttpException: () => {
+            fail(unreachable);
+            return false;
+        },
+        onNetworkError: () => {
+            fail(unreachable);
+            return false;
+        },
+        onFinish: settle,
+    });
+
 function useTaskAction(task: { id: number }) {
     const [busy, setBusy] = useState(false);
     const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
     const [problem, setProblem] = useState<string | null>(null);
 
-    function send(
-        path: string,
-        data: Record<string, string | number>,
-        onDone: () => void,
-        recover?: (fail: (text: string) => void, settle: () => void) => void,
-    ) {
+    function send(path: string, data: Record<string, string | number>, onDone: () => void, recover: Recover = reread) {
         if (busy) return;
         let recovering = false;
         setBusy(true);
@@ -46,7 +59,10 @@ function useTaskAction(task: { id: number }) {
         router.post(`/tasks/${task.id}/${path}`, data, {
             preserveScroll: true,
             preserveState: true,
-            onSuccess: () => onDone(),
+            onSuccess: () => {
+                router.flushAll();
+                onDone();
+            },
             onError: (next: Record<string, string>) => setErrors(next),
             onHttpException: (response: { status: number; headers: Record<string, string> }) => {
                 if (sessionRefused(response)) return true;
@@ -60,12 +76,9 @@ function useTaskAction(task: { id: number }) {
                 return false;
             },
             onNetworkError: () => {
-                if (recover) {
-                    recovering = true;
-                    recover(setProblem, () => setBusy(false));
-                } else {
-                    setProblem('Couldn’t reach OS. Check your connection and try again.');
-                }
+                recovering = true;
+                router.flushAll();
+                recover(setProblem, () => setBusy(false));
                 return false;
             },
             onFinish: () => {
@@ -365,7 +378,10 @@ export function CommentForm({
                             if (yours(after, sent) > before) added();
                             else fail('Couldn’t reach OS, so your comment wasn’t added. Try again.');
                         },
-                        onError: () => fail('Couldn’t reach OS. Reload this task to see if your comment was added.'),
+                        onHttpException: () => {
+                            fail('Couldn’t reach OS. Reload this task to see if your comment was added.');
+                            return false;
+                        },
                         onNetworkError: () => {
                             fail('Couldn’t reach OS. Reload this task to see if your comment was added.');
                             return false;
