@@ -136,7 +136,7 @@ async fn a_signed_call_reaches_the_module_and_the_inbox_shows_the_agent(app: App
     let signed = latest_entry(&owner).await?;
     assert_eq!(signed.outcome, Some(Outcome::Succeeded));
     assert_eq!(signed.claimed_agent_id, Some(scout.id));
-    assert_eq!(signed.claimed_agent_name.as_deref(), Some("Scout"));
+    assert_eq!(signed.claimed_agent_name.as_deref(), Some("SCOUT"));
     assert_eq!(
         shown_agent(&app, &signed_in, signed.id).await,
         json!({ "name": "Scout", "standing": "known" })
@@ -385,6 +385,8 @@ async fn create_agent_needs_its_own_grant_and_refuses_duplicates_and_overflow(ap
     );
 
     call(&app, &issued, "create_agent", json!({ "name": "Atlas" })).await;
+    let duplicate_when_full = call(&app, &issued, "create_agent", json!({ "name": "atlas" })).await;
+    assert_eq!(structured(&duplicate_when_full)["reason"], "already_exists");
     let overflow = call(&app, &issued, "create_agent", json!({ "name": "Third" })).await;
     assert_eq!(structured(&overflow)["reason"], "limit_reached");
     assert_eq!(latest_entry(&owner).await?.reason, Some(Reason::LimitReached));

@@ -50,8 +50,17 @@ pub struct Listed {
 }
 
 pub async fn create(owner_id: i64, name: &Name, created_by_connection_id: Option<i64>) -> laravel::Result<Saved> {
+    if let Some(existing) = named(owner_id, name).await? {
+        return Ok(Saved::Duplicate(existing.name));
+    }
     let limit = max_per_user();
-    if Agent::query().filter(live(owner_id)).count().await? >= u64::from(limit) {
+    if Agent::query()
+        .filter(live(owner_id))
+        .use_write_connection()
+        .count()
+        .await?
+        >= u64::from(limit)
+    {
         return Ok(Saved::LimitReached(limit));
     }
 
@@ -176,6 +185,7 @@ pub async fn count(owner_id: i64) -> laravel::Result<u64> {
 pub async fn live_names(owner_id: i64) -> laravel::Result<Vec<String>> {
     Ok(Agent::query()
         .filter(live(owner_id))
+        .use_write_connection()
         .order_by(Agent::name_key.asc())
         .order_by(Agent::id.asc())
         .get()

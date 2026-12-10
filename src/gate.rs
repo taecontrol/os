@@ -321,8 +321,8 @@ pub async fn run<A: Attempt>(
                 return Ok(Stage::InvalidInput);
             }
             Signature::Claimed(claimed) => {
+                opening.claimed_agent_name = sanitize_claim(claimed, NAME_MAX_CHARS);
                 let Some(agent) = agents::resolve_locked(user_id, claimed).await? else {
-                    opening.claimed_agent_name = sanitize_claim(claimed, NAME_MAX_CHARS);
                     let entry = opening
                         .insert(position, Some(Outcome::Refused), Some(Reason::UnknownAgent), Some(now))
                         .await?;
@@ -333,7 +333,6 @@ pub async fn run<A: Attempt>(
                     return Ok(Stage::Refused(Refusal::UnknownAgent));
                 };
                 opening.claimed_agent_id = Some(agent.id);
-                opening.claimed_agent_name = Some(agent.name.clone());
                 Some(agent)
             }
         };
