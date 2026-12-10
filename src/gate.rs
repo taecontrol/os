@@ -161,7 +161,6 @@ pub enum Refusal {
     DeniedByGrant,
     ModuleOff,
     ApprovalUnavailable,
-    UnknownAgent,
 }
 
 impl Refusal {
@@ -174,7 +173,6 @@ impl Refusal {
             Self::DeniedByGrant => Reason::DeniedByGrant,
             Self::ModuleOff => Reason::ModuleOff,
             Self::ApprovalUnavailable => Reason::ApprovalUnavailable,
-            Self::UnknownAgent => Reason::UnknownAgent,
         }
     }
 }
@@ -225,6 +223,7 @@ pub enum Finished<T> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gated<T> {
     Refused(Refusal),
+    UnknownAgent { valid_names: Vec<String> },
     InvalidInput,
     Finished(Finished<T>),
 }
@@ -268,6 +267,7 @@ pub async fn run<A: Attempt>(
 
     enum Stage {
         Refused(Refusal),
+        UnknownAgent(Vec<String>),
         InvalidInput,
         Admitted(Admission, Trail),
     }
@@ -330,7 +330,7 @@ pub async fn run<A: Attempt>(
                         attempt.record(EntryId(entry.id), user_id).await?;
                     }
 
-                    return Ok(Stage::Refused(Refusal::UnknownAgent));
+                    return Ok(Stage::UnknownAgent(agents::live_names(user_id).await?));
                 };
                 opening.claimed_agent_id = Some(agent.id);
                 Some(agent)
@@ -376,6 +376,10 @@ pub async fn run<A: Attempt>(
         Stage::Refused(refusal) => {
             events::publish(InboxUpdated { user_id }).await;
             return Ok(Gated::Refused(refusal));
+        }
+        Stage::UnknownAgent(valid_names) => {
+            events::publish(InboxUpdated { user_id }).await;
+            return Ok(Gated::UnknownAgent { valid_names });
         }
         Stage::InvalidInput => {
             events::publish(InboxUpdated { user_id }).await;

@@ -261,7 +261,7 @@ export function agentLabel(agent: EntryAgent) {
 }
 
 export function Byline({ entry }: { entry: InboxEntrySummary | InboxEntryDetail }) {
-    if (!entry.agent) return <>{entry.connection.name}</>;
+    if (!entry.agent) return <>via {entry.connection.name}</>;
     return (
         <>
             {agentLabel(entry.agent)}

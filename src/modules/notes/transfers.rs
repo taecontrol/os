@@ -271,6 +271,7 @@ async fn download(request: Request) -> Response {
             }
         },
         Gated::Refused(refusal) => transfers::refusal_response(refusal),
+        Gated::UnknownAgent { .. } => transfers::unknown_agent_response(),
         Gated::InvalidInput => transfers::json_error(
             StatusCode::BAD_REQUEST,
             "invalid_input",
@@ -432,6 +433,7 @@ async fn upload(request: &mut Request) -> Response {
             .into_response()
             .with_header("cache-control", "no-store"),
         Gated::Refused(refusal) => transfers::refusal_response(refusal),
+        Gated::UnknownAgent { .. } => transfers::unknown_agent_response(),
         Gated::InvalidInput | Gated::Finished(Finished::Failed(Failure::InvalidInput)) => match failure_kind {
             UploadFailureKind::TooLarge => (
                 StatusCode::PAYLOAD_TOO_LARGE,

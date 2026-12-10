@@ -184,6 +184,7 @@ pub(crate) async fn audit_rejected_payloads(request: Request, next: Next) -> Res
 
     match gated {
         Gated::Refused(refusal) => refusal_response(refusal),
+        Gated::UnknownAgent { .. } => unknown_agent_response(),
         Gated::InvalidInput | Gated::Finished(_) => (
             StatusCode::PAYLOAD_TOO_LARGE,
             Json(json!({
@@ -313,8 +314,11 @@ pub fn refusal_response(refusal: GateRefusal) -> Response {
             "approval_unavailable",
             "OS refused this transfer.",
         ),
-        GateRefusal::UnknownAgent => json_error(StatusCode::FORBIDDEN, "unknown_agent", "OS refused this transfer."),
     }
+}
+
+pub fn unknown_agent_response() -> Response {
+    json_error(StatusCode::FORBIDDEN, "unknown_agent", "OS refused this transfer.")
 }
 
 pub fn json_error(status: StatusCode, reason: &str, message: &str) -> Response {

@@ -17,10 +17,10 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tower_service::Service;
 
-use crate::agents;
 use crate::capabilities::{self, AGENT_ARGUMENT, Reach, Tool as CatalogTool};
 use crate::connections::AuthenticatedConnection;
 use crate::gate::{self, Attempt, Claims, Finished, Gated, Refusal, Signature, Target, Unavailable};
+use crate::models::Reason;
 use crate::oauth;
 
 type ScopedJob = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -221,21 +221,15 @@ pub(crate) fn invoke<T: ToolCall>(
         let gated = gate::run(&caller, &tool, target, signature, claims, attempt).await?;
 
         Ok(match gated {
-            Gated::Refused(Refusal::UnknownAgent) => {
-                let valid_names = agents::live_names(caller.user_id()).await.map_err(|error| {
-                    tracing::error!(%error, "OS could not read agent names for a refusal");
-                    Unavailable
-                })?;
-                reply_error(
-                    unknown_agent_text::<T>(&valid_names),
-                    json!({
-                        "outcome": "refused",
-                        "reason": Refusal::UnknownAgent.reason(),
-                        "field": AGENT_ARGUMENT,
-                        "valid_names": valid_names,
-                    }),
-                )
-            }
+            Gated::UnknownAgent { valid_names } => reply_error(
+                unknown_agent_text::<T>(&valid_names),
+                json!({
+                    "outcome": "refused",
+                    "reason": Reason::UnknownAgent,
+                    "field": AGENT_ARGUMENT,
+                    "valid_names": valid_names,
+                }),
+            ),
             Gated::Refused(refusal) => reply_error(
                 refusal_text::<T>(refusal, tool.reach()),
                 json!({
@@ -320,7 +314,6 @@ fn refusal_text<T: ToolCall>(refusal: Refusal, reach: Reach) -> String {
             "OS refused this request: this connection isn't allowed to {}. {nothing_done} The user can allow it in OS.",
             T::ACTION
         ),
-        Refusal::UnknownAgent => unknown_agent_text::<T>(&[]),
         Refusal::ModuleOff => format!(
             "OS refused this request: the person who runs this OS has turned this off for now. {nothing_done} The user's permissions and data are kept, and it works again once it's turned back on."
         ),

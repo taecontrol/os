@@ -556,7 +556,11 @@ function SpaceDetail({
                     context="space"
                     backLabel={space.name}
                     focus
-                    onSynced={() => reloadPageProps(['spaces', 'grants', 'capabilities', 'connections', 'checkedAt'])}
+                    onSynced={() =>
+                        reloadPageProps(['spaces', 'grants', 'capabilities', 'connections', 'checkedAt']).then(
+                            (outcome) => outcome === 'reloaded',
+                        )
+                    }
                     onMissing={onMissing}
                     onBack={() => go({ kind: 'detail' })}
                 />

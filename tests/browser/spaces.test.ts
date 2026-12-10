@@ -517,3 +517,43 @@ void test('input focus rings stay rounded, unbroken, and visible in forced color
 
     await context.close();
 });
+
+void test('a Space write whose reply is lost ends where OS says it did', async () => {
+    const email = 'spaces-lost-replies@example.com';
+    const { context, page } = await installation.signedInPage(browser, email, 'Inés Mora');
+    installation.seedSpace(email, 'Research');
+    const gardenId = installation.seedSpace(email, 'Garden');
+    const dropReply = async (url: string, method: string) => {
+        await page.route(url, async (route) => {
+            if (route.request().method() !== method) return route.fallback();
+            await route.fetch({ maxRedirects: 0 });
+            await route.abort('connectionreset');
+        });
+    };
+
+    await page.goto('/spaces');
+    const sheet = page.getByRole('dialog');
+    await page.getByRole('button', { name: 'New Space' }).click();
+    await sheet.getByRole('textbox', { name: 'Name' }).fill('Research');
+    await dropReply('**/spaces', 'POST');
+    await sheet.getByRole('button', { name: 'Create Space' }).click();
+    await sheet
+        .getByRole('alert')
+        .getByText(/Couldn’t confirm this change, so OS reloaded/)
+        .waitFor();
+    await page.unroute('**/spaces');
+    await sheet.getByRole('textbox', { name: 'Name' }).fill('Field notes');
+    await sheet.getByRole('button', { name: 'Create Space' }).click();
+    await page.getByRole('button', { name: /^Field notes/ }).waitFor();
+    assert.deepEqual(installation.spaceNames(email).sort(), ['Field notes', 'Garden', 'Research']);
+
+    await page.goto(`/spaces/${gardenId}`);
+    await dropReply(`**/spaces/${gardenId}`, 'DELETE');
+    await sheet.getByRole('button', { name: 'Delete Space' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+    await page.getByText('This Space was deleted.').waitFor();
+    await sheet.waitFor({ state: 'hidden' });
+    assert.equal(await page.getByRole('button', { name: /^Garden/ }).count(), 0);
+    assert.equal(new URL(page.url()).pathname, '/spaces');
+    await context.close();
+});

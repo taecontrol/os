@@ -23,28 +23,31 @@ export function isMissing(error: unknown) {
     return error instanceof MissingRecordError;
 }
 
+type Reload = 'reloaded' | 'missing' | 'unconfirmed';
+
 export function reloadPageProps(only?: string[]) {
-    return new Promise<boolean>((resolve) => {
+    return new Promise<Reload>((resolve) => {
         let settled = false;
-        const done = (ok: boolean) => {
+        const done = (outcome: Reload) => {
             if (settled) return;
             settled = true;
-            resolve(ok);
+            resolve(outcome);
         };
         router.reload({
             ...(only ? { only } : {}),
             onSuccess: () => {
                 router.flushAll();
-                done(true);
+                done('reloaded');
             },
-            onCancel: () => done(false),
+            onError: () => done('reloaded'),
+            onCancel: () => done('unconfirmed'),
             onHttpException: (response: { status: number; headers: Record<string, string> }) => {
                 if (sessionRefused(response)) return true;
-                done(false);
+                done(response.status === 404 ? 'missing' : 'unconfirmed');
                 return false;
             },
             onNetworkError: () => {
-                done(false);
+                done('unconfirmed');
                 return false;
             },
         });
@@ -70,7 +73,10 @@ export function visit(
             reject(error);
         };
         const doubt = () => {
-            void reloadPageProps().then((reloaded) => fail(new Error(reloaded ? reloadedAfterDoubt : unconfirmed)));
+            void reloadPageProps().then((outcome) => {
+                if (outcome === 'missing') fail(new MissingRecordError());
+                else fail(new Error(outcome === 'reloaded' ? reloadedAfterDoubt : unconfirmed));
+            });
         };
         const options = {
             preserveScroll: true,
